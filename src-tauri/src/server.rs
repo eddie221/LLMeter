@@ -1276,6 +1276,8 @@ struct AnthropicMessagesRequest {
     stream: Option<bool>,
     top_p: Option<f32>,
     top_k: Option<u32>,
+    tools: Option<Vec<serde_json::Value>>,
+    tool_choice: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1515,28 +1517,31 @@ async fn anthropic_messages(
     };
 
     let model = payload.model.clone();
-    let mut messages = Vec::new();
+    // Chat templates (Qwen3 among others) reject a system message anywhere but index 0, and
+    // Anthropic clients may send system blocks inside `messages`. Fold them all into one leading turn.
+    let mut system_texts: Vec<String> = Vec::new();
     if let Some(system) = &payload.system {
         let content = anthropic_content_to_text(system);
         if !content.trim().is_empty() {
-            messages.push(ChatMessage {
-                role: "system".into(),
-                content: ChatMessageContent::text(content),
-            });
+            system_texts.push(content);
         }
     }
+    let mut messages = Vec::new();
     for message in &payload.messages {
-        let role = match message.role.as_str() {
-            "user" | "assistant" => message.role.clone(),
-            other => other.to_string(),
-        };
-        let content = anthropic_content_to_text(&message.content);
-        if !content.trim().is_empty() {
-            messages.push(ChatMessage {
-                role,
-                content: ChatMessageContent::text(content),
-            });
+        if message.role == "system" || message.role == "developer" {
+            let content = anthropic_content_to_text(&message.content);
+            if !content.trim().is_empty() {
+                system_texts.push(content);
+            }
+            continue;
         }
+        anthropic_message_to_openai(&message.role, &message.content, &mut messages);
+    }
+    if !system_texts.is_empty() {
+        messages.insert(
+            0,
+            ChatMessage::new("system", ChatMessageContent::text(system_texts.join("\n\n"))),
+        );
     }
 
     let input_text = messages
@@ -1566,6 +1571,15 @@ async fn anthropic_messages(
         repeat_penalty: None,
         presence_penalty: None,
         stop: None,
+        tools: payload
+            .tools
+            .as_deref()
+            .map(anthropic_tools_to_openai)
+            .filter(|tools| !tools.is_empty()),
+        tool_choice: payload
+            .tool_choice
+            .as_ref()
+            .and_then(anthropic_tool_choice_to_openai),
     };
 
     match run_chat(&state.db, &state.runtime, completion_request).await {
@@ -1597,21 +1611,34 @@ async fn anthropic_messages(
                 error_message: None,
                 created_at: now_ts(),
             });
+            let tool_blocks = result
+                .response
+                .choices
+                .first()
+                .and_then(|choice| choice.message.tool_calls.as_deref())
+                .map(openai_tool_calls_to_anthropic)
+                .unwrap_or_default();
             if payload.stream == Some(true) {
                 anthropic_stream_response(
                     &model,
                     &result.output_text,
+                    &tool_blocks,
                     result.input_tokens,
                     result.output_tokens,
                 )
             } else {
+                let mut content = Vec::new();
+                if !result.output_text.is_empty() || tool_blocks.is_empty() {
+                    content.push(json!({ "type": "text", "text": result.output_text }));
+                }
+                content.extend(tool_blocks.iter().cloned());
                 Json(json!({
                     "id": result.response.id,
                     "type": "message",
                     "role": "assistant",
                     "model": model,
-                    "content": [{ "type": "text", "text": result.output_text }],
-                    "stop_reason": "end_turn",
+                    "content": content,
+                    "stop_reason": if tool_blocks.is_empty() { "end_turn" } else { "tool_use" },
                     "stop_sequence": null,
                     "usage": {
                         "input_tokens": result.input_tokens,
@@ -1677,60 +1704,238 @@ fn anthropic_content_to_text(value: &serde_json::Value) -> String {
     }
 }
 
+/// Anthropic tool schemas (`{name, description, input_schema}`) become OpenAI function
+/// schemas (`{type: "function", function: {name, description, parameters}}`).
+fn anthropic_tools_to_openai(tools: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    tools
+        .iter()
+        .filter_map(|tool| {
+            let name = tool.get("name").and_then(|value| value.as_str())?;
+            let mut function = json!({ "name": name });
+            if let Some(description) = tool.get("description") {
+                function["description"] = description.clone();
+            }
+            function["parameters"] = tool
+                .get("input_schema")
+                .cloned()
+                .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+            Some(json!({ "type": "function", "function": function }))
+        })
+        .collect()
+}
+
+/// Anthropic `tool_choice` → OpenAI. Anthropic's `any` ("call some tool") is OpenAI's
+/// `required`; an unrecognized shape is dropped so llama-server keeps its default.
+fn anthropic_tool_choice_to_openai(choice: &serde_json::Value) -> Option<serde_json::Value> {
+    match choice.get("type").and_then(|value| value.as_str())? {
+        "auto" => Some(json!("auto")),
+        "any" => Some(json!("required")),
+        "none" => Some(json!("none")),
+        "tool" => choice
+            .get("name")
+            .and_then(|value| value.as_str())
+            .map(|name| json!({ "type": "function", "function": { "name": name } })),
+        _ => None,
+    }
+}
+
+/// Split one Anthropic message into the OpenAI messages it maps to, appending them to `out`.
+/// `tool_use` blocks become `tool_calls` on the assistant turn; each `tool_result` block
+/// becomes its own `tool` message, which must lead so it stays adjacent to the calls it answers.
+fn anthropic_message_to_openai(
+    role: &str,
+    content: &serde_json::Value,
+    out: &mut Vec<ChatMessage>,
+) {
+    let blocks = match content {
+        serde_json::Value::Array(items) => items.as_slice(),
+        other => {
+            let text = anthropic_content_to_text(other);
+            if !text.trim().is_empty() {
+                out.push(ChatMessage::new(role, ChatMessageContent::text(text)));
+            }
+            return;
+        }
+    };
+
+    let mut text_parts: Vec<String> = Vec::new();
+    let mut tool_calls: Vec<serde_json::Value> = Vec::new();
+    let mut tool_results: Vec<ChatMessage> = Vec::new();
+
+    for block in blocks {
+        match block.get("type").and_then(|value| value.as_str()) {
+            Some("tool_use") => {
+                let arguments = block.get("input").cloned().unwrap_or_else(|| json!({}));
+                tool_calls.push(json!({
+                    "id": block.get("id").and_then(|value| value.as_str()).unwrap_or_default(),
+                    "type": "function",
+                    "function": {
+                        "name": block.get("name").and_then(|value| value.as_str()).unwrap_or_default(),
+                        // OpenAI carries arguments as a JSON-encoded string, not an object.
+                        "arguments": arguments.to_string(),
+                    }
+                }));
+            }
+            Some("tool_result") => {
+                let mut message = ChatMessage::new(
+                    "tool",
+                    ChatMessageContent::text(
+                        block
+                            .get("content")
+                            .map(anthropic_content_to_text)
+                            .unwrap_or_default(),
+                    ),
+                );
+                message.tool_call_id = block
+                    .get("tool_use_id")
+                    .and_then(|value| value.as_str())
+                    .map(String::from);
+                tool_results.push(message);
+            }
+            _ => {
+                let text = anthropic_content_to_text(block);
+                if !text.trim().is_empty() {
+                    text_parts.push(text);
+                }
+            }
+        }
+    }
+
+    out.append(&mut tool_results);
+    if !text_parts.is_empty() || !tool_calls.is_empty() {
+        let mut message = ChatMessage::new(role, ChatMessageContent::text(text_parts.join("\n")));
+        if !tool_calls.is_empty() {
+            message.tool_calls = Some(tool_calls);
+        }
+        out.push(message);
+    }
+}
+
+/// OpenAI `tool_calls` → Anthropic `tool_use` content blocks. `arguments` arrives as a
+/// JSON-encoded string; Anthropic's `input` is the decoded object.
+fn openai_tool_calls_to_anthropic(tool_calls: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    tool_calls
+        .iter()
+        .enumerate()
+        .filter_map(|(index, call)| {
+            let function = call.get("function")?;
+            let name = function.get("name").and_then(|value| value.as_str())?;
+            let arguments = function.get("arguments");
+            let input = arguments
+                .and_then(|value| value.as_str())
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                .or_else(|| arguments.filter(|value| value.is_object()).cloned())
+                .unwrap_or_else(|| json!({}));
+            // Clients match tool results by id, so synthesize one if llama-server omits it.
+            let id = call
+                .get("id")
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| format!("toolu_{}_{index}", now_ts()));
+            Some(json!({ "type": "tool_use", "id": id, "name": name, "input": input }))
+        })
+        .collect()
+}
+
 fn anthropic_stream_response(
     model: &str,
     output_text: &str,
+    tool_blocks: &[serde_json::Value],
     input_tokens: i64,
     output_tokens: i64,
 ) -> Response {
     let id = format!("msg_{}", now_ts());
-    let events = [
-        (
-            "message_start",
-            json!({
-                "type": "message_start",
-                "message": {
-                    "id": id,
-                    "type": "message",
-                    "role": "assistant",
-                    "model": model,
-                    "content": [],
-                    "stop_reason": null,
-                    "stop_sequence": null,
-                    "usage": { "input_tokens": input_tokens, "output_tokens": 0 }
-                }
-            }),
-        ),
-        (
+    let mut events = vec![(
+        "message_start",
+        json!({
+            "type": "message_start",
+            "message": {
+                "id": id,
+                "type": "message",
+                "role": "assistant",
+                "model": model,
+                "content": [],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": { "input_tokens": input_tokens, "output_tokens": 0 }
+            }
+        }),
+    )];
+
+    let mut index = 0;
+    if !output_text.is_empty() || tool_blocks.is_empty() {
+        events.push((
             "content_block_start",
             json!({
                 "type": "content_block_start",
-                "index": 0,
+                "index": index,
                 "content_block": { "type": "text", "text": "" }
             }),
-        ),
-        (
+        ));
+        events.push((
             "content_block_delta",
             json!({
                 "type": "content_block_delta",
-                "index": 0,
+                "index": index,
                 "delta": { "type": "text_delta", "text": output_text }
             }),
-        ),
-        (
+        ));
+        events.push((
             "content_block_stop",
-            json!({ "type": "content_block_stop", "index": 0 }),
-        ),
-        (
-            "message_delta",
+            json!({ "type": "content_block_stop", "index": index }),
+        ));
+        index += 1;
+    }
+
+    for block in tool_blocks {
+        // A tool_use block opens with empty input; the arguments arrive as input_json_delta.
+        events.push((
+            "content_block_start",
             json!({
-                "type": "message_delta",
-                "delta": { "stop_reason": "end_turn", "stop_sequence": null },
-                "usage": { "output_tokens": output_tokens }
+                "type": "content_block_start",
+                "index": index,
+                "content_block": {
+                    "type": "tool_use",
+                    "id": block.get("id").cloned().unwrap_or(json!("")),
+                    "name": block.get("name").cloned().unwrap_or(json!("")),
+                    "input": {}
+                }
             }),
-        ),
-        ("message_stop", json!({ "type": "message_stop" })),
-    ];
+        ));
+        events.push((
+            "content_block_delta",
+            json!({
+                "type": "content_block_delta",
+                "index": index,
+                "delta": {
+                    "type": "input_json_delta",
+                    "partial_json": block.get("input").cloned().unwrap_or(json!({})).to_string()
+                }
+            }),
+        ));
+        events.push((
+            "content_block_stop",
+            json!({ "type": "content_block_stop", "index": index }),
+        ));
+        index += 1;
+    }
+
+    let stop_reason = if tool_blocks.is_empty() {
+        "end_turn"
+    } else {
+        "tool_use"
+    };
+    events.push((
+        "message_delta",
+        json!({
+            "type": "message_delta",
+            "delta": { "stop_reason": stop_reason, "stop_sequence": null },
+            "usage": { "output_tokens": output_tokens }
+        }),
+    ));
+    events.push(("message_stop", json!({ "type": "message_stop" })));
+
     let body = events
         .into_iter()
         .map(|(event, data)| format!("event: {event}\ndata: {data}\n\n"))
@@ -1799,16 +2004,16 @@ async fn simple_chat(
     let mut messages: Vec<ChatMessage> = Vec::new();
     if let Some(ref system_prompt) = payload.system_prompt {
         if !system_prompt.trim().is_empty() {
-            messages.push(ChatMessage {
-                role: "system".into(),
-                content: ChatMessageContent::text(system_prompt.clone()),
-            });
+            messages.push(ChatMessage::new(
+                "system",
+                ChatMessageContent::text(system_prompt.clone()),
+            ));
         }
     }
-    messages.push(ChatMessage {
-        role: "user".into(),
-        content: ChatMessageContent::text(payload.input.clone()),
-    });
+    messages.push(ChatMessage::new(
+        "user",
+        ChatMessageContent::text(payload.input.clone()),
+    ));
 
     let completion_request = ChatCompletionRequest {
         model: model.clone(),
@@ -1821,6 +2026,8 @@ async fn simple_chat(
         repeat_penalty: None,
         presence_penalty: None,
         stop: None,
+        tools: None,
+        tool_choice: None,
     };
 
     match run_chat(&state.db, &state.runtime, completion_request).await {
@@ -2011,3 +2218,117 @@ const WEB_BOOTSTRAP_ICONS_WOFF2: &[u8] =
     include_bytes!("../web/vendor/bootstrap-icons/fonts/bootstrap-icons.woff2");
 const WEB_BOOTSTRAP_ICONS_WOFF: &[u8] =
     include_bytes!("../web/vendor/bootstrap-icons/fonts/bootstrap-icons.woff");
+
+#[cfg(test)]
+mod anthropic_tool_tests {
+    use super::*;
+
+    #[test]
+    fn tool_schema_maps_to_openai_function() {
+        let tools = vec![json!({
+            "name": "Write",
+            "description": "Writes a file",
+            "input_schema": { "type": "object", "properties": { "file_path": { "type": "string" } } }
+        })];
+        let converted = anthropic_tools_to_openai(&tools);
+        assert_eq!(converted[0]["type"], "function");
+        assert_eq!(converted[0]["function"]["name"], "Write");
+        assert_eq!(converted[0]["function"]["description"], "Writes a file");
+        assert_eq!(
+            converted[0]["function"]["parameters"]["properties"]["file_path"]["type"],
+            "string"
+        );
+    }
+
+    #[test]
+    fn tool_choice_any_becomes_required() {
+        assert_eq!(
+            anthropic_tool_choice_to_openai(&json!({ "type": "any" })),
+            Some(json!("required"))
+        );
+        assert_eq!(
+            anthropic_tool_choice_to_openai(&json!({ "type": "tool", "name": "Read" })),
+            Some(json!({ "type": "function", "function": { "name": "Read" } }))
+        );
+        assert_eq!(
+            anthropic_tool_choice_to_openai(&json!({ "type": "web_search" })),
+            None
+        );
+    }
+
+    #[test]
+    fn assistant_tool_use_becomes_tool_calls() {
+        let mut out = Vec::new();
+        anthropic_message_to_openai(
+            "assistant",
+            &json!([
+                { "type": "text", "text": "Writing it now." },
+                { "type": "tool_use", "id": "toolu_1", "name": "Write", "input": { "file_path": "/tmp/a.py" } }
+            ]),
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].role, "assistant");
+        assert_eq!(out[0].content.to_log_text(), "Writing it now.");
+        let calls = out[0].tool_calls.as_ref().unwrap();
+        assert_eq!(calls[0]["id"], "toolu_1");
+        assert_eq!(calls[0]["function"]["name"], "Write");
+        // Arguments must be a JSON-encoded string, not an object.
+        assert_eq!(
+            calls[0]["function"]["arguments"].as_str().unwrap(),
+            r#"{"file_path":"/tmp/a.py"}"#
+        );
+    }
+
+    #[test]
+    fn tool_result_leads_and_carries_its_id() {
+        let mut out = Vec::new();
+        anthropic_message_to_openai(
+            "user",
+            &json!([
+                { "type": "tool_result", "tool_use_id": "toolu_1", "content": "wrote 12 lines" },
+                { "type": "text", "text": "now run it" }
+            ]),
+            &mut out,
+        );
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].role, "tool");
+        assert_eq!(out[0].tool_call_id.as_deref(), Some("toolu_1"));
+        assert_eq!(out[0].content.to_log_text(), "wrote 12 lines");
+        assert_eq!(out[1].role, "user");
+        assert_eq!(out[1].content.to_log_text(), "now run it");
+    }
+
+    #[test]
+    fn openai_tool_calls_decode_back_to_tool_use() {
+        let calls = vec![json!({
+            "id": "call_abc",
+            "type": "function",
+            "function": { "name": "Bash", "arguments": "{\"command\":\"ls -la\"}" }
+        })];
+        let blocks = openai_tool_calls_to_anthropic(&calls);
+        assert_eq!(blocks[0]["type"], "tool_use");
+        assert_eq!(blocks[0]["id"], "call_abc");
+        assert_eq!(blocks[0]["name"], "Bash");
+        // The JSON-encoded arguments string must come back as a real object.
+        assert_eq!(blocks[0]["input"]["command"], "ls -la");
+    }
+
+    #[test]
+    fn missing_call_id_is_synthesized() {
+        let calls = vec![json!({
+            "function": { "name": "Read", "arguments": "{}" }
+        })];
+        let blocks = openai_tool_calls_to_anthropic(&calls);
+        assert!(blocks[0]["id"].as_str().unwrap().starts_with("toolu_"));
+    }
+
+    #[test]
+    fn plain_string_content_is_unchanged() {
+        let mut out = Vec::new();
+        anthropic_message_to_openai("user", &json!("hello"), &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].content.to_log_text(), "hello");
+        assert!(out[0].tool_calls.is_none());
+    }
+}

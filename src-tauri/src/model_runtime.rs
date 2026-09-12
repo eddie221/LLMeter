@@ -259,6 +259,9 @@ impl ModelRuntime {
             "--port".into(),
             port.to_string(),
             "--log-disable".into(),
+            // Required for llama-server to render `tools` into the prompt and parse the
+            // model's calls back out as OpenAI `tool_calls`.
+            "--jinja".into(),
         ];
         if let Some(ctx) = context_length {
             args.push("--ctx-size".into());

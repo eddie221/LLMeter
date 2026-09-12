@@ -1535,6 +1535,8 @@ async fn chat(
         repeat_penalty: params.as_ref().and_then(|p| p.repeat_penalty),
         presence_penalty: params.as_ref().and_then(|p| p.presence_penalty),
         stop: params.as_ref().and_then(|p| p.stop.clone()),
+        tools: None,
+        tool_choice: None,
     };
     state.runtime.push_log(format!(
         "> chat  model=\"{}\"  messages={}  input=\"{}\"",

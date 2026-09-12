@@ -21,12 +21,35 @@ pub struct ChatCompletionRequest {
     pub presence_penalty: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<Vec<String>>,
+    /// OpenAI function schemas, forwarded to llama-server untouched. llama-server needs
+    /// `--jinja` to parse the model's calls back out (see model_runtime spawn args).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: String,
     pub content: ChatMessageContent,
+    /// Set on an assistant turn that called tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<serde_json::Value>>,
+    /// Set on a `tool` turn, naming the call it answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+}
+
+impl ChatMessage {
+    pub fn new(role: impl Into<String>, content: ChatMessageContent) -> Self {
+        Self {
+            role: role.into(),
+            content,
+            tool_calls: None,
+            tool_call_id: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,7 +168,10 @@ pub async fn run_chat(
                 ))
             }
         }
-        if message.content.is_effectively_empty() {
+        // An assistant turn that only calls tools carries no text, and a tool result may
+        // legitimately be empty; neither is a malformed request.
+        let carries_tool_data = message.tool_calls.is_some() || message.role == "tool";
+        if message.content.is_effectively_empty() && !carries_tool_data {
             return Err(format!("messages[{index}].content must not be empty"));
         }
     }
@@ -428,10 +454,7 @@ async fn run_anthropic_chat(
         model: request.model,
         choices: vec![ChatChoice {
             index: 0,
-            message: ChatMessage {
-                role: "assistant".into(),
-                content: ChatMessageContent::text(output_text.clone()),
-            },
+            message: ChatMessage::new("assistant", ChatMessageContent::text(output_text.clone())),
             finish_reason: Some("stop".into()),
         }],
         usage: Some(ChatUsage {
