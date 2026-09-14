@@ -1799,6 +1799,9 @@ pub fn run() {
         .run(|app_handle, event| {
             match event {
                 // Dock icon clicked while app is running — show the window.
+                // `Reopen` only exists on Apple platforms, so the arm must be
+                // gated the same way the variant is or Linux/Windows won't compile.
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
                 tauri::RunEvent::Reopen { has_visible_windows, .. } => {
                     if !has_visible_windows {
                         if let Some(win) = app_handle.get_webview_window("main") {
