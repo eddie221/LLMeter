@@ -975,7 +975,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                     );
                   })() : (
                     <div key={i} className="appChatMsgRow assistant">
-                      <div className="appChatAsstModelLabel">{msg.meta?.model ?? model}</div>
+                      <div className="appChatAsstModelLabel"><span className="appChatAsstBadge"><Bi name="stars" /></span>{msg.meta?.model || model || 'Assistant'}</div>
                       <div className="appChatAsstContent">
                         <MarkdownView content={msg.content} />
                       </div>
@@ -1002,7 +1002,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                 ))}
                 {loading && (
                   <div className="appChatMsgRow assistant">
-                    <div className="appChatAsstModelLabel">{model}</div>
+                    <div className="appChatAsstModelLabel"><span className="appChatAsstBadge"><Bi name="stars" /></span>{model || 'Assistant'}</div>
                     {streamingText
                       ? <div className="appChatAsstContent"><MarkdownView content={streamingText} /></div>
                       : <div className="appChatAsstContent appChatAsstThinking">

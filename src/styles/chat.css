@@ -1293,3 +1293,41 @@
   .appChatComposer { padding-inline: 12px; }
   .appChatMsgRow.assistant { padding-left: 0; }
 }
+
+/* ── Separate the question from the answer ── */
+.appChatMsgList { gap: 10px; }
+
+.appChatMsgRow.user,
+.appChatMsgRow.user:not(:first-child) {
+  background: var(--bg);
+  border: 1px solid var(--line-soft);
+  border-radius: 16px;
+  margin-top: 14px;
+  padding: 14px 16px;
+}
+.appChatMsgRow.user:first-child { margin-top: 0; }
+
+.appChatMsgRow.assistant { padding: 6px 4px 10px 4px; }
+
+.appChatAsstModelLabel {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.appChatAsstBadge {
+  align-items: center;
+  background: var(--blue-dim);
+  border-radius: 8px;
+  color: var(--blue);
+  display: inline-flex;
+  font-size: 12px;
+  height: 24px;
+  justify-content: center;
+  width: 24px;
+}
+
+@media (max-width: 900px) {
+  .appChatMsgRow.assistant { padding-left: 2px; }
+}
