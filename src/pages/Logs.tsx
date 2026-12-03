@@ -18,6 +18,7 @@ import React, { useState } from 'react';
 import type { RequestLogRecord, UserAccount } from '../types';
 import { EmptyState, ErrorCard, Header, TableControls } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
+import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
 import { paginateRows } from '../lib/pagination';
 import { formatDate } from '../lib/format';
 
@@ -60,6 +61,7 @@ export function renderLogLine(line: string): React.ReactNode {
 }
 
 export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
+  const isPhone = useIsCompact(PHONE_WIDTH);
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<RequestLogRecord | null>(null);
   const [logsShown, setLogsShown] = useState('25');
@@ -99,8 +101,8 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
       </Stack>
     </Card>
     <Card withBorder>
-      <Table.ScrollContainer minWidth={980}>
-        <Table highlightOnHover className="centeredLogTable">
+      <Table.ScrollContainer minWidth={isPhone ? 0 : 980}>
+        <Table highlightOnHover className="centeredLogTable stackTable">
           <Table.Thead><Table.Tr>
             {hasColumn('time') ? <Table.Th>Time</Table.Th> : null}
             {hasColumn('userId') ? <Table.Th>User</Table.Th> : null}
@@ -113,15 +115,15 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
             {hasColumn('details') ? <Table.Th /> : null}
           </Table.Tr></Table.Thead>
           <Table.Tbody>{visibleLogs.map((log) => <Table.Tr key={log.id}>
-            {hasColumn('time') ? <Table.Td>{formatDate(log.created_at)}</Table.Td> : null}
-            {hasColumn('userId') ? <Table.Td>{log.display_name ?? '-'}</Table.Td> : null}
-            {hasColumn('username') ? <Table.Td>{log.username ?? '-'}</Table.Td> : null}
-            {hasColumn('endpoint') ? <Table.Td>{log.endpoint}</Table.Td> : null}
-            {hasColumn('model') ? <Table.Td>{log.model ?? '-'}</Table.Td> : null}
-            {hasColumn('key') ? <Table.Td>{log.api_key_prefix}</Table.Td> : null}
-            {hasColumn('tokens') ? <Table.Td>{log.input_tokens}/{log.output_tokens}</Table.Td> : null}
-            {hasColumn('status') ? <Table.Td><Badge color={log.status_code < 400 ? 'green' : 'red'}>{log.status_code}</Badge></Table.Td> : null}
-            {hasColumn('details') ? <Table.Td><Button size="xs" variant="light" onClick={() => setSelected(log)}>Details</Button></Table.Td> : null}
+            {hasColumn('time') ? <Table.Td data-label="Time">{formatDate(log.created_at)}</Table.Td> : null}
+            {hasColumn('userId') ? <Table.Td data-label="User">{log.display_name ?? '-'}</Table.Td> : null}
+            {hasColumn('username') ? <Table.Td data-label="Username">{log.username ?? '-'}</Table.Td> : null}
+            {hasColumn('endpoint') ? <Table.Td data-label="Endpoint">{log.endpoint}</Table.Td> : null}
+            {hasColumn('model') ? <Table.Td data-label="Model">{log.model ?? '-'}</Table.Td> : null}
+            {hasColumn('key') ? <Table.Td data-label="Key">{log.api_key_prefix}</Table.Td> : null}
+            {hasColumn('tokens') ? <Table.Td data-label="Tokens">{log.input_tokens}/{log.output_tokens}</Table.Td> : null}
+            {hasColumn('status') ? <Table.Td data-label="Status"><Badge color={log.status_code < 400 ? 'green' : 'red'}>{log.status_code}</Badge></Table.Td> : null}
+            {hasColumn('details') ? <Table.Td data-label=""><Button size="xs" variant="light" onClick={() => setSelected(log)}>Details</Button></Table.Td> : null}
           </Table.Tr>)}</Table.Tbody>
         </Table>
 	      </Table.ScrollContainer>

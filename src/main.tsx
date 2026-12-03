@@ -9,7 +9,6 @@ import {
   MantineProvider,
   Text,
 } from '@mantine/core';
-import { useMediaQuery } from '@mantine/hooks';
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
@@ -22,6 +21,7 @@ import type {
 import { pageLabels } from './constants';
 import { ErrorCard } from './components/common';
 import { useAsyncData } from './hooks/useAsyncData';
+import { useIsCompact } from './hooks/useIsCompact';
 import { AuthFrame, LoginScreen, SetupScreen } from './pages/Auth';
 import { ChatPage } from './pages/Chat';
 import { DashboardPage } from './pages/Dashboard';
@@ -98,7 +98,7 @@ function Shell({ currentUser, page, setPage, onLogout, onUpdateUser }: { current
   const mainNavPages: Page[] = ['dashboard', 'models', 'chat', 'logs', ...(showAdminPages ? ['admin' as Page, 'cli' as Page] : [])];
   const [collapsed, setCollapsed] = useState(false);
   // On narrow screens the sidebar becomes a slide-in drawer behind a top bar.
-  const isCompact = useMediaQuery('(max-width: 900px)', false, { getInitialValueInEffect: false });
+  const isCompact = useIsCompact();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const goTo = (next: Page) => { setPage(next); setDrawerOpen(false); };
   useEffect(() => { if (!isCompact) setDrawerOpen(false); }, [isCompact]);

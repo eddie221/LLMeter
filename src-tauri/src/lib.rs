@@ -1805,7 +1805,7 @@ pub fn run() {
                     let app_handle = app_handle.clone();
                     tauri::async_runtime::spawn(async move {
                         if let Some(state) = app_handle.try_state::<AppState>() {
-                            let _ = state.runtime.eject_model(None).await;
+                            state.runtime.shutdown_all().await;
                             let pid_path = server_pid_path(&state.database_path);
                             let _ = std::fs::remove_file(&pid_path);
                         }

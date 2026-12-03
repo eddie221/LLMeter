@@ -94,9 +94,9 @@ export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAc
             <Button onClick={() => setKeyModalOpen(true)}>Create key</Button>
           </TableControls>
         </Group>
-        <Table mt="md">
+        <Table mt="md" className="stackTable">
           <Table.Thead><Table.Tr><Table.Th>Label</Table.Th><Table.Th>Prefix</Table.Th><Table.Th /></Table.Tr></Table.Thead>
-          <Table.Tbody>{visibleProfileKeys.map((key) => <Table.Tr key={key.id}><Table.Td>{key.label}</Table.Td><Table.Td>{key.key_prefix}</Table.Td><Table.Td><Button size="xs" color="red" variant="light" onClick={() => void deleteApiKey(key)}>Delete</Button></Table.Td></Table.Tr>)}</Table.Tbody>
+          <Table.Tbody>{visibleProfileKeys.map((key) => <Table.Tr key={key.id}><Table.Td data-label="Label">{key.label}</Table.Td><Table.Td data-label="Prefix">{key.key_prefix}</Table.Td><Table.Td data-label=""><Button size="xs" color="red" variant="light" onClick={() => void deleteApiKey(key)}>Delete</Button></Table.Td></Table.Tr>)}</Table.Tbody>
         </Table>
       </Card>
       <Modal opened={keyModalOpen} onClose={() => setKeyModalOpen(false)} title="Create API key" centered>

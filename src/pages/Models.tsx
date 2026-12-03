@@ -46,6 +46,7 @@ import { defaultModelLoadSettings } from '../constants';
 import { Bi } from '../components/Bi';
 import { EmptyState, ErrorCard, Header, LoadSettingsSection, StatusToast, TableControls } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
+import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
 import { paginateRows } from '../lib/pagination';
 import { formatBytes } from '../lib/format';
 import { SettingsPanel } from './Settings';
@@ -289,6 +290,7 @@ function chatCurlExample(modelName: string, host: string, port: number, variant:
 }
 
 export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadServerStatus, setPage, onOpenInChat }: { currentUser: UserAccount; serverStatus: ServerStatus | null; setServerStatus: React.Dispatch<React.SetStateAction<ServerStatus | null>>; reloadServerStatus: () => Promise<void>; setPage?: (page: Page) => void; onOpenInChat?: (modelName: string) => void }) {
+  const isPhone = useIsCompact(PHONE_WIDTH);
   // Managing models (import, download, load, delete) is desktop-only; the browser UI just views them.
   const isAdmin = currentUser.role === 'admin' && !isWeb;
   const { data, error, reload } = useAsyncData<ModelRecord[]>(async () => { await invoke('scan_model_store'); return invoke('list_models'); }, []);
@@ -1068,17 +1070,17 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                   </TableControls>
                 </Group>
                 <Card withBorder>
-                  <Table.ScrollContainer minWidth={600}>
-                    <Table highlightOnHover>
+                  <Table.ScrollContainer minWidth={isPhone ? 0 : 600}>
+                    <Table highlightOnHover className="stackTable">
                       <Table.Thead><Table.Tr><Table.Th>Name</Table.Th><Table.Th>Type / Inputs</Table.Th><Table.Th>Status</Table.Th><Table.Th>Size</Table.Th>{isAdmin ? <Table.Th>Action</Table.Th> : null}</Table.Tr></Table.Thead>
                       <Table.Tbody>
                         {visibleModels.map(model => (
                           <Table.Tr key={model.id} className={selectedModel?.id === model.id && !selectedLoadedName ? 'selectableModelRow selected' : 'selectableModelRow'} onClick={() => { setSelectedModelId(model.id); setSelectedLoadedName(null); }}>
-                            <Table.Td>{model.name}</Table.Td>
-                            <Table.Td><ModelTypeBadge model={model} /></Table.Td>
-                            <Table.Td><Badge color={loadedBaseIds.has(model.id) ? 'green' : 'gray'} variant={loadedBaseIds.has(model.id) ? 'light' : 'outline'}>{loadedBaseIds.has(model.id) ? 'loaded' : 'unloaded'}</Badge></Table.Td>
-                            <Table.Td>{formatBytes(model.size_bytes)}</Table.Td>
-                            {isAdmin ? <Table.Td><Button size="xs" color="red" variant="light" loading={deletingModelId === model.id} disabled={(deletingModelId !== null && deletingModelId !== model.id) || loadedStatuses.some(s => s.model_id === model.id && (s.busy || s.loading))} title={loadedStatuses.some(s => s.model_id === model.id && s.busy) ? 'Model is processing a request' : loadedStatuses.some(s => s.model_id === model.id && s.loading) ? 'Model is loading' : undefined} onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => requestDeleteModel(event, model)}>Delete</Button></Table.Td> : null}
+                            <Table.Td data-label="Name">{model.name}</Table.Td>
+                            <Table.Td data-label="Type / Inputs"><ModelTypeBadge model={model} /></Table.Td>
+                            <Table.Td data-label="Status"><Badge color={loadedBaseIds.has(model.id) ? 'green' : 'gray'} variant={loadedBaseIds.has(model.id) ? 'light' : 'outline'}>{loadedBaseIds.has(model.id) ? 'loaded' : 'unloaded'}</Badge></Table.Td>
+                            <Table.Td data-label="Size">{formatBytes(model.size_bytes)}</Table.Td>
+                            {isAdmin ? <Table.Td data-label=""><Button size="xs" color="red" variant="light" loading={deletingModelId === model.id} disabled={(deletingModelId !== null && deletingModelId !== model.id) || loadedStatuses.some(s => s.model_id === model.id && (s.busy || s.loading))} title={loadedStatuses.some(s => s.model_id === model.id && s.busy) ? 'Model is processing a request' : loadedStatuses.some(s => s.model_id === model.id && s.loading) ? 'Model is loading' : undefined} onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => requestDeleteModel(event, model)}>Delete</Button></Table.Td> : null}
                           </Table.Tr>
                         ))}
                       </Table.Tbody>

@@ -244,19 +244,40 @@ async fn daemon_main(db_path: PathBuf) -> Result<(), String> {
     let server = ServerManager::new();
 
     server
-        .ensure_service(db, runtime, session_store_dir)
+        .ensure_service(db, runtime.clone(), session_store_dir)
         .await?;
     server.start_api();
 
     // Write our own PID so 'server stop' can find us
     let pid = std::process::id();
-    let _ = std::fs::write(pid_file_path(&db_path), pid.to_string());
+    let pid_path = pid_file_path(&db_path);
+    let _ = std::fs::write(&pid_path, pid.to_string());
 
-    // Block until SIGTERM or Ctrl-C
-    tokio::signal::ctrl_c()
-        .await
-        .map_err(|e| format!("signal error: {e}"))?;
+    // Block until SIGTERM (what `server stop` sends) or Ctrl-C. Plain SIGTERM would kill this
+    // process outright and leave the llama-server / mlx-lm children running, holding their RAM.
+    wait_for_shutdown_signal().await?;
+    server.stop();
+    runtime.shutdown_all().await;
+    let _ = std::fs::remove_file(&pid_path);
     Ok(())
+}
+
+async fn wait_for_shutdown_signal() -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut term = signal(SignalKind::terminate()).map_err(|e| format!("signal error: {e}"))?;
+        let mut hup = signal(SignalKind::hangup()).map_err(|e| format!("signal error: {e}"))?;
+        tokio::select! {
+            res = tokio::signal::ctrl_c() => res.map_err(|e| format!("signal error: {e}")),
+            _ = term.recv() => Ok(()),
+            _ = hup.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c().await.map_err(|e| format!("signal error: {e}"))
+    }
 }
 
 // ── command dispatch ──────────────────────────────────────────────────────────
@@ -375,6 +396,16 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 return Err("server stop is not supported on this platform".into());
             }
 
+            // The daemon stops its model processes before exiting, which can take a moment.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            while process_running(pid) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            if process_running(pid) {
+                return Err(format!(
+                    "server (pid={pid}) did not exit within 15s; check it with `server status`"
+                ));
+            }
             let _ = std::fs::remove_file(&pid_path);
             println!("server stopped (pid={pid})");
             Ok(())

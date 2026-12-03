@@ -12,7 +12,6 @@ import {
   TextInput,
   Textarea,
 } from '@mantine/core';
-import { useMediaQuery } from '@mantine/hooks';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import type {
@@ -27,6 +26,7 @@ import { Bi } from '../components/Bi';
 import { MarkdownView } from '../components/Markdown';
 import { ErrorCard } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
+import { useIsCompact } from '../hooks/useIsCompact';
 import { formatBytes, downloadTextFile } from '../lib/format';
 
 export type ChatMsgAttachment = { name: string; mime: string; size: number; kind: 'text' | 'image' | 'binary'; content: string };
@@ -242,7 +242,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
   const [sidebarSessionsByGroup, setSidebarSessionsByGroup] = useState<Record<string, ChatSession[]>>({});
   const [activeSessionId, setActiveSessionId] = useState('');
   // On narrow screens the chat list and the conversation take turns filling the page.
-  const isCompact = useMediaQuery('(max-width: 900px)', false, { getInitialValueInEffect: false });
+  const isCompact = useIsCompact();
   const [listOpen, setListOpen] = useState(true);
   const [chatSearch, setChatSearch] = useState('');
   const [chatSortBy, setChatSortBy] = useState<ChatSortBy>('updated');

@@ -492,6 +492,19 @@ impl ModelRuntime {
         Ok(self.statuses().await)
     }
 
+    /// Kills every loaded model process, even ones mid-request. For shutdown only: unlike
+    /// `eject_model`, it never refuses because a model is busy, so nothing is left running.
+    pub async fn shutdown_all(&self) {
+        let mut loaded: Vec<LoadedModel> =
+            self.inner.lock().await.drain().map(|(_, loaded)| loaded).collect();
+        self.last_used.lock().await.clear();
+        for model in &mut loaded {
+            let _ = model.child.kill().await;
+            let _ = model.child.wait().await;
+            self.push_log(format!("[{}] Model stopped (shutdown)", model.runtime_name)).await;
+        }
+    }
+
     pub async fn eject_model_id(&self, model_id: i64) -> Result<Vec<LoadedModelStatus>, String> {
         let mut loaded = {
             let mut inner = self.inner.lock().await;
