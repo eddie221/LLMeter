@@ -3,7 +3,7 @@ import {
   Badge,
   Button,
   Card,
-  Checkbox,
+  Switch,
   Group,
   Modal,
   SimpleGrid,
@@ -93,15 +93,15 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
     <Card withBorder>
       <Stack gap="xs">
         <Text size="sm" c="dimmed" fw={700}>Columns</Text>
-        <Checkbox.Group value={visibleColumns} onChange={setVisibleColumns}>
+        <Switch.Group value={visibleColumns} onChange={setVisibleColumns}>
           <Group gap="md">
-            {logColumnOptions.map(option => <Checkbox key={option.value} value={option.value} label={option.label} />)}
+            {logColumnOptions.map(option => <Switch key={option.value} size="sm" value={option.value} label={option.label} />)}
           </Group>
-        </Checkbox.Group>
+        </Switch.Group>
       </Stack>
     </Card>
     <Card withBorder>
-      <Table.ScrollContainer minWidth={isPhone ? 0 : 980}>
+      <Table.ScrollContainer minWidth={isPhone ? 0 : 980} type="native" className="logTableScroll">
         <Table highlightOnHover className="centeredLogTable stackTable">
           <Table.Thead><Table.Tr>
             {hasColumn('time') ? <Table.Th>Time</Table.Th> : null}

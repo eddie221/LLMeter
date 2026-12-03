@@ -295,3 +295,20 @@
     border-radius: 0;
   }
 }
+
+/* ── Logs: table scrolls inside its own frame so the header stays put ── */
+@media (min-width: 641px) {
+  .logTableScroll {
+    max-height: calc(100dvh - 300px);
+    min-height: 240px;
+    overflow: auto;
+  }
+
+  .logTableScroll thead th {
+    background: var(--panel);
+    box-shadow: inset 0 -1px 0 var(--line-soft);
+    position: sticky;
+    top: 0;
+    z-index: 2;
+  }
+}
