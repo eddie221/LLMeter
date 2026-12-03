@@ -521,3 +521,16 @@
 }
 .mantine-Tabs-tab:hover { background: transparent; color: var(--text); }
 .mantine-Tabs-tab[data-active] { background: var(--blue-dim); color: var(--blue); }
+
+/* Tab strips inside side panels fill the panel instead of overflowing it */
+.loadSettingsCard .mantine-Tabs-list,
+.appChatParamsSidebar .mantine-Tabs-list {
+  display: flex;
+  width: 100%;
+}
+.loadSettingsCard .mantine-Tabs-tab,
+.appChatParamsSidebar .mantine-Tabs-tab {
+  flex: 1;
+  justify-content: center;
+  padding-inline: 8px;
+}

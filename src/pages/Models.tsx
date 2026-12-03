@@ -278,8 +278,8 @@ export async function enrichHuggingFaceFileSizes(model: HuggingFaceModel): Promi
 function InfoRow({ label, value }: { label: string; value: string }) {
   return (
     <Group justify="space-between" gap="xs" style={{ padding: '3px 0' }}>
-      <Text size="xs" c="dimmed">{label}</Text>
-      <Text size="xs" fw={600} style={{ textAlign: 'right', maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{value}</Text>
+      <Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>{label}</Text>
+      <Text size="xs" fw={600} title={value} style={{ textAlign: 'right', minWidth: 0, flex: 1, overflowWrap: 'anywhere' }}>{value}</Text>
     </Group>
   );
 }
