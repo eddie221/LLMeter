@@ -312,3 +312,6 @@
     z-index: 2;
   }
 }
+
+/* Collapsed prompt/output previews show a few lines; Expand shows everything */
+.promptText.collapsed textarea { overflow: hidden; }

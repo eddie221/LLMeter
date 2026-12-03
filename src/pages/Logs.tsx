@@ -24,6 +24,19 @@ import { formatDate } from '../lib/format';
 
 const LOG_MODULE_PALETTE = ['#14b8a6', '#3b82f6', '#9b5cf6', '#f2418f', '#ff8a33', '#a3e635', '#38bdf8', '#fb7185', '#facc15', '#818cf8'];
 
+function PromptBlock({ label, text }: { label: string; text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="promptBlock">
+      <Group justify="space-between" align="center" mb={4}>
+        <Text size="sm" fw={500}>{label}</Text>
+        <Button size="compact-xs" variant="subtle" onClick={() => setExpanded(value => !value)}>{expanded ? 'Collapse' : 'Expand'}</Button>
+      </Group>
+      <Textarea className={expanded ? 'promptText' : 'promptText collapsed'} autosize minRows={expanded ? 5 : 3} maxRows={expanded ? undefined : 5} value={text} readOnly />
+    </div>
+  );
+}
+
 export function hashModuleColor(module: string): string {
   let h = 0;
   for (let i = 0; i < module.length; i++) h = (h * 31 + module.charCodeAt(i)) >>> 0;
@@ -141,8 +154,8 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
           <Card withBorder><Text size="xs" c="dimmed" tt="uppercase" fw={800}>Input tokens</Text><Text>{selected.input_tokens.toLocaleString()}</Text></Card>
           <Card withBorder><Text size="xs" c="dimmed" tt="uppercase" fw={800}>Output tokens</Text><Text>{selected.output_tokens.toLocaleString()}</Text></Card>
         </SimpleGrid>
-        <Textarea label="Input" autosize minRows={5} value={selected.input_text} readOnly />
-        <Textarea label="Output" autosize minRows={5} value={selected.output_text} readOnly />
+        <PromptBlock key={`in-${selected.id}`} label="Input" text={selected.input_text} />
+        <PromptBlock key={`out-${selected.id}`} label="Output" text={selected.output_text} />
         {selected.error_message ? <ErrorCard message={selected.error_message} /> : null}
       </Stack> : null}
     </Modal>
