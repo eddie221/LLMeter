@@ -1,23 +1,39 @@
 use crate::db::Db;
-use crate::llama_bundle::resolve_llama_server;
+use crate::runtime_backend::{launch_command, RuntimeBackend};
 use crate::types::{LoadedModelStatus, ModelLoadSettings, ModelRecord};
 use std::collections::HashMap;
 use std::net::TcpListener as StdTcpListener;
-use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{sleep, Duration};
 
 const MAX_LOG_LINES: usize = 500;
+
+/// Holds a model's request slot and its `active` count. Dropping it (including when the
+/// request future is cancelled) frees the slot and starts the idle-eject clock.
+pub struct RequestSlot {
+    runtime: ModelRuntime,
+    runtime_name: String,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl Drop for RequestSlot {
+    fn drop(&mut self) {
+        let runtime = self.runtime.clone();
+        let name = std::mem::take(&mut self.runtime_name);
+        tokio::spawn(async move { runtime.decrement_active(&name).await });
+    }
+}
 
 #[derive(Clone)]
 pub struct ModelRuntime {
     inner: Arc<Mutex<HashMap<String, LoadedModel>>>,
     loading: Arc<Mutex<HashMap<String, ModelRecord>>>,
     active: Arc<Mutex<HashMap<String, usize>>>,
+    gates: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
     last_used: Arc<Mutex<HashMap<String, std::time::Instant>>>,
     logs: Arc<Mutex<Vec<String>>>,
     pub client: reqwest::Client,
@@ -29,6 +45,7 @@ impl Default for ModelRuntime {
             inner: Arc::new(Mutex::new(HashMap::new())),
             loading: Arc::new(Mutex::new(HashMap::new())),
             active: Arc::new(Mutex::new(HashMap::new())),
+            gates: Arc::new(Mutex::new(HashMap::new())),
             last_used: Arc::new(Mutex::new(HashMap::new())),
             logs: Arc::new(Mutex::new(Vec::new())),
             client: reqwest::Client::new(),
@@ -44,6 +61,28 @@ struct LoadedModel {
     n_threads: Option<u32>,
     load_settings: Option<ModelLoadSettings>,
     child: Child,
+    backend: RuntimeBackend,
+}
+
+/// Undoes `increment_active` if a queued request is dropped before it gets a slot.
+struct CancelGuard {
+    runtime: ModelRuntime,
+    name: Option<String>,
+}
+
+impl CancelGuard {
+    fn disarm(mut self) {
+        self.name = None;
+    }
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        if let Some(name) = self.name.take() {
+            let runtime = self.runtime.clone();
+            tokio::spawn(async move { runtime.decrement_active(&name).await });
+        }
+    }
 }
 
 impl ModelRuntime {
@@ -156,6 +195,33 @@ impl ModelRuntime {
         statuses
     }
 
+    /// Waits for a free request slot on `runtime_name`. The model counts as busy from the
+    /// moment the request queues, so it cannot be auto-ejected while requests are waiting.
+    pub async fn acquire_slot(&self, runtime_name: &str) -> RequestSlot {
+        // The gate is sized when the model loads (see `load_model_inner`); a model that is
+        // not loaded falls back to one at a time and fails later at `endpoint_for`.
+        let gate = self
+            .gates
+            .lock()
+            .await
+            .entry(runtime_name.to_string())
+            .or_insert_with(|| Arc::new(Semaphore::new(1)))
+            .clone();
+        self.increment_active(runtime_name).await;
+        let permit = match gate.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                self.push_log(format!("[{runtime_name}] Busy; request queued.")).await;
+                // If this request is dropped while queued, release its busy count.
+                let waiting = CancelGuard { runtime: self.clone(), name: Some(runtime_name.to_string()) };
+                let permit = gate.acquire_owned().await.expect("request gate is never closed");
+                waiting.disarm();
+                permit
+            }
+        };
+        RequestSlot { runtime: self.clone(), runtime_name: runtime_name.to_string(), _permit: permit }
+    }
+
     pub async fn increment_active(&self, runtime_name: &str) {
         let mut active = self.active.lock().await;
         *active.entry(runtime_name.to_string()).or_insert(0) += 1;
@@ -189,6 +255,12 @@ impl ModelRuntime {
         Ok(format!("http://127.0.0.1:{port}/v1/chat/completions"))
     }
 
+    pub async fn prepare_chat_payload(&self, model_name: &str, payload: serde_json::Value) -> Result<serde_json::Value, String> {
+        let inner = self.inner.lock().await;
+        let loaded = inner.get(model_name).ok_or_else(|| format!("Model '{model_name}' is not loaded."))?;
+        crate::runtime_backend::prepare_payload(loaded.backend, payload, loaded.load_settings.as_ref())
+    }
+
     pub async fn embeddings_endpoint_for(&self, model_name: &str) -> Result<String, String> {
         let inner = self.inner.lock().await;
         let loaded = inner.get(model_name).ok_or_else(|| {
@@ -218,8 +290,7 @@ impl ModelRuntime {
         let model = db
             .get_model_by_id(model_id)?
             .ok_or_else(|| format!("Unknown model id {model_id}."))?;
-        let runtime_name = self.next_runtime_name(&model.name).await;
-        self.loading.lock().await.insert(runtime_name.clone(), model.clone());
+        let runtime_name = self.reserve_runtime_name(&model).await;
         let result = self.load_model_inner(model, runtime_name.clone(), context_length, n_threads, load_settings, db).await;
         self.loading.lock().await.remove(&runtime_name);
         result
@@ -236,91 +307,32 @@ impl ModelRuntime {
     ) -> Result<Vec<LoadedModelStatus>, String> {
         if model.status != "ready" {
             return Err(format!(
-                "Model '{}' is not ready. Only GGUF models can be loaded.",
+                "Model '{}' is not ready. Import a supported GGUF file or MLX folder.",
                 model.name
             ));
         }
-        if !Path::new(&model.path).is_file() {
-            return Err(format!(
-                "Model file '{}' is missing. Re-import a valid GGUF file before loading.",
-                model.path
-            ));
+        // Older MLX downloads may have been recorded as GGUF by a previous build.
+        // A model directory with a complete MLX snapshot is authoritative.
+        let backend = if std::path::Path::new(&model.path).is_dir()
+            && std::path::Path::new(&model.path).join("config.json").is_file()
+        {
+            RuntimeBackend::Mlx
+        } else {
+            RuntimeBackend::for_format(&model.format)?
+        };
+        let effective_context_length = if backend == RuntimeBackend::Mlx {
+            model.context_length_max.or(context_length)
+        } else {
+            context_length
+        };
+        let mut settings = db.get_settings()?;
+        if backend == RuntimeBackend::Mlx && settings.mlx_python_path.as_deref().map(str::trim).filter(|p| !p.is_empty()).is_none() {
+            settings.mlx_python_path = crate::mlx_env::ensure(db, self).await?
+                .map(|p| p.to_string_lossy().into_owned());
         }
-        let settings = db.get_settings()?;
-        let executable = resolve_llama_server(settings.llama_cpp_path.as_deref())?;
         let port = find_free_port()?;
-
-        // Build the arg list separately so we can log the full command.
-        let mut args: Vec<String> = vec![
-            "-m".into(),
-            model.path.clone(),
-            "--host".into(),
-            "127.0.0.1".into(),
-            "--port".into(),
-            port.to_string(),
-            "--log-disable".into(),
-            // Required for llama-server to render `tools` into the prompt and parse the
-            // model's calls back out as OpenAI `tool_calls`.
-            "--jinja".into(),
-        ];
-        if let Some(ctx) = context_length {
-            args.push("--ctx-size".into());
-            args.push(ctx.to_string());
-        }
-        if let Some(threads) = n_threads {
-            args.push("--threads".into());
-            args.push(threads.to_string());
-        }
-        if let Some(settings) = &load_settings {
-            args.push("--temp".into());
-            args.push(settings.temperature.to_string());
-            if settings.limit_response_length {
-                if let Some(max_tokens) = settings.max_tokens {
-                    args.push("--n-predict".into());
-                    args.push(max_tokens.to_string());
-                }
-            }
-            if let Some(top_k) = settings.top_k {
-                args.push("--top-k".into());
-                args.push(top_k.to_string());
-            }
-            if settings.repeat_penalty_enabled {
-                if let Some(repeat_penalty) = settings.repeat_penalty {
-                    args.push("--repeat-penalty".into());
-                    args.push(repeat_penalty.to_string());
-                }
-            }
-            if settings.presence_penalty_enabled {
-                if let Some(presence_penalty) = settings.presence_penalty {
-                    args.push("--presence-penalty".into());
-                    args.push(presence_penalty.to_string());
-                }
-            }
-            if settings.top_p_enabled {
-                if let Some(top_p) = settings.top_p {
-                    args.push("--top-p".into());
-                    args.push(top_p.to_string());
-                }
-            }
-            if settings.min_p_enabled {
-                if let Some(min_p) = settings.min_p {
-                    args.push("--min-p".into());
-                    args.push(min_p.to_string());
-                }
-            }
-            if settings.enable_embeddings {
-                args.push("--embedding".into());
-                if let Some(pooling) = &settings.pooling {
-                    args.push("--pooling".into());
-                    args.push(pooling.clone());
-                }
-            }
-        }
-
-        if let Some(mmproj) = &model.mmproj_path {
-            args.push("--mmproj".into());
-            args.push(mmproj.clone());
-        }
+        let (executable, args) = launch_command(backend, &model, &settings, port, effective_context_length, n_threads, &load_settings)?;
+        let engine = backend.label();
 
         // Record the exact command line for this model load.
         {
@@ -337,16 +349,16 @@ impl ModelRuntime {
                     .collect::<Vec<_>>()
                     .join(" ")
             );
-            tracing::info!("[{}] spawning llama-server on port {}", runtime_name, port);
+            tracing::info!("[{}] spawning {} on port {}", runtime_name, engine, port);
             self.logs.lock().await.push(cmd_line);
         }
 
         let mut cmd = Command::new(&executable);
-        cmd.args(&args).stdout(Stdio::null()).stderr(Stdio::piped());
+        cmd.kill_on_drop(true).env("HF_HUB_OFFLINE", "1").env("PYTHONUNBUFFERED", "1").args(&args).stdout(Stdio::null()).stderr(Stdio::piped());
 
         let mut child = cmd
             .spawn()
-            .map_err(|err| format!("Failed to start llama-server process: {err}"))?;
+            .map_err(|err| format!("Failed to start {engine} process: {err}. For MLX, configure a Python environment with mlx-lm installed."))?;
 
         // Drain stderr into the shared log buffer on a background task.
         if let Some(stderr) = child.stderr.take() {
@@ -376,16 +388,14 @@ impl ModelRuntime {
         loop {
             if start.elapsed() >= timeout {
                 let _ = child.kill().await;
-                self.push_log(format!("[{runtime_name}] ERROR — timed out waiting for llama-server to start (5 min)")).await;
-                return Err("llama-server did not become ready within 5 minutes. \
-                     The model may be too large or the executable invalid."
-                    .to_string());
+                self.push_log(format!("[{runtime_name}] ERROR — timed out waiting for {engine} to start (5 min)")).await;
+                return Err(format!("{engine} did not become ready within 5 minutes. Check runtime logs."));
             }
             match child.try_wait() {
                 Ok(Some(exit)) => {
-                    self.push_log(format!("[{runtime_name}] ERROR — llama-server exited prematurely: {exit}")).await;
+                    self.push_log(format!("[{runtime_name}] ERROR — {engine} exited prematurely: {exit}")).await;
                     return Err(format!(
-                        "llama-server exited with {exit}. \
+                        "{engine} exited with {exit}. \
                          Check the executable path and model file in Settings."
                     ))
                 }
@@ -407,6 +417,9 @@ impl ModelRuntime {
 
         tracing::info!("[{}] model ready on port {}", runtime_name, port);
         self.push_log(format!("[{runtime_name}] Ready — model loaded on :{port}")).await;
+        // llama.cpp serves `max_concurrency` requests at once (matching --parallel); mlx-lm one.
+        let slots = if backend == RuntimeBackend::Mlx { 1 } else { settings.concurrency() };
+        self.gates.lock().await.insert(runtime_name.clone(), Arc::new(Semaphore::new(slots)));
         self.last_used.lock().await.insert(runtime_name.clone(), std::time::Instant::now());
         let mut inner = self.inner.lock().await;
         inner.insert(
@@ -415,10 +428,11 @@ impl ModelRuntime {
                 model,
                 runtime_name,
                 port,
-                context_length,
+                context_length: effective_context_length,
                 n_threads,
                 load_settings,
                 child,
+                backend,
             },
         );
         drop(inner);
@@ -522,23 +536,154 @@ impl ModelRuntime {
         });
     }
 
-    async fn next_runtime_name(&self, base_name: &str) -> String {
+    async fn reserve_runtime_name(&self, model: &ModelRecord) -> String {
         let inner = self.inner.lock().await;
-        if !inner.contains_key(base_name) {
-            return base_name.to_string();
-        }
+        let mut loading = self.loading.lock().await;
+        let mut name = model.name.clone();
         for index in 2.. {
-            let candidate = format!("{base_name}:{index}");
-            if !inner.contains_key(&candidate) {
-                return candidate;
+            if !inner.contains_key(&name) && !loading.contains_key(&name) {
+                loading.insert(name.clone(), model.clone());
+                return name;
             }
+            name = format!("{}:{index}", model.name);
         }
         unreachable!("unbounded runtime name search should always return");
     }
+
 }
 
 fn find_free_port() -> Result<u16, String> {
     let listener = StdTcpListener::bind("127.0.0.1:0").map_err(|err| err.to_string())?;
     let port = listener.local_addr().map_err(|err| err.to_string())?.port();
     Ok(port)
+}
+
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+mod tests {
+    use super::*;
+    use crate::inference::{run_chat, ChatCompletionRequest};
+    use crate::types::SaveSettingsRequest;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn requests_for_one_model_run_one_at_a_time_in_order() {
+        let runtime = ModelRuntime::new();
+        let first = runtime.acquire_slot("m").await;
+        let rt = runtime.clone();
+        let second = tokio::spawn(async move { rt.acquire_slot("m").await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!second.is_finished(), "second request must wait for the first");
+        assert_eq!(runtime.active.lock().await.get("m").copied(), Some(2));
+
+        drop(first);
+        let second = tokio::time::timeout(Duration::from_secs(2), second).await.unwrap().unwrap();
+        drop(second);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(runtime.active.lock().await.get("m").is_none());
+
+        // A queued request that is cancelled gives back its busy count.
+        let held = runtime.acquire_slot("m").await;
+        let rt = runtime.clone();
+        let queued = tokio::spawn(async move { rt.acquire_slot("m").await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        queued.abort();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(runtime.active.lock().await.get("m").copied(), Some(1));
+        drop(held);
+    }
+
+    // Exercise actual child processes and HTTP routing without model downloads or GPU use.
+    #[tokio::test]
+    async fn mixed_backends_load_route_and_eject_independently() {
+        let root = std::env::temp_dir().join(crate::auth::generate_secret("llmeter-runtime-test"));
+        let snapshot = root.join("mlx-model");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        for (name, content) in [
+            ("config.json", r#"{"model_type":"llama"}"#),
+            ("tokenizer_config.json", "{}"),
+            ("tokenizer.json", "{}"),
+            ("model.safetensors", "test weights"),
+        ] {
+            std::fs::write(snapshot.join(name), content).unwrap();
+        }
+        let gguf = root.join("model.gguf");
+        std::fs::write(&gguf, "test weights").unwrap();
+        let executable = root.join("fake-runtime");
+        std::fs::write(&executable, r#"#!/usr/bin/env python3
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200 if self.path == '/health' else 404)
+        self.end_headers()
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        result = {'id':'test', 'object':'chat.completion', 'created':0, 'model':body['model'],
+                  'choices':[{'index':0, 'message':{'role':'assistant','content':body['model']}, 'finish_reason':'stop'}],
+                  'usage':{'prompt_tokens':1,'completion_tokens':1,'total_tokens':2}}
+        self.send_response(200)
+        self.send_header('Content-Type','application/json')
+        self.end_headers()
+        self.wfile.write(json.dumps(result).encode())
+HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port')+1])), Handler).serve_forever()
+"#).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let db = Db::new(root.join("test.sqlite"), root.join("store"));
+        db.init().unwrap();
+        // Existing databases may be initialized repeatedly after migration.
+        db.init().unwrap();
+        let settings = db.get_settings().unwrap();
+        db.save_settings(SaveSettingsRequest {
+            host: settings.host, port: settings.port, default_model: None,
+            llama_cpp_path: Some(executable.to_string_lossy().into()),
+            mlx_python_path: Some(executable.to_string_lossy().into()),
+            hf_convert_script_path: settings.hf_convert_script_path,
+            allow_non_localhost: false, require_api_key: true,
+            anthropic_api_key: None, inference_defaults: None, max_concurrency: None,
+        }).unwrap();
+        assert_eq!(db.get_settings().unwrap().mlx_python_path.as_deref(), executable.to_str());
+        let mlx = db.import_model(snapshot.to_string_lossy().into()).unwrap();
+        assert_eq!(mlx.format, "mlx");
+        let downloaded = db.import_mlx_from_hf(&snapshot, "mlx-community/test-model").unwrap();
+        assert_eq!(downloaded.format, "mlx");
+        assert_eq!(downloaded.hf_repo.as_deref(), Some("mlx-community/test-model"));
+        assert_eq!(downloaded.id, mlx.id);
+        assert_eq!(db.import_model(snapshot.to_string_lossy().into()).unwrap().id, mlx.id);
+        let gguf = db.import_model(gguf.to_string_lossy().into()).unwrap();
+        let runtime = ModelRuntime::new();
+        let (a, b) = tokio::join!(
+            runtime.load_model(&db, gguf.id, Some(4096), Some(2), None),
+            runtime.load_model(&db, mlx.id, None, None, None),
+        );
+        a.unwrap(); b.unwrap();
+        let statuses = runtime.statuses().await;
+        assert_eq!(statuses.iter().filter(|s| s.loaded).count(), 2);
+        assert_ne!(statuses[0].port, statuses[1].port);
+        for (model, expected) in [(&gguf, gguf.name.as_str()), (&mlx, "default_model")] {
+            let request: ChatCompletionRequest = serde_json::from_value(serde_json::json!({
+                "model":model.name,"messages":[{"role":"user","content":"hello"}]
+            })).unwrap();
+            let result = run_chat(&db, &runtime, request).await.unwrap();
+            assert_eq!(result.output_text, expected);
+            assert_eq!(result.response.model, model.name);
+        }
+        // Simultaneous loads of the same model must reserve different aliases.
+        let (a, b) = tokio::join!(
+            runtime.load_model(&db, mlx.id, None, None, None),
+            runtime.load_model(&db, mlx.id, None, None, None),
+        );
+        a.unwrap(); b.unwrap();
+        assert_eq!(runtime.statuses().await.iter().filter(|s| s.loaded).count(), 4);
+        assert!(runtime.endpoint_for(&format!("{}:2", mlx.name)).await.is_ok());
+        assert!(runtime.endpoint_for(&format!("{}:3", mlx.name)).await.is_ok());
+        assert!(runtime.embeddings_endpoint_for(&mlx.name).await.is_err());
+        runtime.eject_model(Some(mlx.name.clone())).await.unwrap();
+        assert!(runtime.endpoint_for(&mlx.name).await.is_err());
+        assert!(runtime.endpoint_for(&gguf.name).await.is_ok());
+        runtime.eject_model(None).await.unwrap();
+        assert!(runtime.statuses().await.is_empty());
+        db.delete_model(mlx.id).unwrap();
+        assert!(snapshot.join("model.safetensors").is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

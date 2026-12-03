@@ -122,6 +122,35 @@
   color: #bfdbfe;
 }
 
+.statusToast {
+  position: fixed;
+  top: 24px;
+  right: 24px;
+  z-index: 1000;
+  width: min(440px, calc(100vw - 32px));
+  padding: 18px 48px 18px 20px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(18px);
+}
+
+.statusToastMessage {
+  overflow-wrap: anywhere;
+}
+
+.statusToastClose {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  color: inherit;
+}
+
+@media (max-width: 600px) {
+  .statusToast {
+    top: 16px;
+    right: 16px;
+  }
+}
+
 .secretCard {
   border-color: #245f35;
   background: rgba(27, 68, 38, 0.28);

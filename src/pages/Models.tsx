@@ -44,7 +44,7 @@ import type {
 } from '../types';
 import { defaultModelLoadSettings } from '../constants';
 import { Bi } from '../components/Bi';
-import { EmptyState, ErrorCard, Header, LoadSettingsSection, StatusCard, TableControls } from '../components/common';
+import { EmptyState, ErrorCard, Header, LoadSettingsSection, StatusToast, TableControls } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { paginateRows } from '../lib/pagination';
 import { formatBytes } from '../lib/format';
@@ -299,6 +299,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     return () => clearInterval(id);
   }, [reload]);
   const [message, setMessage] = useState<string | null>(null);
+  const closeMessage = useCallback(() => setMessage(null), []);
   const [importPath, setImportPath] = useState('');
   const [importOpen, setImportOpen] = useState(false);
   const [hfSearch, setHfSearch] = useState('');
@@ -448,22 +449,51 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const convertHuggingFaceModel = async (model: HuggingFaceModel) => {
     const modelId = huggingFaceModelId(model);
     const files = huggingFaceConvertibleFiles(model);
+    const isMlx = model.tags?.includes('mlx') ?? false;
     setMessage(null);
     setHfError(null);
-    setHfDownloading(`convert:${modelId}`);
+    const downloadId = `${isMlx ? 'mlx' : 'convert'}:${modelId}`;
+    setHfDownloading(downloadId);
     setHfDownloadProgress(null);
+    if (isMlx) {
+      const totalSize = files.every(file => file.size != null)
+        ? files.reduce((sum, file) => sum + (file.size ?? 0), 0) : null;
+      setDownloads(prev => {
+        const next = new Map(prev);
+        next.set(downloadId, {
+          id: downloadId, label: `${modelId} (MLX)`, sizeBytes: totalSize,
+          downloadedBytes: 0, totalBytes: null, status: 'downloading',
+          startedAt: Date.now(), partIndex: 1, partTotal: files.length,
+        });
+        return next;
+      });
+      setDownloadsOpen(true);
+    }
     try {
-      await invoke('download_and_convert_hf_model', {
+      await invoke(isMlx ? 'download_mlx_model' : 'download_and_convert_hf_model', {
         modelId,
         files,
         requesterRole: currentUser.role,
         outtype: 'q8_0',
       });
+      if (isMlx) setDownloads(prev => {
+        const next = new Map(prev);
+        const entry = next.get(downloadId);
+        if (entry) next.set(downloadId, { ...entry, status: 'done' });
+        return next;
+      });
       await refresh();
       await modelStore.reload();
-      showDownloadToast(`${modelId.split('/').pop() ?? modelId} converted to GGUF`);
+      setMessage(`${modelId.split('/').pop() ?? modelId} ${isMlx ? 'downloaded as MLX' : 'converted to GGUF'}.`);
     } catch (err) {
-      setHfError(String(err));
+      const message = String(err);
+      if (isMlx) setDownloads(prev => {
+        const next = new Map(prev);
+        const entry = next.get(downloadId);
+        if (entry) next.set(downloadId, { ...entry, status: message.toLowerCase().includes('cancel') ? 'cancelled' : 'error' });
+        return next;
+      });
+      if (!message.toLowerCase().includes('cancel')) setHfError(message);
     } finally {
       setHfDownloading(null);
       setHfDownloadProgress(null);
@@ -492,6 +522,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
       if (sort) params.set('sort', sort);
       if (search.trim()) params.set('search', search.trim());
       if (format === 'gguf') params.set('filter', 'gguf');
+      if (format === 'mlx') params.set('filter', 'mlx');
       if (format === 'transformer') params.set('filter', 'safetensors');
       const response = await fetch(`https://huggingface.co/api/models?${params.toString()}`);
       if (!response.ok) throw new Error(`Hugging Face returned ${response.status}`);
@@ -596,20 +627,22 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const selectedModel = (selectedLoadedStatus ? (data ?? []).find(m => m.id === selectedLoadedStatus.model_id) : null) ?? (data ?? []).find(m => m.id === selectedModelId) ?? (loadedModels[0] ? (data ?? []).find(m => m.id === loadedModels[0].id) : null) ?? readyModels[0] ?? null;
   const selectedIsLoaded = Boolean(selectedLoadedStatus?.loaded);
   const selectedIsLoadable = Boolean(selectedModel && selectedModel.status !== 'unsupported');
+  const isMlxModel = selectedModel?.format === 'mlx';
   const contextLengthMax = selectedModel?.context_length_max ?? 131072;
-  const isEmbeddingModel = selectedModel?.model_type === 'feature-extraction' || selectedModel?.model_type === 'sentence-similarity';
+  const isEmbeddingModel = !isMlxModel && (selectedModel?.model_type === 'feature-extraction' || selectedModel?.model_type === 'sentence-similarity');
   const loadControlsDisabled = modelLoading || !selectedModel || (!selectedIsLoaded && !selectedIsLoadable);
   const setClampedContextLength = (value: number) => setContextLength(Math.min(contextLengthMax, Math.max(512, Number(value) || 4096)));
   const currentLoadSettings = { ...loadSettings };
   const settingsChanged = Boolean(selectedIsLoaded && selectedLoadedStatus && (
-    contextLength !== (selectedLoadedStatus.context_length ?? 4096) ||
-    (nThreads === '' ? 10 : nThreads) !== (selectedLoadedStatus.n_threads ?? 10) ||
+    (!isMlxModel && (contextLength !== (selectedLoadedStatus.context_length ?? 4096) ||
+    (nThreads === '' ? 10 : nThreads) !== (selectedLoadedStatus.n_threads ?? 10))) ||
     JSON.stringify(currentLoadSettings) !== JSON.stringify(selectedLoadedStatus.load_settings ?? defaultModelLoadSettings)
   ));
   const runtimeError = loadedStatuses.find(s => s.error)?.error ?? null;
   const mcpConfig = JSON.stringify({ mcpServers: { llmeter: { url: `http://${host}:${port}/sse` } } }, null, 2);
   const filteredHfModels = React.useMemo(() => hfModels.filter(model => {
     if (hfFormatFilter === 'gguf') return huggingFaceGgufFiles(model).length > 0;
+    if (hfFormatFilter === 'mlx') return model.tags?.includes('mlx') ?? false;
     if (hfFormatFilter === 'transformer') return huggingFaceTransformerFiles(model).length > 0;
     return true;
   }), [hfModels, hfFormatFilter]);
@@ -617,7 +650,9 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const selectedHfModelIdValue = selectedHfModel ? huggingFaceModelId(selectedHfModel) : 'unknown';
   const selectedHfFiles = selectedHfModel ? huggingFaceGgufFiles(selectedHfModel) : [];
   const selectedHfConvertibleFiles = selectedHfModel ? huggingFaceConvertibleFiles(selectedHfModel) : [];
-  const convertDownloadId = `convert:${selectedHfModelIdValue}`;
+  const selectedHfIsMlx = selectedHfModel?.tags?.includes('mlx') ?? false;
+  const selectedMlxDownloaded = selectedHfIsMlx && (data ?? []).some(m => m.format === 'mlx' && m.hf_repo === selectedHfModelIdValue);
+  const convertDownloadId = `${selectedHfIsMlx ? 'mlx' : 'convert'}:${selectedHfModelIdValue}`;
   const activeHfFile = selectedHfFiles.find(f => f.key === selectedHfFileKey) ?? selectedHfFiles[0] ?? null;
   const convertProgress = hfDownloadProgress?.download_id === convertDownloadId ? hfDownloadProgress : null;
   const convertProgressValue = convertProgress?.total_bytes ? Math.min(100, Math.round((convertProgress.downloaded_bytes / convertProgress.total_bytes) * 1000) / 10) : null;
@@ -641,9 +676,9 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     try {
       await invoke('load_model', {
         modelId: model.id,
-        contextLength,
-        nThreads: nThreads === '' ? 10 : nThreads,
-        loadSettings: currentLoadSettings,
+        contextLength: model.format === 'mlx' ? null : contextLength,
+        nThreads: model.format === 'mlx' ? null : (nThreads === '' ? 10 : nThreads),
+        loadSettings: model.format === 'mlx' ? { ...currentLoadSettings, enable_embeddings: false, pooling: null } : currentLoadSettings,
         requesterRole: currentUser.role,
       });
       await refresh();
@@ -665,8 +700,8 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
       }
       await invoke('load_model', {
         modelId: selectedModel.id,
-        contextLength,
-        nThreads: nThreads === '' ? 10 : nThreads,
+        contextLength: selectedModel.format === 'mlx' ? null : contextLength,
+        nThreads: selectedModel.format === 'mlx' ? null : (nThreads === '' ? 10 : nThreads),
         loadSettings: currentLoadSettings,
         requesterRole: currentUser.role,
       });
@@ -697,7 +732,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
       const settings = selectedLoadedStatus.load_settings ?? defaultModelLoadSettings;
       setLoadSettings(isEmbeddingModel ? { ...settings, enable_embeddings: true, pooling: settings.pooling ?? selectedModel?.pooling_type ?? null } : settings);
     } else if (selectedModel) {
-      setClampedContextLength(4096);
+      setClampedContextLength(selectedModel.format === 'mlx' ? (selectedModel.context_length_max ?? 4096) : 4096);
       setNThreads(10);
       setLoadSettings({ ...defaultModelLoadSettings, enable_embeddings: isEmbeddingModel, pooling: selectedModel.pooling_type ?? null });
       setStopStringInput('');
@@ -790,7 +825,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
           subtitle="Control the local API server, load models into RAM, and manage the model store."
           onRefresh={refresh}
         />
-        {message ? <StatusCard message={message} /> : null}
+        {message ? <StatusToast message={message} onClose={closeMessage} /> : null}
         {error || runtimeError ? <ErrorCard message={error ?? runtimeError ?? ''} /> : null}
 
         <Tabs defaultValue="server">
@@ -863,7 +898,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                           {/* Main row */}
                           <Group justify="space-between" px="md" py="sm" wrap="nowrap">
                             <Group gap="xs" style={{ minWidth: 0, flex: 1, overflow: 'hidden' }}>
-                              <Badge variant="default" radius="sm" size="sm" style={{ flexShrink: 0 }}>llm</Badge>
+                              <Badge variant="default" radius="sm" size="sm" style={{ flexShrink: 0 }}>{loadedModel.format.toUpperCase()}</Badge>
                               <Text className="mono" c="teal" fw={600} size="sm" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{loadedModel.name}</Text>
                               <ActionIcon variant="subtle" size="sm" title="Open in Chat" style={{ flexShrink: 0 }} onClick={(e) => { e.stopPropagation(); onOpenInChat?.(loadedModel.name); setPage?.('chat'); }}><Bi name="eye" /></ActionIcon>
                               <ActionIcon variant="subtle" size="sm" title="Copy model name" style={{ flexShrink: 0 }} onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(loadedModel.name); }}><Bi name="copy" /></ActionIcon>
@@ -967,13 +1002,13 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                         <Tabs.Panel value="load" p="sm">
                           <Stack gap="sm">
                             <Text size="xs" fw={800} c="dimmed" style={{ textTransform: 'uppercase', letterSpacing: '0.08em', fontSize: 10 }}>Context</Text>
-                            <NumberInput size="xs" label="Context Length" description={selectedModel?.context_length_max ? `Up to ${selectedModel.context_length_max.toLocaleString()} tokens` : undefined} min={512} max={contextLengthMax} value={contextLength} onChange={(v) => typeof v === 'number' && setContextLength(v)} onBlur={() => setClampedContextLength(contextLength)} disabled={loadControlsDisabled} />
-                            <Slider size="xs" min={512} max={contextLengthMax} step={512} value={Math.min(contextLength, contextLengthMax)} onChange={setClampedContextLength} disabled={loadControlsDisabled} className="contextLengthSlider" marks={[{ value: 512, label: '512' }, { value: contextLengthMax, label: contextLengthMax.toLocaleString() }]} />
+                            <NumberInput size="xs" label="Context Length" description={selectedModel?.context_length_max ? `Up to ${selectedModel.context_length_max.toLocaleString()} tokens` : undefined} min={512} max={contextLengthMax} value={contextLength} onChange={(v) => typeof v === 'number' && setContextLength(v)} onBlur={() => setClampedContextLength(contextLength)} disabled={loadControlsDisabled || isMlxModel} />
+                            <Slider size="xs" min={512} max={contextLengthMax} step={512} value={Math.min(contextLength, contextLengthMax)} onChange={setClampedContextLength} disabled={loadControlsDisabled || isMlxModel} className="contextLengthSlider" marks={[{ value: 512, label: '512' }, { value: contextLengthMax, label: contextLengthMax.toLocaleString() }]} />
                             <Text size="xs" fw={800} c="dimmed" mt="xs" style={{ textTransform: 'uppercase', letterSpacing: '0.08em', fontSize: 10 }}>Threads</Text>
-                            <NumberInput size="xs" label="CPU Threads" description="Inference threads (--threads)" min={1} max={256} value={nThreads} onChange={(v) => setNThreads(v === '' ? '' : Number(v))} disabled={loadControlsDisabled} />
-                            <Slider size="xs" min={1} max={64} step={1} value={nThreads === '' ? 10 : Math.min(64, nThreads)} onChange={(value) => setNThreads(value)} disabled={loadControlsDisabled} />
+                            <NumberInput size="xs" label="CPU Threads" description="Inference threads (--threads)" min={1} max={256} value={nThreads} onChange={(v) => setNThreads(v === '' ? '' : Number(v))} disabled={loadControlsDisabled || isMlxModel} />
+                            <Slider size="xs" min={1} max={64} step={1} value={nThreads === '' ? 10 : Math.min(64, nThreads)} onChange={(value) => setNThreads(value)} disabled={loadControlsDisabled || isMlxModel} />
                             <Text size="xs" fw={800} c="dimmed" mt="xs" style={{ textTransform: 'uppercase', letterSpacing: '0.08em', fontSize: 10 }}>Multimodal</Text>
-                            <TextInput size="xs" label="mmproj Path" placeholder="/path/to/mmproj.gguf" value={mmprojectPathInput} onChange={(e) => setMmprojPathInput(e.currentTarget.value)} disabled={!selectedModel} />
+                            <TextInput size="xs" label="mmproj Path" placeholder="/path/to/mmproj.gguf" value={mmprojectPathInput} onChange={(e) => setMmprojPathInput(e.currentTarget.value)} disabled={!selectedModel || isMlxModel} />
                             {mmprojectPathInput !== (selectedModel?.mmproj_path ?? '') && (
                               <Button size="xs" loading={savingMmproj} onClick={() => void saveMmproj()}>Save projector path</Button>
                             )}
@@ -997,7 +1032,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                             {loadSettings.top_p_enabled ? <><NumberInput size="xs" min={0} max={1} step={0.01} decimalScale={2} value={loadSettings.top_p ?? 0.95} onChange={(v) => setLoadSettings({ ...loadSettings, top_p: Number(v) || 0.95 })} disabled={loadControlsDisabled} /><Slider size="xs" min={0} max={1} step={0.01} value={loadSettings.top_p ?? 0.95} onChange={(value) => setLoadSettings({ ...loadSettings, top_p: value })} disabled={loadControlsDisabled} /></> : null}
                             <Checkbox size="xs" labelPosition="right" label="Min P" checked={loadSettings.min_p_enabled} onChange={(e) => setLoadSettings({ ...loadSettings, min_p_enabled: e.currentTarget.checked })} disabled={loadControlsDisabled} />
                             {loadSettings.min_p_enabled ? <><NumberInput size="xs" min={0} max={1} step={0.01} decimalScale={2} value={loadSettings.min_p ?? 0.05} onChange={(v) => setLoadSettings({ ...loadSettings, min_p: Number(v) || 0.05 })} disabled={loadControlsDisabled} /><Slider size="xs" min={0} max={1} step={0.01} value={loadSettings.min_p ?? 0.05} onChange={(value) => setLoadSettings({ ...loadSettings, min_p: value })} disabled={loadControlsDisabled} /></> : null}
-                            <Checkbox size="xs" labelPosition="right" label="Enable Embeddings" description={isEmbeddingModel ? 'This model only supports embeddings.' : 'Exposes /v1/embeddings for this model (--embedding)'} checked={isEmbeddingModel || loadSettings.enable_embeddings} onChange={(e) => setLoadSettings({ ...loadSettings, enable_embeddings: e.currentTarget.checked })} disabled={loadControlsDisabled || isEmbeddingModel} />
+                            <Checkbox size="xs" labelPosition="right" label="Enable Embeddings" description={isEmbeddingModel ? 'This model only supports embeddings.' : 'Exposes /v1/embeddings for this model (--embedding)'} checked={isEmbeddingModel || loadSettings.enable_embeddings} onChange={(e) => setLoadSettings({ ...loadSettings, enable_embeddings: e.currentTarget.checked })} disabled={loadControlsDisabled || isEmbeddingModel || isMlxModel} />
                             {(isEmbeddingModel || loadSettings.enable_embeddings) && (
                               <Select size="xs" label="Pooling" description="How token vectors are pooled into one embedding (--pooling)" data={[{ value: 'none', label: 'None (per-token)' }, { value: 'mean', label: 'Mean' }, { value: 'cls', label: 'CLS' }, { value: 'last', label: 'Last' }, { value: 'rank', label: 'Rank' }]} value={loadSettings.pooling} placeholder={selectedModel?.pooling_type ? `Model default (${selectedModel.pooling_type})` : 'Model default'} clearable onChange={(v) => setLoadSettings({ ...loadSettings, pooling: v })} disabled={loadControlsDisabled} />
                             )}
@@ -1048,7 +1083,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                       </Table.Tbody>
                     </Table>
                   </Table.ScrollContainer>
-                  {(data?.length ?? 0) === 0 ? <EmptyState title="No imported models" description={isAdmin ? 'Import a local GGUF file or download a compatible model from Hugging Face to get started.' : 'No models are available yet. Ask an admin to import or download one.'} compact /> : null}
+                  {(data?.length ?? 0) === 0 ? <EmptyState title="No imported models" description={isAdmin ? 'Import a local GGUF file, an MLX folder, or download a compatible model from Hugging Face to get started.' : 'No models are available yet. Ask an admin to import or download one.'} compact /> : null}
                 </Card>
               </Stack>
 
@@ -1058,6 +1093,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                     <Stack gap="md">
                       <div className="loadSettingsIntro">
                         <Text fw={700} size="sm">Load Settings</Text>
+                        {isMlxModel && <Text size="xs" c="dimmed">MLX uses the model’s context configuration and manages GPU execution automatically. Text generation only.</Text>}
                         {selectedModel ? <Text size="xs" c="dimmed">{selectedIsLoaded ? 'Editing' : 'Ready to load'} <Text span c="teal" fw={700}>{selectedModel.name}</Text>. {selectedIsLoaded ? 'Applying changes ejects and reloads this model.' : 'Choose settings, then load via the Server tab or the button below.'}</Text> : <Text size="xs" c="dimmed">Select a model to configure it before loading.</Text>}
                       </div>
                       <LoadSettingsSection title="Settings" open={settingsSectionOpen} onToggle={() => setSettingsSectionOpen(!settingsSectionOpen)}>
@@ -1068,10 +1104,10 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                         <Select label="Context Overflow" data={[{ value: 'truncate_middle', label: 'Truncate Middle' }, { value: 'truncate_start', label: 'Truncate Start' }, { value: 'error', label: 'Error' }]} value={loadSettings.context_overflow} onChange={(value) => setLoadSettings({ ...loadSettings, context_overflow: value ?? 'truncate_middle' })} disabled={loadControlsDisabled} />
                         <TextInput label="Stop Strings" placeholder="Enter a string and press Enter" value={stopStringInput} disabled={loadControlsDisabled} onChange={(e) => setStopStringInput(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); const value = stopStringInput.trim(); if (value && !loadSettings.stop_strings.includes(value)) { setLoadSettings({ ...loadSettings, stop_strings: [...loadSettings.stop_strings, value] }); setStopStringInput(''); } } }} />
                         {loadSettings.stop_strings.length > 0 ? <Group gap="xs">{loadSettings.stop_strings.map(stop => <Badge key={stop} variant="light" color="gray" style={{ cursor: 'pointer' }} onClick={() => setLoadSettings({ ...loadSettings, stop_strings: loadSettings.stop_strings.filter(item => item !== stop) })}>{stop} ×</Badge>)}</Group> : null}
-                        <NumberInput label="Context Length" description={selectedModel?.context_length_max ? `Token window size (--ctx-size), max ${selectedModel.context_length_max.toLocaleString()}` : 'Token window size (--ctx-size). Max unknown; using safe fallback.'} min={512} max={contextLengthMax} value={contextLength} onChange={(v) => typeof v === 'number' && setContextLength(v)} onBlur={() => setClampedContextLength(contextLength)} disabled={loadControlsDisabled} />
-                        <Slider className="contextLengthSlider" min={512} max={contextLengthMax} step={512} value={Math.min(contextLength, contextLengthMax)} onChange={setClampedContextLength} disabled={loadControlsDisabled} marks={[{ value: 512, label: '512' }, { value: contextLengthMax, label: contextLengthMax.toLocaleString() }]} />
-                        <NumberInput label="CPU Threads" description="Threads for inference (--threads)" min={1} max={256} value={nThreads} onChange={(v) => setNThreads(v === '' ? '' : Number(v))} disabled={loadControlsDisabled} />
-                        <Slider min={1} max={64} step={1} value={nThreads === '' ? 10 : Math.min(64, nThreads)} onChange={(value) => setNThreads(value)} disabled={loadControlsDisabled} />
+                        <NumberInput label="Context Length" description={selectedModel?.context_length_max ? `Token window size (--ctx-size), max ${selectedModel.context_length_max.toLocaleString()}` : 'Token window size (--ctx-size). Max unknown; using safe fallback.'} min={512} max={contextLengthMax} value={contextLength} onChange={(v) => typeof v === 'number' && setContextLength(v)} onBlur={() => setClampedContextLength(contextLength)} disabled={loadControlsDisabled || isMlxModel} />
+                        <Slider className="contextLengthSlider" min={512} max={contextLengthMax} step={512} value={Math.min(contextLength, contextLengthMax)} onChange={setClampedContextLength} disabled={loadControlsDisabled || isMlxModel} marks={[{ value: 512, label: '512' }, { value: contextLengthMax, label: contextLengthMax.toLocaleString() }]} />
+                        <NumberInput label="CPU Threads" description="Threads for inference (--threads)" min={1} max={256} value={nThreads} onChange={(v) => setNThreads(v === '' ? '' : Number(v))} disabled={loadControlsDisabled || isMlxModel} />
+                        <Slider min={1} max={64} step={1} value={nThreads === '' ? 10 : Math.min(64, nThreads)} onChange={(value) => setNThreads(value)} disabled={loadControlsDisabled || isMlxModel} />
                         <div>
                           <TextInput
                             label="Multimodal Projector (mmproj)"
@@ -1079,7 +1115,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                             placeholder="/path/to/mmproj-model-f16.gguf"
                             value={mmprojectPathInput}
                             onChange={(e) => setMmprojPathInput(e.currentTarget.value)}
-                            disabled={!selectedModel}
+                            disabled={!selectedModel || isMlxModel}
                           />
                           {mmprojectPathInput !== (selectedModel?.mmproj_path ?? '') && (
                             <Button mt="xs" size="xs" loading={savingMmproj} onClick={() => void saveMmproj()}>Save projector path</Button>
@@ -1103,7 +1139,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                         <Slider min={0} max={1} step={0.01} value={loadSettings.min_p ?? 0.05} onChange={(value) => setLoadSettings({ ...loadSettings, min_p: value })} disabled={loadControlsDisabled || !loadSettings.min_p_enabled} />
                       </LoadSettingsSection>
                       <LoadSettingsSection title="Embeddings" open={embeddingsSectionOpen} onToggle={() => setEmbeddingsSectionOpen(!embeddingsSectionOpen)}>
-                        <Checkbox labelPosition="right" label="Enable Embeddings" description={isEmbeddingModel ? 'This model only supports embeddings.' : 'Exposes /v1/embeddings for this model (--embedding)'} checked={isEmbeddingModel || loadSettings.enable_embeddings} onChange={(e) => setLoadSettings({ ...loadSettings, enable_embeddings: e.currentTarget.checked })} disabled={loadControlsDisabled || isEmbeddingModel} />
+                        <Checkbox labelPosition="right" label="Enable Embeddings" description={isEmbeddingModel ? 'This model only supports embeddings.' : 'Exposes /v1/embeddings for this model (--embedding)'} checked={isEmbeddingModel || loadSettings.enable_embeddings} onChange={(e) => setLoadSettings({ ...loadSettings, enable_embeddings: e.currentTarget.checked })} disabled={loadControlsDisabled || isEmbeddingModel || isMlxModel} />
                         {(isEmbeddingModel || loadSettings.enable_embeddings) && (
                           <Select label="Pooling" description="How token vectors are pooled into one embedding (--pooling)" data={[{ value: 'none', label: 'None (per-token)' }, { value: 'mean', label: 'Mean' }, { value: 'cls', label: 'CLS' }, { value: 'last', label: 'Last' }, { value: 'rank', label: 'Rank' }]} value={loadSettings.pooling} placeholder={selectedModel?.pooling_type ? `Model default (${selectedModel.pooling_type})` : 'Model default'} clearable onChange={(v) => setLoadSettings({ ...loadSettings, pooling: v })} disabled={loadControlsDisabled} />
                         )}
@@ -1164,15 +1200,15 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
         <Tabs defaultValue="download">
           <Tabs.List mb="md">
             <Tabs.Tab value="download">↓ Download from Hugging Face</Tabs.Tab>
-            <Tabs.Tab value="import">Import Local File</Tabs.Tab>
+            <Tabs.Tab value="import">Import Local Model</Tabs.Tab>
           </Tabs.List>
 
           <Tabs.Panel value="import">
             <Stack>
-              <Text c="dimmed" size="sm">Provide the full path to a GGUF file on this machine. LLMeter will copy it into the managed model store.</Text>
+              <Text c="dimmed" size="sm">Enter a GGUF file or MLX model folder. GGUF files are copied to the model store; MLX folders are registered in place and must remain available.</Text>
               <Text c="dimmed" size="xs">Store: <Text span className="mono">{modelStore.data ?? 'Loading...'}</Text></Text>
               <Group gap="sm">
-                <TextInput placeholder="/models/example.gguf" value={importPath} onChange={e => setImportPath(e.currentTarget.value)} style={{ flex: 1 }} />
+                <TextInput placeholder="/models/example.gguf or /models/mlx-model" value={importPath} onChange={e => setImportPath(e.currentTarget.value)} style={{ flex: 1 }} />
                 <Button onClick={importModel} disabled={!importPath.trim()}>Import</Button>
               </Group>
             </Stack>
@@ -1196,8 +1232,9 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                   <Select
                     size="xs"
                     data={[
-                      { value: 'all', label: 'GGUF, MLX' },
+                      { value: 'all', label: 'All formats' },
                       { value: 'gguf', label: 'GGUF' },
+                      { value: 'mlx', label: 'MLX' },
                       { value: 'transformer', label: 'Transformer' },
                     ]}
                     value={hfFormatFilter}
@@ -1299,7 +1336,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                         ))}
                         <span className="hfMetaChip">
                           <span className="hfMetaChipLabel">Format</span>
-                          <span className="hfMetaChipValue hfMetaChipHighlight">{selectedHfFiles.length > 0 ? 'GGUF' : 'HF'}</span>
+                          <span className="hfMetaChipValue hfMetaChipHighlight">{selectedHfIsMlx ? 'MLX' : selectedHfFiles.length > 0 ? 'GGUF' : 'HF'}</span>
                         </span>
                       </div>
 
@@ -1316,7 +1353,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                       {/* Download panel */}
                       <Card withBorder className="hfDownloadPanel">
                         <Text fw={800} mb="xs">Download Options</Text>
-                        {selectedHfFiles.length > 0 ? (
+                        {!selectedHfIsMlx && selectedHfFiles.length > 0 ? (
                           <Stack gap="sm">
                             {/* File selector — with RAM compatibility icons */}
                             <div className="hfFileOptionList">
@@ -1398,7 +1435,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                           </Stack>
                         ) : (
                           <Stack gap="sm">
-                            <Text c="dimmed" size="sm">No GGUF file listed. Download weights and convert locally with llama.cpp.</Text>
+                            <Text c="dimmed" size="sm">{selectedHfIsMlx ? 'Download the MLX model directly and run it with mlx-lm.' : 'No GGUF file listed. Download weights and convert locally with llama.cpp.'}</Text>
                             {convertProgress ? (
                               <div className="hfProgressBlock">
                                 <Group justify="space-between" gap="xs">
@@ -1412,10 +1449,10 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                                 <Progress value={convertProgressValue ?? 100} size="sm" color={convertProgress.status === 'converting' ? 'blue' : 'green'} animated striped />
                               </div>
                             ) : null}
-                            <Button color="green" loading={hfDownloading === convertDownloadId} disabled={Boolean(hfDownloading) || selectedHfConvertibleFiles.length === 0} onClick={() => selectedHfModel && convertHuggingFaceModel(selectedHfModel)}>
-                              Download + Convert to GGUF
+                            <Button color="green" loading={hfDownloading === convertDownloadId} disabled={selectedMlxDownloaded || Boolean(hfDownloading) || selectedHfConvertibleFiles.length === 0} onClick={() => selectedHfModel && convertHuggingFaceModel(selectedHfModel)}>
+                              {selectedMlxDownloaded ? '✓ Downloaded' : selectedHfIsMlx ? 'Download MLX' : 'Download + Convert to GGUF'}
                             </Button>
-                            <Text c="dimmed" size="xs">Requires convert_hf_to_gguf.py from llama.cpp in Server Settings. Default output type: q8_0.</Text>
+                            <Text c="dimmed" size="xs">{selectedHfIsMlx ? 'Keeps the original MLX weights and tokenizer. No GGUF conversion required.' : 'Requires convert_hf_to_gguf.py from llama.cpp in Server Settings. Default output type: q8_0.'}</Text>
                           </Stack>
                         )}
                       </Card>

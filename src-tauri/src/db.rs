@@ -26,6 +26,10 @@ impl Db {
         }
     }
 
+    pub fn mlx_env_dir(&self) -> PathBuf {
+        self.path.parent().unwrap_or_else(|| Path::new(".")).join("python-envs").join("mlx")
+    }
+
     fn connect(&self) -> Result<Connection, String> {
         Connection::open(&self.path).map_err(|err| err.to_string())
     }
@@ -119,6 +123,8 @@ impl Db {
         let _ = conn.execute_batch("ALTER TABLE models ADD COLUMN mmproj_path TEXT;");
         let _ = conn.execute_batch("ALTER TABLE models ADD COLUMN pooling_type TEXT;");
         let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN inference_defaults TEXT;");
+        let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN mlx_python_path TEXT;");
+        let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN max_concurrency INTEGER;");
         let _ = conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS user_provider_keys (
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -432,8 +438,11 @@ impl Db {
         let path_ref = Path::new(&path);
         let metadata =
             fs::metadata(path_ref).map_err(|err| format!("Unable to read model path: {err}"))?;
+        if metadata.is_dir() {
+            return self.import_mlx_directory(path_ref);
+        }
         if !metadata.is_file() {
-            return Err("Model path must point to a file.".into());
+            return Err("Model path must point to a GGUF file or MLX directory.".into());
         }
 
         let stored_path = self.copy_model_to_store(path_ref)?;
@@ -475,6 +484,30 @@ impl Db {
         )
         .map_err(|err| err.to_string())?;
         self.get_model_by_path(stored_path.to_string_lossy().to_string())
+    }
+
+    /// MLX snapshots are registered in place; deleting the record preserves the folder.
+    fn import_mlx_directory(&self, path: &Path) -> Result<ModelRecord, String> {
+        let path = path.canonicalize().map_err(|err| err.to_string())?;
+        let (size, context) = crate::runtime_backend::inspect_mlx_directory(&path)?;
+        let name = self.unique_model_name(
+            path.file_name().and_then(|s| s.to_str()).unwrap_or("mlx-model"), &path,
+        )?;
+        let path_string = path.to_string_lossy().to_string();
+        self.connect()?.execute(
+            "INSERT INTO models (name, path, size_bytes, format, status, context_length_max, created_at)
+             VALUES (?1, ?2, ?3, 'mlx', 'ready', ?4, ?5)
+             ON CONFLICT(path) DO UPDATE SET size_bytes = excluded.size_bytes, format = 'mlx', status = 'ready', context_length_max = excluded.context_length_max",
+            params![name, path_string, size, context, now_ts()],
+        ).map_err(|err| err.to_string())?;
+        self.get_model_by_path(path_string)
+    }
+
+    pub fn import_mlx_from_hf(&self, path: &Path, repo: &str) -> Result<ModelRecord, String> {
+        let model = self.import_mlx_directory(path)?;
+        self.connect()?.execute("UPDATE models SET hf_repo = ?1 WHERE id = ?2", params![repo, model.id])
+            .map_err(|err| err.to_string())?;
+        self.get_model_by_path(model.path)
     }
 
     pub fn import_model_from_hf(
@@ -769,7 +802,7 @@ impl Db {
     pub fn get_settings(&self) -> Result<SettingsRecord, String> {
         self.connect()?
             .query_row(
-                "SELECT host, port, default_model, llama_cpp_path, hf_convert_script_path, allow_non_localhost, require_api_key, anthropic_api_key, inference_defaults FROM settings WHERE id = 1",
+                "SELECT host, port, default_model, llama_cpp_path, hf_convert_script_path, allow_non_localhost, require_api_key, anthropic_api_key, inference_defaults, mlx_python_path, max_concurrency FROM settings WHERE id = 1",
                 [],
                 |row| {
                     let inference_defaults_json: Option<String> = row.get(8).unwrap_or(None);
@@ -780,11 +813,13 @@ impl Db {
                         port: row.get::<_, i64>(1)? as u16,
                         default_model: row.get(2)?,
                         llama_cpp_path: row.get(3)?,
+                        mlx_python_path: row.get(9)?,
                         hf_convert_script_path: row.get(4).unwrap_or(None),
                         allow_non_localhost: row.get::<_, i64>(5)? == 1,
                         require_api_key: row.get::<_, i64>(6).unwrap_or(1) == 1,
                         anthropic_api_key: row.get(7).unwrap_or(None),
                         inference_defaults,
+                        max_concurrency: row.get::<_, Option<i64>>(10).unwrap_or(None).map(|n| n as u32),
                     })
                 },
             )
@@ -804,8 +839,8 @@ impl Db {
             .and_then(|p| serde_json::to_string(p).ok());
         self.connect()?
             .execute(
-                "UPDATE settings SET host = ?1, port = ?2, default_model = ?3, llama_cpp_path = ?4, hf_convert_script_path = ?5, allow_non_localhost = ?6, require_api_key = ?7, anthropic_api_key = ?8, inference_defaults = ?9 WHERE id = 1",
-                params![input.host, input.port, input.default_model, input.llama_cpp_path, input.hf_convert_script_path, bool_i64(input.allow_non_localhost), bool_i64(input.require_api_key), input.anthropic_api_key, inference_defaults_json],
+                "UPDATE settings SET host = ?1, port = ?2, default_model = ?3, llama_cpp_path = ?4, hf_convert_script_path = ?5, allow_non_localhost = ?6, require_api_key = ?7, anthropic_api_key = ?8, inference_defaults = ?9, mlx_python_path = ?10, max_concurrency = ?11 WHERE id = 1",
+                params![input.host, input.port, input.default_model, input.llama_cpp_path, input.hf_convert_script_path, bool_i64(input.allow_non_localhost), bool_i64(input.require_api_key), input.anthropic_api_key, inference_defaults_json, input.mlx_python_path, input.max_concurrency.map(|n| n.clamp(1, 16))],
             )
             .map_err(|err| err.to_string())?;
         self.get_settings()

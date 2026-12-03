@@ -246,6 +246,8 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
   const [showChatTokenCount, setShowChatTokenCount] = useState(false);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const activeRequestIdRef = useRef<string | null>(null);
+  const [streamingText, setStreamingText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [renameSessionId, setRenameSessionId] = useState<string | null>(null);
   const [renameSessionGroupId, setRenameSessionGroupId] = useState('');
@@ -692,6 +694,10 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
+  useEffect(() => {
+    if (streamingText) bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+  }, [streamingText]);
+
   const send = async () => {
     if ((!input.trim() && pendingAttachments.length === 0) || !model || loading || !activeSession) return;
     setError(null);
@@ -735,8 +741,14 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
     const fullMessages: ChatRequestMessage[] = systemPrompt.trim()
       ? [{ role: 'system', content: systemPrompt.trim() }, ...requestHistory]
       : requestHistory;
+    const requestId = `chat-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    activeRequestIdRef.current = requestId;
+    setStreamingText('');
+    const unlisten = await listen<{ request_id: string; delta: string }>('chat-delta', event => {
+      if (event.payload.request_id === requestId) setStreamingText(prev => prev + event.payload.delta);
+    });
     try {
-      const raw = await invoke<{ text: string; output_tokens: number; input_tokens: number; time_ms: number; finish_reason?: string }>('chat', { model: modelAtSend, messages: fullMessages, params: Object.keys(inferParams).length > 0 ? inferParams : null, userId: currentUser.id });
+      const raw = await invoke<{ text: string; output_tokens: number; input_tokens: number; time_ms: number; finish_reason?: string }>('chat', { model: modelAtSend, messages: fullMessages, params: Object.keys(inferParams).length > 0 ? inferParams : null, userId: currentUser.id, requestId });
       const assistantMsg: ChatMsg = {
         role: 'assistant',
         content: raw.text,
@@ -754,10 +766,18 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
         return next;
       }));
     } catch (err) {
-      setError(String(err));
+      if (!String(err).includes('Generation stopped.')) setError(String(err));
     } finally {
+      unlisten();
+      activeRequestIdRef.current = null;
+      setStreamingText('');
       setLoading(false);
     }
+  };
+
+  const stopGeneration = () => {
+    const requestId = activeRequestIdRef.current;
+    if (requestId) void invoke('cancel_chat', { requestId });
   };
 
   const renderSessionRow = (session: ChatSession, groupId: string) => (
@@ -968,9 +988,11 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                 {loading && (
                   <div className="appChatMsgRow assistant">
                     <div className="appChatAsstModelLabel">{model}</div>
-                    <div className="appChatAsstContent appChatAsstThinking">
-                      <span className="thinkingDot" /><span className="thinkingDot" /><span className="thinkingDot" />
-                    </div>
+                    {streamingText
+                      ? <div className="appChatAsstContent"><MarkdownView content={streamingText} /></div>
+                      : <div className="appChatAsstContent appChatAsstThinking">
+                          <span className="thinkingDot" /><span className="thinkingDot" /><span className="thinkingDot" />
+                        </div>}
                   </div>
                 )}
                 <div ref={bottomRef} />
@@ -1039,9 +1061,15 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                   );
                 })()}
                 <div className="chatComposerDivider" />
-                <button type="button" className="chatSendCircleBtn" onClick={send} disabled={(!input.trim() && pendingAttachments.length === 0) || !model || loading} title="Send (Enter)">
-                  <Bi name="arrow-up" />
-                </button>
+                {loading ? (
+                  <button type="button" className="chatSendCircleBtn" onClick={stopGeneration} title="Stop generating">
+                    <Bi name="stop-fill" />
+                  </button>
+                ) : (
+                  <button type="button" className="chatSendCircleBtn" onClick={send} disabled={(!input.trim() && pendingAttachments.length === 0) || !model} title="Send (Enter)">
+                    <Bi name="arrow-up" />
+                  </button>
+                )}
               </div>
             </div>
           </div>

@@ -135,11 +135,21 @@ pub struct SettingsRecord {
     pub port: u16,
     pub default_model: Option<String>,
     pub llama_cpp_path: Option<String>,
+    pub mlx_python_path: Option<String>,
     pub hf_convert_script_path: Option<String>,
     pub allow_non_localhost: bool,
     pub require_api_key: bool,
     pub anthropic_api_key: Option<String>,
     pub inference_defaults: Option<InferenceParams>,
+    /// Requests one llama.cpp model handles at once; the rest queue. Unset means 1.
+    #[serde(default)]
+    pub max_concurrency: Option<u32>,
+}
+
+impl SettingsRecord {
+    pub fn concurrency(&self) -> usize {
+        self.max_concurrency.unwrap_or(1).clamp(1, 16) as usize
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -260,11 +270,14 @@ pub struct SaveSettingsRequest {
     pub port: u16,
     pub default_model: Option<String>,
     pub llama_cpp_path: Option<String>,
+    pub mlx_python_path: Option<String>,
     pub hf_convert_script_path: Option<String>,
     pub allow_non_localhost: bool,
     pub require_api_key: bool,
     pub anthropic_api_key: Option<String>,
     pub inference_defaults: Option<InferenceParams>,
+    #[serde(default)]
+    pub max_concurrency: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

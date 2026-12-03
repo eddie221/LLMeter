@@ -4,6 +4,8 @@ mod db;
 mod inference;
 mod llama_bundle;
 mod model_runtime;
+mod mlx_env;
+mod runtime_backend;
 mod server;
 mod types;
 
@@ -30,6 +32,8 @@ pub struct AppState {
     python_env_dir: PathBuf,
     /// Download IDs that have been requested to cancel.
     cancelled_downloads: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// In-flight chat requests, keyed by request ID, that can be stopped by the user.
+    chat_cancels: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Notify>>>>,
     // Keeps the async log-file writer alive for the lifetime of the app.
     _log_guard: tracing_appender::non_blocking::WorkerGuard,
 }
@@ -892,6 +896,29 @@ async fn download_and_convert_hf_model(
     requester_role: String,
     outtype: Option<String>,
 ) -> Result<ModelRecord, String> {
+    download_hf_snapshot(app, state, model_id, files, requester_role, outtype, false).await
+}
+
+#[tauri::command]
+async fn download_mlx_model(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    model_id: String,
+    files: Vec<HuggingFaceRepoFileRequest>,
+    requester_role: String,
+) -> Result<ModelRecord, String> {
+    download_hf_snapshot(app, state, model_id, files, requester_role, None, true).await
+}
+
+async fn download_hf_snapshot(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    model_id: String,
+    files: Vec<HuggingFaceRepoFileRequest>,
+    requester_role: String,
+    outtype: Option<String>,
+    mlx: bool,
+) -> Result<ModelRecord, String> {
     require_admin(&requester_role)?;
     tracing::info!(
         num_files = files.len(),
@@ -902,29 +929,41 @@ async fn download_and_convert_hf_model(
     if !matches!(outtype.as_str(), "f16" | "bf16" | "f32" | "q8_0") {
         return Err("Supported GGUF conversion output types are f16, bf16, f32, and q8_0.".into());
     }
-    let settings = state.db.get_settings()?;
-    let script = settings
-        .hf_convert_script_path
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| {
-            "Set the llama.cpp convert_hf_to_gguf.py path in Server Settings first.".to_string()
-        })?;
-    if !std::path::Path::new(&script).is_file() {
-        return Err(format!("Converter script '{script}' was not found."));
-    }
-    if files.is_empty() {
-        return Err("No Hugging Face files are available for conversion.".into());
-    }
+    let script = if mlx {
+        None
+    } else {
+        let script = state.db.get_settings()?.hf_convert_script_path
+            .filter(|value| !value.trim().is_empty())
+            .ok_or("Set the llama.cpp convert_hf_to_gguf.py path in Server Settings first.")?;
+        if !Path::new(&script).is_file() {
+            return Err(format!("Converter script '{script}' was not found."));
+        }
+        Some(script)
+    };
+    if files.is_empty() { return Err("No model files were selected.".into()); }
+    for file in &files { validate_hugging_face_repo_file(&file.name)?; }
 
-    let repo_dir = state
-        .hf_cache_dir
-        .join(sanitize_storage_id(&model_id.replace('/', "-"), "hf-model"));
+    // A fresh MLX snapshot avoids overwriting weights of a currently loaded model.
+    let repo_dir = if mlx {
+        state.hf_cache_dir.join("mlx").join(auth::generate_secret("snapshot-"))
+            .join(model_id.split('/').last().unwrap_or("model"))
+    } else {
+        state.hf_cache_dir.join(sanitize_storage_id(&model_id.replace('/', "-"), "hf-model"))
+    };
     fs::create_dir_all(&repo_dir).map_err(|err| err.to_string())?;
     let client = reqwest::Client::new();
     let pipeline_tag = fetch_hf_pipeline_tag(&client, &model_id).await;
-    let download_id = format!("convert:{model_id}");
+    let download_id = format!("{}:{model_id}", if mlx { "mlx" } else { "convert" });
+    if mlx { state.cancelled_downloads.lock().unwrap().remove(&download_id); }
+    let check_cancelled = || -> Result<(), String> {
+        if mlx && state.cancelled_downloads.lock().unwrap().remove(&download_id) {
+            return Err("MLX download cancelled.".into());
+        }
+        Ok(())
+    };
     let file_total = files.len();
     for (index, repo_file) in files.iter().enumerate() {
+        check_cancelled()?;
         validate_hugging_face_repo_file(&repo_file.name)?;
         let relative_path = std::path::Path::new(&repo_file.name);
         let destination = repo_dir.join(relative_path);
@@ -977,6 +1016,12 @@ async fn download_and_convert_hf_model(
             .await
             .map_err(|err| format!("Hugging Face download interrupted: {err}"))?
         {
+            if let Err(error) = check_cancelled() {
+                drop(file);
+                let _ = fs::remove_file(&partial);
+                emit_progress("cancelled", downloaded_bytes, total_bytes);
+                return Err(error);
+            }
             file.write_all(&chunk)
                 .map_err(|err| format!("Unable to write Hugging Face file: {err}"))?;
             downloaded_bytes += chunk.len() as u64;
@@ -988,6 +1033,17 @@ async fn download_and_convert_hf_model(
         fs::rename(&partial, &destination)
             .map_err(|err| format!("Unable to move Hugging Face file into place: {err}"))?;
     }
+
+    if mlx {
+        check_cancelled()?;
+        let record = state.db.import_mlx_from_hf(&repo_dir, &model_id)?;
+        let _ = app.emit("model-download-progress", DownloadProgressPayload {
+            download_id, file_name: model_id, downloaded_bytes: 1, total_bytes: Some(1),
+            part_index: file_total, part_total: file_total, status: "done".into(),
+        });
+        return Ok(record);
+    }
+    let script = script.ok_or("Missing GGUF converter script.")?;
 
     let safe_name = sanitize_model_file_name(&format!(
         "{}-{outtype}.gguf",
@@ -1511,11 +1567,13 @@ fn list_logs(
 #[tauri::command]
 #[tracing::instrument(skip_all, fields(model = %model, num_messages = messages.len()), err)]
 async fn chat(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     model: String,
     messages: Vec<crate::inference::ChatMessage>,
     params: Option<InferenceParams>,
     user_id: i64,
+    request_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
     tracing::info!("chat request started");
     let num_messages = messages.len();
@@ -1545,7 +1603,65 @@ async fn chat(
         truncate_log(&input_text, 120)
     )).await;
 
-    let result = match crate::inference::run_chat(&state.db, &state.runtime, request).await {
+    let cancel = request_id.as_ref().map(|id| {
+        let notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        state.chat_cancels.lock().unwrap().insert(id.clone(), notify.clone());
+        notify
+    });
+    // Text streamed so far, kept outside the request future so a stop can still return it.
+    let partial = std::sync::Mutex::new(String::new());
+    let emit_id = request_id.clone();
+    let on_delta = |delta: &str| {
+        partial.lock().unwrap().push_str(delta);
+        if let Some(id) = &emit_id {
+            use tauri::Emitter;
+            let _ = app.emit("chat-delta", serde_json::json!({ "request_id": id, "delta": delta }));
+        }
+    };
+    // Dropping the in-flight future closes the connection, which stops generation.
+    let outcome = match &cancel {
+        Some(notify) => tokio::select! {
+            res = crate::inference::run_chat_streaming(&state.db, &state.runtime, request, Some(&on_delta)) => Some(res),
+            _ = notify.notified() => None,
+        },
+        None => Some(crate::inference::run_chat_streaming(&state.db, &state.runtime, request, Some(&on_delta)).await),
+    };
+    if let Some(id) = &request_id {
+        state.chat_cancels.lock().unwrap().remove(id);
+    }
+    let Some(outcome) = outcome else {
+        let text = partial.lock().unwrap().clone();
+        state.runtime.push_log(format!("< stopped by user  model=\"{}\"  partial_chars={}", model, text.chars().count())).await;
+        if text.is_empty() {
+            return Err("Generation stopped.".into());
+        }
+        let output_tokens = token_estimate(&text);
+        let input_tokens = token_estimate(&input_text);
+        let _ = state.db.add_log(&RequestLogRecord {
+            id: 0,
+            user_id,
+            username: None,
+            display_name: None,
+            api_key_prefix: "desktop".into(),
+            endpoint: "/app/chat".into(),
+            model: Some(model.clone()),
+            input_text: input_text.clone(),
+            output_text: text.clone(),
+            input_tokens,
+            output_tokens,
+            status_code: 200,
+            error_message: None,
+            created_at: now_ts(),
+        });
+        return Ok(serde_json::json!({
+            "text": text,
+            "output_tokens": output_tokens,
+            "input_tokens": input_tokens,
+            "time_ms": 0,
+            "finish_reason": "stopped",
+        }));
+    };
+    let result = match outcome {
         Ok(result) => result,
         Err(err) => {
             state.runtime.push_log(format!("< 400 ERROR  {}", truncate_log(&err, 160))).await;
@@ -1640,6 +1756,13 @@ fn get_system_memory() -> serde_json::Value {
 }
 
 #[tauri::command]
+fn cancel_chat(state: State<'_, AppState>, request_id: String) {
+    if let Some(notify) = state.chat_cancels.lock().unwrap().get(&request_id) {
+        notify.notify_one();
+    }
+}
+
+#[tauri::command]
 async fn cancel_download(
     state: State<'_, AppState>,
     download_id: String,
@@ -1702,6 +1825,7 @@ pub fn run() {
             db.init()
                 .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
             let runtime = ModelRuntime::new();
+            mlx_env::start_background(db.clone(), runtime.clone());
             let server = ServerManager::new();
             let auto_start_db = db.clone();
             let auto_start_runtime = runtime.clone();
@@ -1718,6 +1842,7 @@ pub fn run() {
                 hf_cache_dir,
                 python_env_dir,
                 cancelled_downloads: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+                chat_cancels: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
                 _log_guard: log_guard,
             });
             tauri::async_runtime::spawn(async move {
@@ -1749,6 +1874,7 @@ pub fn run() {
             delete_model,
             download_model,
             download_and_convert_hf_model,
+            download_mlx_model,
             get_model_store_dir,
             get_app_storage_dirs,
             list_chat_groups,
@@ -1783,6 +1909,7 @@ pub fn run() {
             chat,
             get_system_memory,
             cancel_download,
+            cancel_chat,
             get_cli_binary_path
         ])
         .on_window_event(|window, event| {

@@ -152,6 +152,22 @@ pub async fn run_chat(
     runtime: &ModelRuntime,
     request: ChatCompletionRequest,
 ) -> Result<InferenceResult, String> {
+    run_chat_streaming(db, runtime, request, None).await
+}
+
+/// Called with each newly generated piece of text while a local model is streaming.
+pub type DeltaCallback<'a> = &'a (dyn Fn(&str) + Send + Sync);
+
+/// Like `run_chat`, but when `on_delta` is set, local models are queried with `stream: true`
+/// and every text fragment is reported as it arrives. Remote (Claude) models are not
+/// streamed and `on_delta` is never called for them.
+#[tracing::instrument(skip_all, fields(model = %request.model, num_messages = request.messages.len()), err)]
+pub async fn run_chat_streaming(
+    db: &Db,
+    runtime: &ModelRuntime,
+    request: ChatCompletionRequest,
+    on_delta: Option<DeltaCallback<'_>>,
+) -> Result<InferenceResult, String> {
     tracing::info!("run_chat entered");
     if request.model.trim().is_empty() {
         return Err("model is required".into());
@@ -211,12 +227,14 @@ pub async fn run_chat(
         })?;
     if model.status != "ready" {
         return Err(format!(
-            "Model '{}' is not ready. Only GGUF models are supported in v1.",
+            "Model '{}' is not ready. Import a supported GGUF file or MLX folder.",
             model.name
         ));
     }
 
     let endpoint = runtime.endpoint_for(&request.model).await?;
+    // Queue behind earlier requests for this model; held until the response is done.
+    let _slot = runtime.acquire_slot(&request.model).await;
     let input_text = request
         .messages
         .iter()
@@ -224,26 +242,54 @@ pub async fn run_chat(
         .collect::<Vec<_>>()
         .join("\n");
 
+    let mut payload = runtime.prepare_chat_payload(&request.model, serde_json::to_value(&request).map_err(|e| e.to_string())?).await?;
     let t0 = std::time::Instant::now();
-    let response = runtime.client
-        .post(endpoint)
-        .json(&request)
-        .send()
-        .await
-        .map_err(|err| format!("Failed to call loaded llama-server: {err}"))?;
-    let status = response.status();
-    let body = response.text().await.map_err(|err| err.to_string())?;
+    let mut streamed: Option<ChatCompletionResponse> = None;
+    let body = if let Some(on_delta) = on_delta {
+        payload["stream"] = serde_json::json!(true);
+        payload["stream_options"] = serde_json::json!({ "include_usage": true });
+        let response = runtime.client
+            .post(endpoint)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|err| format!("Failed to call loaded model runtime: {err}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(if body.trim().is_empty() {
+                format!("Model runtime returned {status}")
+            } else {
+                body
+            });
+        }
+        streamed = Some(read_chat_stream(response, &request.model, on_delta).await?);
+        String::new()
+    } else {
+        let response = runtime.client
+            .post(endpoint)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|err| format!("Failed to call loaded model runtime: {err}"))?;
+        let status = response.status();
+        let body = response.text().await.map_err(|err| err.to_string())?;
+        if !status.is_success() {
+            return Err(if body.trim().is_empty() {
+                format!("Model runtime returned {status}")
+            } else {
+                body
+            });
+        }
+        body
+    };
     let time_ms = t0.elapsed().as_millis() as i64;
-    if !status.is_success() {
-        return Err(if body.trim().is_empty() {
-            format!("llama-server returned {status}")
-        } else {
-            body
-        });
-    }
 
-    let mut parsed: ChatCompletionResponse = serde_json::from_str(&body)
-        .map_err(|err| format!("llama-server returned an unexpected response: {err}"))?;
+    let mut parsed: ChatCompletionResponse = match streamed {
+        Some(parsed) => parsed,
+        None => serde_json::from_str(&body)
+            .map_err(|err| format!("Model runtime returned an unexpected response: {err}"))?,
+    };
     parsed.model = request.model.clone();
     let output_text = parsed
         .choices
@@ -281,6 +327,72 @@ pub async fn run_chat(
         input_tokens,
         output_tokens,
         time_ms,
+    })
+}
+
+/// Consume an OpenAI-style SSE chat stream, forwarding text deltas and folding the chunks
+/// into the same response shape a non-streaming call would have produced.
+async fn read_chat_stream(
+    mut response: reqwest::Response,
+    model: &str,
+    on_delta: DeltaCallback<'_>,
+) -> Result<ChatCompletionResponse, String> {
+    let mut pending: Vec<u8> = Vec::new();
+    let mut text = String::new();
+    let mut finish_reason: Option<String> = None;
+    let mut usage: Option<ChatUsage> = None;
+    let mut id = String::new();
+    'stream: while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| format!("Model runtime stream failed: {err}"))?
+    {
+        pending.extend_from_slice(&chunk);
+        while let Some(pos) = pending.iter().position(|b| *b == b'\n') {
+            let line_bytes: Vec<u8> = pending.drain(..=pos).collect();
+            let line = String::from_utf8_lossy(&line_bytes);
+            let Some(data) = line.trim().strip_prefix("data:") else { continue };
+            let data = data.trim();
+            if data == "[DONE]" {
+                break 'stream;
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else { continue };
+            if id.is_empty() {
+                if let Some(v) = value["id"].as_str() {
+                    id = v.to_string();
+                }
+            }
+            if let Some(choice) = value["choices"].get(0) {
+                if let Some(delta) = choice["delta"]["content"].as_str() {
+                    if !delta.is_empty() {
+                        text.push_str(delta);
+                        on_delta(delta);
+                    }
+                }
+                if let Some(reason) = choice["finish_reason"].as_str() {
+                    finish_reason = Some(reason.to_string());
+                }
+            }
+            if let Some(u) = value.get("usage").filter(|u| u.is_object()) {
+                usage = Some(ChatUsage {
+                    prompt_tokens: u["prompt_tokens"].as_i64().unwrap_or(0),
+                    completion_tokens: u["completion_tokens"].as_i64().unwrap_or(0),
+                    total_tokens: u["total_tokens"].as_i64().unwrap_or(0),
+                });
+            }
+        }
+    }
+    Ok(ChatCompletionResponse {
+        id,
+        object: "chat.completion".into(),
+        created: now_ts(),
+        model: model.to_string(),
+        choices: vec![ChatChoice {
+            index: 0,
+            message: ChatMessage::new("assistant", ChatMessageContent::Text(text)),
+            finish_reason,
+        }],
+        usage,
     })
 }
 

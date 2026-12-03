@@ -92,6 +92,21 @@ export function SettingsPanel({ currentUser, onSaved }: { currentUser: UserAccou
               value={settings.llama_cpp_path ?? ''}
               onChange={(e) => updateSettings({ ...settings, llama_cpp_path: e.currentTarget.value.trim() || null })}
             />
+            <NumberInput
+              label="Concurrent requests per model"
+              description="llama.cpp models process this many requests at once; extra requests wait in order. Higher values use more compute at once. MLX models always run one at a time. Applies the next time a model is loaded."
+              min={1}
+              max={16}
+              value={settings.max_concurrency ?? 1}
+              onChange={(value) => updateSettings({ ...settings, max_concurrency: Math.min(16, Math.max(1, Number(value) || 1)) })}
+            />
+            <TextInput
+              label="MLX Python path"
+              description="Optional override. On Apple Silicon, the app creates a private venv and installs mlx-lm automatically at startup."
+              placeholder="Leave blank to use the app-managed MLX venv"
+              value={settings.mlx_python_path ?? ''}
+              onChange={(e) => updateSettings({ ...settings, mlx_python_path: e.currentTarget.value.trim() || null })}
+            />
             <TextInput
               label="HF→GGUF convert script path"
               placeholder="Optional — path to llama.cpp's convert_hf_to_gguf.py"

@@ -1,4 +1,5 @@
-import { Button, Card, Group, Select, Stack, Text, Title } from '@mantine/core';
+import { Button, Card, CloseButton, Group, Portal, Select, Stack, Text, Title } from '@mantine/core';
+import { useEffect } from 'react';
 import type React from 'react';
 import { shownNumberOptions } from '../constants';
 
@@ -66,6 +67,22 @@ function noticeTone(message: string): 'success' | 'error' | 'info' {
 
 export function StatusCard({ message }: { message: string }) {
   return <Card withBorder className={`noticeCard ${noticeTone(message)}`}><Text>{message}</Text></Card>;
+}
+
+export function StatusToast({ message, onClose }: { message: string; onClose: () => void }) {
+  useEffect(() => {
+    const timer = window.setTimeout(onClose, 5000);
+    return () => window.clearTimeout(timer);
+  }, [message, onClose]);
+
+  return (
+    <Portal>
+      <Card withBorder className={`noticeCard statusToast ${noticeTone(message)}`}>
+        <Text role="status" aria-live="polite" className="statusToastMessage">{message}</Text>
+        <CloseButton aria-label="Close notification" onClick={onClose} className="statusToastClose" />
+      </Card>
+    </Portal>
+  );
 }
 
 export function ErrorCard({ message }: { message: string }) {

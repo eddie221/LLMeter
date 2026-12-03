@@ -2,7 +2,7 @@
 
 A desktop application for running and managing local large language models (LLMs). LLMeter bundles a full HTTP inference server, a multi-user access control system, and a chat interface into a single native app — no cloud required.
 
-Built with **Tauri 2** (Rust backend) and **React + TypeScript** (frontend). Models are loaded via **llama.cpp** in GGUF format.
+Built with **Tauri 2** (Rust backend) and **React + TypeScript** (frontend). A Rust Runtime Manager loads **GGUF** models through a native **llama-server** process and **MLX** models through a **mlx-lm Python** process on Apple Silicon.
 
 ---
 
@@ -11,7 +11,7 @@ Built with **Tauri 2** (Rust backend) and **React + TypeScript** (frontend). Mod
 - **Local inference server** — OpenAI-compatible HTTP API served from your machine, accessible to other tools and scripts
 - **Multi-user accounts** — Admin and standard user roles; per-user API keys with label management
 - **Chat interface** — Persistent chat sessions organised into projects/groups with rename, duplicate, and export (JSON / Markdown)
-- **Model management** — Import GGUF models, configure inference parameters per-load (temperature, top-p, context window, etc.), and monitor loaded state
+- **Model management** — Import GGUF files or local MLX model folders, configure inference parameters per-load (temperature, top-p, context window, etc.), and monitor loaded state
 - **Dashboard** — Real-time charts for token throughput, request counts, and model usage
 - **Logs viewer** — Scrollable structured log output from the inference server
 - **CLI** — Full admin CLI for headless/scripted control of the server and all resources
@@ -39,6 +39,84 @@ npm run tauri dev
 ```bash
 npm run tauri build
 ```
+
+---
+
+## Runtime architecture
+
+```text
+Tauri + React
+      │
+Rust Runtime Manager
+      ├── llama-server (native process) ── GGUF file
+      └── Python / mlx-lm (process) ───── MLX model folder
+```
+
+Each loaded model has its own child process and localhost port. Rust handles startup,
+health checks, request routing, logs and unloading. Both backends can stay loaded
+at the same time when memory permits. Clients use the same public API and select a
+loaded model by its name; MLX's internal `default_model` alias is never required by clients.
+The GGUF backend uses the native executable, rather than linking llama.cpp into Rust.
+
+### Set up MLX (Apple Silicon)
+
+At desktop or daemon startup, LLMeter checks its private environment at
+`<app-data>/python-envs/mlx`. On Apple Silicon it creates this environment using
+Python's `venv` module, checks for `mlx-lm`, installs it through pip if missing,
+and verifies that the MLX runtime imports successfully. Already installed packages
+are checked without reinstalling or upgrading them. Windows, Linux and Intel Macs
+skip this step. An ARM64 Python 3.10+ installation with `venv` is required.
+
+Setup runs in the background, so the interface and GGUF service remain available.
+Loading an MLX model waits for setup when necessary. Failures appear in Runtime
+Logs and the next startup or MLX load retries. The first install needs network access.
+A file lock prevents desktop and daemon instances from installing simultaneously.
+
+1. Leave **Settings → Runtime → MLX Python path** blank to use the managed venv.
+   An explicit path remains an override for users managing their own environment;
+   automatic installation only modifies LLMeter's private environment.
+2. In **Models → Import Local Model**, enter the absolute path to a complete local
+   MLX snapshot: `config.json`, `tokenizer_config.json`, tokenizer assets and
+   `.safetensors` weights (including all shards referenced by the weight index).
+3. Load the model, then select its name in Chat or in the API's `model` field.
+   You can load a GGUF model alongside it.
+
+The same bootstrap can be run manually from this repository:
+
+```bash
+python3 src-tauri/python/setup_mlx.py "$HOME/Library/Application Support/com.local.llmeter/python-envs/mlx"
+```
+
+MLX folders are registered in place, not copied. Deleting their catalog entries
+leaves the folders intact. In the Hugging Face browser, MLX-tagged models offer **Download MLX**: weights
+and tokenizer files are downloaded to a fresh snapshot and imported directly as
+MLX. Other transformer models retain the optional GGUF conversion flow.
+
+The manager invokes `python -m mlx_lm server --model <folder> --host 127.0.0.1
+--port <port>` with Hub offline mode enabled. Models requiring missing downloads
+or unsupported architectures will fail to load and report runtime logs. Python and MLX weights are not bundled in the desktop build; mlx-lm is installed
+automatically into the private venv.
+
+This MLX integration supports text chat. Images, embeddings and GGUF projectors
+are not supported. MLX uses the model's maximum context from `config.json` and
+its server-side prompt KV cache; the llama.cpp CPU-thread control has no MLX equivalent.
+The model configuration governs MLX context capacity. Sampling defaults are
+applied by Rust, with explicit request values taking precedence. Use a current
+[mlx-lm server](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/server.py)
+with the `/health` endpoint; older versions without it will time out at startup.
+
+### Verify the integration
+
+```bash
+npm run build
+python3 -m unittest discover -s src-tauri/python -p 'test_*.py'
+cargo test --manifest-path src-tauri/Cargo.toml --lib
+```
+
+On Apple Silicon, the integration test starts mock HTTP child processes to check
+mixed-backend loading, model routing and independent unloading. It needs permission
+to bind localhost ports and a `python3` executable. These tests do not validate
+real model generation; that requires a configured runtime and local weights.
 
 ---
 
@@ -101,7 +179,7 @@ llmeter user delete --id <id>     Delete a user
 
 ```
 llmeter model list                List imported models
-llmeter model import --path <p>   Import a GGUF model file
+llmeter model import --path <p>   Import a GGUF file or MLX folder
 llmeter model delete --id <id>    Remove a model record
 llmeter model load [options]      Load a model into the running server
 llmeter model unload [--name <n>] Unload a model (omit --name to unload all)

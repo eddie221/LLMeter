@@ -240,6 +240,7 @@ async fn daemon_main(db_path: PathBuf) -> Result<(), String> {
     db.init()?;
 
     let runtime = ModelRuntime::new();
+    crate::mlx_env::start_background(db.clone(), runtime.clone());
     let server = ServerManager::new();
 
     server
@@ -311,11 +312,13 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                     port: new_port,
                     default_model: s.default_model,
                     llama_cpp_path: s.llama_cpp_path,
+                    mlx_python_path: s.mlx_python_path,
                     hf_convert_script_path: s.hf_convert_script_path,
                     allow_non_localhost: allow_remote,
                     require_api_key: s.require_api_key,
                     anthropic_api_key: s.anthropic_api_key,
                     inference_defaults: s.inference_defaults,
+                    max_concurrency: s.max_concurrency,
                 })?;
             }
 

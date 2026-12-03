@@ -1206,9 +1206,7 @@ async fn chat_completions(
         .map(|msg| format!("{}: {}", msg.role, msg.content.to_log_text()))
         .collect::<Vec<_>>()
         .join("\n");
-    state.runtime.increment_active(&model).await;
     let result = run_chat(&state.db, &state.runtime, payload).await;
-    state.runtime.decrement_active(&model).await;
     match result {
         Ok(result) => {
             state
@@ -1371,7 +1369,7 @@ async fn embeddings(
         }
     };
 
-    state.runtime.increment_active(&model).await;
+    let _slot = state.runtime.acquire_slot(&model).await;
     let response = match state.client
         .post(&endpoint)
         .header("Content-Type", "application/json")
@@ -1399,7 +1397,6 @@ async fn embeddings(
                 error_message: Some(msg.clone()),
                 created_at: now_ts(),
             });
-            state.runtime.decrement_active(&model).await;
             return api_error(StatusCode::INTERNAL_SERVER_ERROR, &msg);
         }
     };
@@ -1428,7 +1425,6 @@ async fn embeddings(
             error_message: Some(err_msg),
             created_at: now_ts(),
         });
-        state.runtime.decrement_active(&model).await;
         return (
             StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
             [(axum::http::header::CONTENT_TYPE, "application/json")],
@@ -1437,7 +1433,6 @@ async fn embeddings(
             .into_response();
     }
 
-    state.runtime.decrement_active(&model).await;
     // Prefer llama-server's usage.prompt_tokens; fall back to estimate.
     let input_tokens = serde_json::from_str::<serde_json::Value>(&resp_body)
         .ok()

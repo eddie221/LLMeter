@@ -46,3 +46,6 @@ graphify-out/
 LLMeter.canvas
 .gitignore
 MANUAL.md
+
+# Python runtime setup tests
+__pycache__/
