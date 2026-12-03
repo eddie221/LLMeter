@@ -1,12 +1,13 @@
 .appSettingsCard {
-  background: linear-gradient(180deg, rgba(24, 29, 42, 0.96), rgba(14, 18, 28, 0.98));
-  border-color: var(--line);
+  background: var(--panel);
+  border-color: var(--line-soft);
+  padding: 20px;
 }
 
 .storagePathRow {
-  background: rgba(10, 14, 22, 0.62);
-  border: 1px solid var(--line-soft);
-  border-radius: 14px;
+  background: var(--bg);
+  border: 0;
+  border-radius: 12px;
   display: grid;
   gap: 12px;
   padding: 14px;
@@ -54,9 +55,9 @@
 }
 
 .settingsSection {
-  background: rgba(13, 17, 23, 0.42);
-  border-color: var(--line-strong);
-  padding: 18px;
+  background: var(--panel);
+  border-color: var(--line-soft);
+  padding: 20px;
 }
 
 .settingsSection:hover {
@@ -64,16 +65,14 @@
 }
 
 .settingsSectionLabel {
-  color: #91a3bd;
-  font-size: 11px;
+  color: var(--text);
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 0.12em;
-  margin-bottom: 12px;
-  text-transform: uppercase;
+  margin-bottom: 14px;
 }
 
 .settingsPanel .mantine-InputWrapper-description {
-  color: #718199;
+  color: var(--muted);
 }
 
 .settingsPanel .mantine-Input-input {
@@ -94,16 +93,16 @@
 
 .settingsPanel .mantine-Switch-input:checked + .mantine-Switch-track,
 .settingsPanel .mantine-Switch-track[data-checked] {
-  background: linear-gradient(90deg, rgba(40, 167, 69, 0.95), rgba(97, 196, 109, 0.95));
-  border-color: #72df82;
-  box-shadow: 0 0 0 2px rgba(97, 196, 109, 0.2), 0 0 24px rgba(97, 196, 109, 0.56);
+  background: var(--green);
+  border-color: var(--green);
+  box-shadow: none;
 }
 
 .settingsPanel .mantine-Switch-input:checked + .mantine-Switch-track .mantine-Switch-thumb,
 .settingsPanel .mantine-Switch-track[data-checked] .mantine-Switch-thumb {
-  background: #eaffee;
-  border-color: #eaffee;
-  box-shadow: 0 0 10px rgba(234, 255, 238, 0.72);
+  background: #fff;
+  border-color: #fff;
+  box-shadow: none;
 }
 
 .settingsSwitchAfterInputs {
@@ -111,8 +110,8 @@
 }
 
 .settingsSaved {
-  background: rgba(34, 107, 57, 0.22);
-  border-color: rgba(97, 196, 109, 0.7);
+  background: rgba(34, 197, 94, 0.1);
+  border-color: rgba(34, 197, 94, 0.35);
 }
 
 .settingsActions {
