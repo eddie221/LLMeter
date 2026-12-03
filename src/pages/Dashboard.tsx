@@ -404,10 +404,10 @@ export function TrendAreaChart({ points, metric, tone }: { points: { day: string
         <g>
           <line x1={hx} x2={hx} y1={pad.top} y2={pad.top + plotH} className="trendCursor" />
           <circle cx={hx} cy={yFor(hp[metric])} r="6" className="trendDot" />
-          <g transform={`translate(${tipLeft ? hx - 214 : hx + 14} ${pad.top + 8})`} className="chartTooltip">
-            <rect width="200" height="112" rx="10" />
-            <text x="14" y="26" className="chartTooltipTitle" style={{ fontSize: 14 }}>{hp.day}</text>
-            {([['Requests', hp.requests], ['Input', hp.input_tokens], ['Output', hp.output_tokens], ['Total', hp.total_tokens]] as [string, number][]).map(([label, value], i) => <g key={label} transform={`translate(0 ${i * 20})`}><text x="14" y="52" className="chartAxisText">{label}</text><text x="186" y="52" textAnchor="end" className="chartTooltipValue" style={{ fontSize: 13 }}>{value.toLocaleString()}</text></g>)}
+          <g transform={`translate(${tipLeft ? hx - 234 : hx + 14} ${pad.top + 8})`} className="chartTooltip">
+            <rect width="220" height="148" rx="12" />
+            <text x="16" y="30" className="chartTooltipTitle" style={{ fontSize: 14 }}>{hp.day}</text>
+            {([['Requests', hp.requests], ['Input', hp.input_tokens], ['Output', hp.output_tokens], ['Total', hp.total_tokens]] as [string, number][]).map(([label, value], i) => <g key={label} transform={`translate(0 ${i * 24})`}><text x="16" y="62" className="chartAxisText">{label}</text><text x="204" y="62" textAnchor="end" className="chartTooltipValue" style={{ fontSize: 13 }}>{value.toLocaleString()}</text></g>)}
           </g>
         </g>
       ) : null}
