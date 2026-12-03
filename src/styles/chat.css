@@ -1331,3 +1331,19 @@
 @media (max-width: 900px) {
   .appChatMsgRow.assistant { padding-left: 2px; }
 }
+
+/* ── Stronger color split: blue-tinted question, neutral answer ── */
+.appChatMsgRow.user,
+.appChatMsgRow.user:not(:first-child) {
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.2), rgba(168, 85, 247, 0.12));
+  border-color: rgba(59, 130, 246, 0.45);
+}
+
+.appChatUserBubble { color: #fff; font-weight: 600; }
+
+.appChatMsgRow.assistant {
+  background: var(--panel-2);
+  border: 1px solid var(--line-soft);
+  border-radius: 16px;
+  padding: 14px 16px;
+}
