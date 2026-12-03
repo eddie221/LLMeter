@@ -79,7 +79,7 @@
 
 .filterRail .filterChip:hover {
   background: rgba(125, 140, 163, 0.08);
-  border-color: #384056;
+  border-color: var(--line-strong);
   color: var(--text);
 }
 
@@ -119,7 +119,7 @@
 .noticeCard.info {
   border-color: #2f5f9f;
   background: rgba(30, 64, 175, 0.22);
-  color: #bfdbfe;
+  color: var(--blue-soft);
 }
 
 .statusToast {

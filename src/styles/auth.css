@@ -68,7 +68,7 @@
 }
 
 .mantine-Button-root:not(:disabled):not([data-disabled]):not([data-loading]):hover {
-  background: var(--button-hover, #2563eb);
+  background: var(--button-hover, var(--blue));
   color: var(--button-hover-color, white);
   box-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);
 }

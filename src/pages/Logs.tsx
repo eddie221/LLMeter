@@ -22,7 +22,7 @@ import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
 import { paginateRows } from '../lib/pagination';
 import { formatDate } from '../lib/format';
 
-const LOG_MODULE_PALETTE = ['#14b8a6', '#4285f4', '#9b5cf6', '#f2418f', '#ff8a33', '#a3e635', '#38bdf8', '#fb7185', '#facc15', '#818cf8'];
+const LOG_MODULE_PALETTE = ['#14b8a6', '#3b82f6', '#9b5cf6', '#f2418f', '#ff8a33', '#a3e635', '#38bdf8', '#fb7185', '#facc15', '#818cf8'];
 
 export function hashModuleColor(module: string): string {
   let h = 0;

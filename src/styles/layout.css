@@ -377,7 +377,7 @@
   padding: 4px;
   border-radius: 4px;
 }
-.downloadItemCancel:hover { background: rgba(248, 113, 113, 0.14); color: #f87171; }
+.downloadItemCancel:hover { background: rgba(248, 113, 113, 0.14); color: var(--red-soft); }
 
 .downloadsPanelFooter {
   align-items: center;
@@ -415,10 +415,10 @@
   transition: background 120ms, border-color 120ms;
   z-index: 8999;
 }
-.downloadsFloatBtn:hover { background: var(--panel); border-color: #3a435a; }
+.downloadsFloatBtn:hover { background: var(--panel); border-color: var(--line-strong); }
 
 .downloadsFloatBadge {
-  background: #3b82f6;
+  background: var(--blue);
   border-radius: 10px;
   color: white;
   font-size: 10px;

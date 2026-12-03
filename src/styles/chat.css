@@ -68,8 +68,8 @@
 }
 
 .appChatShell.draggingFiles {
-  border-top-color: rgba(66, 133, 244, 0.9);
-  box-shadow: inset 0 0 0 2px rgba(66, 133, 244, 0.32), 0 0 32px rgba(66, 133, 244, 0.18);
+  border-top-color: rgba(59, 130, 246, 0.9);
+  box-shadow: inset 0 0 0 2px rgba(59, 130, 246, 0.32), 0 0 32px rgba(59, 130, 246, 0.18);
 }
 
 .appChatSidebar {
@@ -91,7 +91,7 @@
 }
 
 .chatSidebarHeading {
-  color: #e5e7eb;
+  color: var(--text);
   font-size: 20px;
   font-weight: 850;
   letter-spacing: -0.02em;
@@ -102,7 +102,7 @@
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 8px;
-  color: #cbd5e1;
+  color: var(--text-soft);
   cursor: pointer;
   display: inline-flex;
   font-size: 18px;
@@ -140,7 +140,7 @@
 
 .chatSortMenu .mantine-Menu-item {
   border-radius: 10px;
-  color: #e5e7eb;
+  color: var(--text);
   font-size: 14px;
   font-weight: 600;
   min-height: 34px;
@@ -159,7 +159,7 @@
   background: rgba(255, 255, 255, 0.1);
   border-color: rgba(255, 255, 255, 0.08);
   border-radius: 9px;
-  color: #e5e7eb;
+  color: var(--text);
   font-size: 13px;
   font-weight: 500;
   min-height: 36px;
@@ -179,7 +179,7 @@
   background: transparent;
   border: 0;
   border-radius: 9px;
-  color: #e5e7eb;
+  color: var(--text);
   cursor: pointer;
   display: flex;
   gap: 10px;
@@ -228,7 +228,7 @@
 
 .chatFolderNewChatBtn:hover {
   background: rgba(255, 255, 255, 0.08);
-  color: #e5e7eb;
+  color: var(--text);
 }
 
 .chatLooseSection {
@@ -316,13 +316,13 @@
 }
 .inferParamsBtn:hover {
   background: rgba(255,255,255,0.12);
-  color: #e5e7eb;
+  color: var(--text);
 }
 
 .inferParamsBtnReset {
   background: rgba(239,68,68,0.1);
   border-color: rgba(239,68,68,0.3);
-  color: #f87171;
+  color: var(--red-soft);
 }
 .inferParamsBtnReset:hover {
   background: rgba(239,68,68,0.2);
@@ -350,11 +350,11 @@
   transition: color 120ms, border-color 120ms;
 }
 .serverRightTab:hover {
-  color: #e5e7eb;
+  color: var(--text);
 }
 .serverRightTab.active {
-  border-bottom-color: #4b96f8;
-  color: #4b96f8;
+  border-bottom-color: var(--blue);
+  color: var(--blue);
 }
 
 /* ── New chat button ── */
@@ -381,7 +381,7 @@
 .chatNewBtn:hover {
   background: rgba(59, 130, 246, 0.2);
   border-color: rgba(59, 130, 246, 0.5);
-  color: #93c5fd;
+  color: var(--blue-soft);
 }
 
 /* ── Session list items ── */
@@ -469,7 +469,7 @@
 
 .chatSessionMenu .mantine-Menu-item {
   border-radius: 8px;
-  color: #e5e7eb;
+  color: var(--text);
   font-size: 14px;
   font-weight: 600;
   min-height: 34px;
@@ -558,12 +558,12 @@
 .appChatGroupDelete:hover {
   background: rgba(244, 63, 94, 0.12);
   border-color: rgba(244, 63, 94, 0.3);
-  color: #fb7185;
+  color: var(--red-soft);
 }
 
 .appChatSideButton.active {
-  background: rgba(66, 133, 244, 0.14);
-  border-color: rgba(66, 133, 244, 0.3);
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(59, 130, 246, 0.3);
   color: var(--text);
 }
 .appChatSideButton:not(.active):hover {
@@ -637,10 +637,10 @@
 }
 
 .appChatUserBubble {
-  background: #1e2433;
+  background: var(--panel-3);
   border: 1px solid rgba(255,255,255,0.1);
   border-radius: 14px 14px 2px 14px;
-  color: #e2e8f0;
+  color: var(--text);
   font-size: 15px;
   line-height: 1.65;
   max-width: 75%;
@@ -655,7 +655,7 @@
 }
 
 .appChatAsstModelLabel {
-  color: #4b96f8;
+  color: var(--blue);
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.04em;
@@ -664,7 +664,7 @@
 }
 
 .appChatAsstContent {
-  color: #d1d5db;
+  color: var(--text);
   font-size: 15px;
   line-height: 1.75;
   max-width: 90%;
@@ -684,7 +684,7 @@
 }
 .thinkingDot {
   animation: thinkPulse 1.2s ease-in-out infinite;
-  background: #4b96f8;
+  background: var(--blue);
   border-radius: 50%;
   display: inline-block;
   height: 7px;
@@ -729,7 +729,7 @@
 }
 .appChatMsgAction:hover {
   background: rgba(255,255,255,0.08);
-  color: #e5e7eb;
+  color: var(--text);
 }
 
 .appChatMsgAttachments {
@@ -740,7 +740,7 @@
 }
 
 .appChatThumb {
-  border: 1px solid rgba(66, 133, 244, 0.3);
+  border: 1px solid rgba(59, 130, 246, 0.3);
   border-radius: 8px;
   display: block;
   max-height: 200px;
@@ -768,7 +768,7 @@
 }
 
 .appChatFileThumb i {
-  color: #9fb0ca;
+  color: var(--text-soft);
   font-size: 14px;
 }
 
@@ -790,19 +790,19 @@
   transition: border-color 180ms, box-shadow 180ms;
 }
 .chatComposerBox:focus-within {
-  border-color: rgba(75,150,248,0.45);
+  border-color: rgba(59, 130, 246,0.45);
   box-shadow: 0 0 0 3px rgba(59,130,246,0.1), 0 2px 16px rgba(0,0,0,0.4);
 }
 .chatComposerBox.dragging {
-  border-color: rgba(66,133,244,0.8);
-  box-shadow: inset 0 0 0 2px rgba(66,133,244,0.15), 0 0 0 3px rgba(66,133,244,0.12);
+  border-color: rgba(59, 130, 246,0.8);
+  box-shadow: inset 0 0 0 2px rgba(59, 130, 246,0.15), 0 0 0 3px rgba(59, 130, 246,0.12);
 }
 
 .chatComposerDropHint {
-  background: rgba(66,133,244,0.1);
+  background: rgba(59, 130, 246,0.1);
   border-bottom: 1px dashed rgba(125,178,255,0.4);
   border-radius: 15px 15px 0 0;
-  color: #bfdbfe;
+  color: var(--blue-soft);
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.01em;
@@ -810,7 +810,7 @@
   text-align: center;
 }
 .chatComposerError {
-  color: #f87171;
+  color: var(--red-soft);
   font-size: 12px;
   padding: 8px 16px 0;
 }
@@ -827,7 +827,7 @@
   background: rgba(255,255,255,0.07);
   border: 1px solid rgba(255,255,255,0.13);
   border-radius: 8px;
-  color: #cbd5e1;
+  color: var(--text-soft);
   display: inline-flex;
   font-size: 12px;
   font-weight: 500;
@@ -835,7 +835,7 @@
   max-width: 200px;
   padding: 3px 4px 3px 8px;
 }
-.chatAttachmentPill.image { border-color: rgba(59,130,246,0.35); color: #93c5fd; }
+.chatAttachmentPill.image { border-color: rgba(59,130,246,0.35); color: var(--blue-soft); }
 .chatAttachmentPill.text  { border-color: rgba(34,197,94,0.35);  color: #86efac; }
 .chatAttachmentPillName {
   overflow: hidden;
@@ -866,7 +866,7 @@
   border: 0 !important;
   border-radius: 0 !important;
   box-shadow: none !important;
-  color: #e2e8f0;
+  color: var(--text);
   font-size: 15px;
   line-height: 1.65;
   min-height: 0;
@@ -912,7 +912,7 @@
 }
 .chatComposerIconBtn:hover:not(:disabled) {
   background: rgba(255,255,255,0.08);
-  color: #cbd5e1;
+  color: var(--text-soft);
 }
 .chatComposerIconBtn:disabled {
   opacity: 0.3;
@@ -936,12 +936,12 @@
 }
 .chatComposerToggle:hover {
   background: rgba(255,255,255,0.09);
-  color: #e2e8f0;
+  color: var(--text);
 }
 .chatToggleThink.active {
-  background: rgba(75,150,248,0.15);
-  border-color: rgba(75,150,248,0.45);
-  color: #93c5fd;
+  background: rgba(59, 130, 246,0.15);
+  border-color: rgba(59, 130, 246,0.45);
+  color: var(--blue-soft);
 }
 .chatToggleVision.active {
   background: rgba(234,179,8,0.13);
@@ -968,7 +968,7 @@
 
 .chatSendCircleBtn {
   align-items: center;
-  background: #2563eb;
+  background: var(--blue);
   border: 0;
   border-radius: 50%;
   color: #fff;
@@ -981,7 +981,7 @@
   width: 32px;
 }
 .chatSendCircleBtn:hover:not(:disabled) {
-  background: #3b82f6;
+  background: var(--blue);
   box-shadow: 0 0 16px rgba(59,130,246,0.5);
 }
 .chatSendCircleBtn:active:not(:disabled) {
@@ -1027,7 +1027,7 @@
 }
 
 .chatProjectHeader span {
-  color: #c7ccd7;
+  color: var(--text-soft);
   font-size: 14px;
 }
 
@@ -1105,7 +1105,7 @@
 }
 
 .chatMarkdown pre {
-  background: #080b12;
+  background: var(--bg);
   border: 1px solid var(--line-soft);
   border-radius: 10px;
   max-width: 100%;
@@ -1121,7 +1121,7 @@
 }
 
 .chatMarkdown a {
-  color: #7db2ff;
+  color: var(--blue-soft);
 }
 
 /* ── Narrow screens: list and conversation alternate ── */

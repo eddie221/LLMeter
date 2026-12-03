@@ -41,6 +41,6 @@ export const defaultModelLoadSettings: ModelLoadSettings = {
   lifetime_secs: null,
 };
 
-export const modelChartColors = ['#14b8a6', '#4285f4', '#f2418f', '#9b5cf6', '#ff8a33', '#61c46d', '#facc15', '#38bdf8', '#fb7185', '#a3e635'];
+export const modelChartColors = ['#14b8a6', '#3b82f6', '#f2418f', '#9b5cf6', '#ff8a33', '#61c46d', '#facc15', '#38bdf8', '#fb7185', '#a3e635'];
 
 export const MAX_CHAT_ATTACHMENT_BYTES = 2 * 1024 * 1024;

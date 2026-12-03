@@ -53,7 +53,7 @@
 }
 
 .dailyUsagePanel {
-  background: #1d1f24;
+  background: var(--panel);
   border-color: rgba(125, 140, 163, 0.22);
   padding: 0;
   overflow: hidden;
@@ -84,7 +84,7 @@
 
 /* ── Range date picker ── */
 .rangePickerShell {
-  background: #2d2d2d;
+  background: var(--panel-3);
   border: 1px solid #444;
   border-radius: 18px;
   display: grid;
@@ -310,7 +310,7 @@
 
 .modelLegendButton:hover {
   background: rgba(125, 140, 163, 0.14);
-  border-color: #3b4661;
+  border-color: var(--line-strong);
 }
 
 .modelLegendButton.inactive {
@@ -329,7 +329,7 @@
 
 .chartTooltip rect {
   fill: rgba(13, 17, 23, 0.96);
-  stroke: #3b4661;
+  stroke: var(--line-strong);
   stroke-width: 1;
   filter: drop-shadow(0 10px 22px rgba(0, 0, 0, 0.35));
 }
