@@ -1123,3 +1123,51 @@
 .chatMarkdown a {
   color: #7db2ff;
 }
+
+/* ── Narrow screens: list and conversation alternate ── */
+.chatBackBtn {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  color: var(--blue);
+  cursor: pointer;
+  display: none;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  gap: 4px;
+  padding: 4px 0;
+}
+
+@media (max-width: 900px) {
+  .appChatShell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .appChatShell.compact.listOpen .appChatMain,
+  .appChatShell.compact:not(.listOpen) .appChatSidebar {
+    display: none;
+  }
+
+  .appChatSidebar {
+    border-right: 0;
+  }
+
+  .chatBackBtn {
+    display: inline-flex;
+  }
+
+  .appChatTopbar {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    padding: 0 12px 10px;
+  }
+
+  .appChatSystemPrompt {
+    padding: 0 12px 8px;
+  }
+
+  .appChatMessages {
+    padding: 16px 12px 8px;
+  }
+}

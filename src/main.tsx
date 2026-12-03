@@ -9,6 +9,7 @@ import {
   MantineProvider,
   Text,
 } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
@@ -96,6 +97,11 @@ function Shell({ currentUser, page, setPage, onLogout, onUpdateUser }: { current
   const showAdminPages = currentUser.role === 'admin' && !isWeb;
   const mainNavPages: Page[] = ['dashboard', 'models', 'chat', 'logs', ...(showAdminPages ? ['admin' as Page, 'cli' as Page] : [])];
   const [collapsed, setCollapsed] = useState(false);
+  // On narrow screens the sidebar becomes a slide-in drawer behind a top bar.
+  const isCompact = useMediaQuery('(max-width: 900px)', false, { getInitialValueInEffect: false });
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const goTo = (next: Page) => { setPage(next); setDrawerOpen(false); };
+  useEffect(() => { if (!isCompact) setDrawerOpen(false); }, [isCompact]);
   const [chatModel, setChatModel] = useState<string | undefined>(undefined);
   const serverStatus = useAsyncData<ServerStatus>(
     () => invoke('get_public_server_status'),
@@ -109,18 +115,26 @@ function Shell({ currentUser, page, setPage, onLogout, onUpdateUser }: { current
   const dotClass = isRunning ? 'statusDot' : 'statusDot statusDot--red';
   return (
     <div className="appRoot">
-      <nav className={collapsed ? 'navSidebar collapsed' : 'navSidebar'}>
+      {isCompact && (
+        <header className="mobileTopbar">
+          <button className="navCollapseBtn" onClick={() => setDrawerOpen(true)} aria-label="Open menu"><i className="bi bi-list" /></button>
+          <span className="navBrandText">LLMeter</span>
+          <span className={dotClass} title={isRunning ? 'Running' : 'Stopped'} />
+        </header>
+      )}
+      {isCompact && drawerOpen && <div className="navBackdrop" onClick={() => setDrawerOpen(false)} />}
+      <nav className={['navSidebar', collapsed && !isCompact ? 'collapsed' : '', isCompact ? 'drawer' : '', drawerOpen ? 'open' : ''].filter(Boolean).join(' ')}>
         <div className="navSidebarTop">
           <span className="navBrandText">LLMeter</span>
-          <button className="navCollapseBtn" onClick={() => setCollapsed(c => !c)} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
-            <i className={`bi ${collapsed ? 'bi-layout-sidebar' : 'bi-layout-sidebar-reverse'}`} />
+          <button className="navCollapseBtn" onClick={() => (isCompact ? setDrawerOpen(false) : setCollapsed(c => !c))} aria-label={isCompact ? 'Close menu' : undefined} title={isCompact ? 'Close menu' : collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
+            <i className={`bi ${isCompact ? 'bi-x-lg' : collapsed ? 'bi-layout-sidebar' : 'bi-layout-sidebar-reverse'}`} />
           </button>
         </div>
         <div className="navMain">
           {mainNavPages.map((key) => {
             const label = pageLabels.find(([k]) => k === key)?.[1] ?? key;
             return (
-              <button key={key} className={page === key ? 'navItem active' : 'navItem'} onClick={() => setPage(key)} title={collapsed ? label : undefined}>
+              <button key={key} className={page === key ? 'navItem active' : 'navItem'} onClick={() => goTo(key)} title={collapsed ? label : undefined}>
                 <i className={`bi ${navPageIcons[key]}`} />
                 <span className="navItemLabel">{label}</span>
               </button>
@@ -133,12 +147,12 @@ function Shell({ currentUser, page, setPage, onLogout, onUpdateUser }: { current
             <Text size="xs" c={isRunning ? 'green' : 'red'}>{isRunning ? 'Running' : 'Stopped'}</Text>
           </div>
           {showAdminPages && (
-            <button className={page === 'settings' ? 'navItem active' : 'navItem'} onClick={() => setPage('settings')} title={collapsed ? 'Settings' : undefined}>
+            <button className={page === 'settings' ? 'navItem active' : 'navItem'} onClick={() => goTo('settings')} title={collapsed ? 'Settings' : undefined}>
               <i className="bi bi-gear" />
               <span className="navItemLabel">Settings</span>
             </button>
           )}
-          <button className={page === 'profile' ? 'navItem active' : 'navItem'} onClick={() => setPage('profile')} title={collapsed ? currentUser.display_name : undefined}>
+          <button className={page === 'profile' ? 'navItem active' : 'navItem'} onClick={() => goTo('profile')} title={collapsed ? currentUser.display_name : undefined}>
             <i className="bi bi-person-circle" />
             <span className="navItemLabel" style={{ overflow: 'hidden', textOverflow: 'ellipsis', flex: 1 }}>{currentUser.display_name}</span>
             {currentUser.role === 'admin' && <Badge size="xs" color="orange" variant="light" style={{ flexShrink: 0 }}>Admin</Badge>}

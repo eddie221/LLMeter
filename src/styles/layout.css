@@ -2,6 +2,7 @@
 .appRoot {
   display: flex;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background: var(--bg);
 }
@@ -424,3 +425,67 @@
   display: inline-flex;
 }
 @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+/* ── Narrow screens: sidebar becomes a drawer behind a top bar ── */
+.mobileTopbar {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .appRoot {
+    flex-direction: column;
+  }
+
+  .mobileTopbar {
+    align-items: center;
+    background: var(--sidebar);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    flex-shrink: 0;
+    gap: 10px;
+    height: 48px;
+    padding: 0 12px;
+  }
+
+  .mobileTopbar .navBrandText {
+    flex: 1;
+  }
+
+  .navSidebar.drawer {
+    height: 100vh;
+    height: 100dvh;
+    inset: 0 auto 0 0;
+    position: fixed;
+    transform: translateX(-100%);
+    transition: transform 200ms ease;
+    width: min(280px, 85vw);
+    z-index: 1000;
+  }
+
+  .navSidebar.drawer.open {
+    box-shadow: 0 0 40px rgba(0, 0, 0, 0.6);
+    transform: none;
+  }
+
+  .navBackdrop {
+    background: rgba(0, 0, 0, 0.55);
+    inset: 0;
+    position: fixed;
+    z-index: 999;
+  }
+
+  .navSidebar.drawer .navItem {
+    height: 42px;
+  }
+
+  .appMain {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+  }
+
+  .scrollPageWrapper,
+  .contentShell {
+    padding: 16px 14px 32px;
+  }
+}

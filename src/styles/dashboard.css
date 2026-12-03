@@ -419,3 +419,46 @@
 
 .legendTotal { background: var(--orange); }
 .legendInput { background: var(--green); }
+
+/* ── Narrow screens: filters and metric cards swipe sideways instead of stacking ── */
+@media (max-width: 900px) {
+  .filterRail.mantine-Group-root {
+    flex-wrap: nowrap;
+    margin-inline: -14px;
+    overflow-x: auto;
+    padding-inline: 14px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .filterRail::-webkit-scrollbar,
+  .metricRail::-webkit-scrollbar {
+    display: none;
+  }
+
+  .filterRail > * {
+    flex-shrink: 0;
+  }
+
+  .filterRail .mantine-Select-root {
+    width: 150px;
+  }
+
+  .metricRail.mantine-SimpleGrid-root {
+    display: flex;
+    gap: 12px;
+    margin-inline: -14px;
+    overflow-x: auto;
+    padding-inline: 14px;
+    scroll-padding-inline: 14px;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .metricRail > * {
+    flex: 0 0 min(78%, 300px);
+    min-width: 0;
+    scroll-snap-align: start;
+  }
+}

@@ -12,6 +12,7 @@ import {
   TextInput,
   Textarea,
 } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import type {
@@ -240,6 +241,9 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [sidebarSessionsByGroup, setSidebarSessionsByGroup] = useState<Record<string, ChatSession[]>>({});
   const [activeSessionId, setActiveSessionId] = useState('');
+  // On narrow screens the chat list and the conversation take turns filling the page.
+  const isCompact = useMediaQuery('(max-width: 900px)', false, { getInitialValueInEffect: false });
+  const [listOpen, setListOpen] = useState(true);
   const [chatSearch, setChatSearch] = useState('');
   const [chatSortBy, setChatSortBy] = useState<ChatSortBy>('updated');
   const [chatSortDirection, setChatSortDirection] = useState<ChatSortDirection>('desc');
@@ -344,6 +348,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
     void persistChatSession(currentUser.id, groupId, session).catch(err => setError(String(err)));
     setInput('');
     setError(null);
+    setListOpen(false);
   };
 
   const deleteSession = (id: string, groupId = activeGroupId) => {
@@ -436,6 +441,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
   const selectSession = async (groupId: string, sessionId: string) => {
     setError(null);
     setInput('');
+    setListOpen(false);
     if (groupId === activeGroupId) {
       setActiveSessionId(sessionId);
       return;
@@ -808,7 +814,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
 
   return (
     <div
-      className={draggingFiles ? 'appChatShell draggingFiles' : 'appChatShell'}
+      className={['appChatShell', draggingFiles ? 'draggingFiles' : '', isCompact ? (listOpen ? 'compact listOpen' : 'compact') : ''].filter(Boolean).join(' ')}
       onDragOver={handleChatDragOver}
       onDragLeave={handleChatDragLeave}
       onDrop={handleChatDrop}
@@ -892,6 +898,11 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
 
       <main className="appChatMain">
         <div className="appChatTopbar">
+          {isCompact && (
+            <button type="button" className="chatBackBtn" onClick={() => setListOpen(true)}>
+              <Bi name="chevron-left" /> Chats
+            </button>
+          )}
           <div className="appChatModelControl">
             {modelOptions.length === 0
               ? <Select label="Model" data={[]} placeholder="No loaded model" disabled />
@@ -908,8 +919,8 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
           value={systemPrompt}
           onChange={e => updateActiveSession({ systemPrompt: e.currentTarget.value })}
           autosize
-          minRows={3}
-          maxRows={6}
+          minRows={isCompact ? 1 : 3}
+          maxRows={isCompact ? 3 : 6}
           disabled={loading || !activeSession}
         />
         {loadedStatus.loading && !loadedStatus.data ? <Text c="dimmed" size="xs">Checking loaded models...</Text> : null}

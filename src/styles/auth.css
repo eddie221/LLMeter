@@ -1,5 +1,6 @@
 .authPage {
   min-height: 100vh;
+  min-height: 100dvh;
   display: grid;
   place-items: center;
   padding: 36px;
@@ -118,4 +119,14 @@
   background: rgba(34, 197, 94, 0.1);
   border-color: rgba(34, 197, 94, 0.35);
   color: var(--green);
+}
+
+@media (max-width: 520px) {
+  .authPage {
+    padding: 16px;
+  }
+
+  .authCard {
+    padding: 28px 22px;
+  }
 }
