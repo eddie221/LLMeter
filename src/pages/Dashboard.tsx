@@ -354,12 +354,23 @@ export type TrendMetric = 'total_tokens' | 'requests' | 'input_tokens' | 'output
 
 export function TrendAreaChart({ points, metric, tone }: { points: { day: string; requests: number; input_tokens: number; output_tokens: number; total_tokens: number }[]; metric: TrendMetric; tone: string }) {
   const [hover, setHover] = useState<number | null>(null);
-  const width = 1000;
-  const height = 340;
+  const wrapRef = React.useRef<HTMLDivElement>(null);
+  const [measured, setMeasured] = useState(900);
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const update = () => setMeasured(Math.max(320, Math.round(el.clientWidth)));
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const width = measured;
+  const height = 300;
   const pad = { top: 20, right: 56, bottom: 36, left: 12 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
-  if (points.length === 0) return <div className="lineChartEmpty"><Text c="dimmed">No usage logged yet.</Text></div>;
+  if (points.length === 0) return <div className="lineChartEmpty" ref={wrapRef}><Text c="dimmed">No usage logged yet.</Text></div>;
   const values = points.map(point => point[metric]);
   const maxValue = Math.max(1, ...values);
   const xFor = (index: number) => pad.left + (points.length <= 1 ? plotW / 2 : (index / (points.length - 1)) * plotW);
@@ -376,9 +387,9 @@ export function TrendAreaChart({ points, metric, tone }: { points: { day: string
   };
   const hp = hover !== null ? points[hover] : null;
   const hx = hover !== null ? xFor(hover) : 0;
-  const tipLeft = hx > width * 0.7;
+  const tipLeft = hx > width * 0.6;
   return (
-    <svg viewBox={`0 0 ${width} ${height}`} className={`trendChart trend-${tone}`} role="img" aria-label="Usage trend" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
+    <div ref={wrapRef} className="trendChartWrap"><svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} className={`trendChart trend-${tone}`} role="img" aria-label="Usage trend" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
       <defs>
         <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1"><stop offset="0%" className="trendStopTop" /><stop offset="100%" className="trendStopBottom" /></linearGradient>
       </defs>
@@ -400,7 +411,7 @@ export function TrendAreaChart({ points, metric, tone }: { points: { day: string
           </g>
         </g>
       ) : null}
-    </svg>
+    </svg></div>
   );
 }
 

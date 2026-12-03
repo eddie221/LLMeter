@@ -841,6 +841,10 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
           </Menu>
         </div>
 
+        <button type="button" className="chatNewPrimary" onClick={() => createSession('')}>
+          <Bi name="plus-lg" /> New chat
+        </button>
+
         <TextInput
           className="chatSidebarSearch"
           leftSection={<Bi name="search" />}
@@ -919,7 +923,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
           value={systemPrompt}
           onChange={e => updateActiveSession({ systemPrompt: e.currentTarget.value })}
           autosize
-          minRows={isCompact ? 1 : 3}
+          minRows={1}
           maxRows={isCompact ? 3 : 6}
           disabled={loading || !activeSession}
         />
@@ -946,8 +950,8 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                     const extracted = hasAttachments ? { text: msg.content, refs: [] as ExtractedAttachmentRef[] } : extractEmbeddedAttachments(msg.content);
                     const displayText = extracted.text;
                     return (
-                      <div key={i} className="appChatMsgRow user">
-                        <div className="appChatMsgTime">{formatChatTime(msg.timestamp)}</div>
+                      <div key={i} className="appChatMsgRow user" title={formatChatTime(msg.timestamp)}>
+                        <span className="appChatAvatar">{(currentUser.display_name || currentUser.username || '?').charAt(0).toUpperCase()}</span>
                         <div className="appChatUserBubble">
                           {hasAttachments && (
                             <div className="appChatMsgAttachments">

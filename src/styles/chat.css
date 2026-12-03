@@ -1171,3 +1171,125 @@
     padding: 16px 12px 8px;
   }
 }
+
+/* ── Redesign: floating panels, centered conversation, pill composer ── */
+.appChatShell {
+  background: var(--bg);
+  gap: 12px;
+  grid-template-columns: 288px minmax(0, 1fr);
+  padding: 12px;
+}
+
+.appChatSidebar {
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+  border-radius: 20px;
+  padding: 18px 12px 18px;
+}
+
+.chatSidebarHeading { font-size: 15px; letter-spacing: 0.02em; }
+
+.chatNewPrimary {
+  align-items: center;
+  background: var(--blue);
+  border: 0;
+  border-radius: 999px;
+  color: #fff;
+  cursor: pointer;
+  display: flex;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  gap: 8px;
+  justify-content: center;
+  min-height: 42px;
+  transition: filter 120ms ease, transform 80ms ease;
+}
+.chatNewPrimary:hover { filter: brightness(1.1); }
+.chatNewPrimary:active { transform: scale(0.98); }
+
+.chatSidebarSearch .mantine-Input-input { border-radius: 999px; }
+
+.appChatSessionRow { border-radius: 12px; }
+.appChatSessionRow.active { background: var(--blue-dim); }
+.appChatSessionRow.active .appChatSessionBtn { color: var(--blue); }
+.appChatSessionTitle { font-size: 14px; font-weight: 500; }
+.appChatSessionBtn { padding: 11px 12px; }
+
+.chatLooseSection { border-top: 0; padding-top: 6px; }
+.chatSidebarTitle { font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: none; }
+
+.appChatMain {
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+  border-radius: 20px;
+  padding: 16px 0 0;
+}
+
+.appChatTopbar,
+.appChatSystemPrompt {
+  margin-inline: auto;
+  max-width: 880px;
+  width: 100%;
+}
+.appChatTopbar { padding-inline: 24px; }
+.appChatSystemPrompt { padding-inline: 24px; }
+
+.appChatMessages { background: transparent; padding: 12px 24px 8px; }
+.appChatMsgList { gap: 0; margin-inline: auto; max-width: 880px; }
+
+.appChatMsgRow.user {
+  align-items: flex-start;
+  flex-direction: row;
+  gap: 12px;
+  padding: 20px 0 14px;
+}
+.appChatMsgRow.user:not(:first-child) { border-top: 1px solid var(--line-soft); }
+
+.appChatAvatar {
+  align-items: center;
+  background: linear-gradient(135deg, var(--blue), var(--purple));
+  border-radius: 50%;
+  color: #fff;
+  display: inline-flex;
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 800;
+  height: 30px;
+  justify-content: center;
+  width: 30px;
+}
+
+.appChatUserBubble {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  color: var(--text);
+  font-size: 15px;
+  max-width: none;
+  padding: 4px 0 0;
+}
+
+.appChatMsgRow.assistant { padding: 0 0 18px 42px; }
+.appChatAsstModelLabel { color: var(--blue); font-size: 12px; letter-spacing: 0.02em; text-transform: none; }
+.appChatAsstContent { color: var(--text); max-width: 100%; }
+
+.appChatMsgStatRow { order: 3; }
+.appChatMsgActions { opacity: 1; order: 2; }
+.appChatMsgAction { background: rgba(125, 140, 163, 0.08); border-radius: 8px; padding: 5px 8px; }
+
+.appChatComposer { background: transparent; margin-inline: auto; max-width: 880px; padding: 0 24px 18px; width: 100%; }
+.chatComposerBox { background: var(--bg); border-radius: 26px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3); }
+.chatComposerTextarea { padding: 16px 20px 8px !important; }
+.chatComposerToolbar { border-top: 0; padding: 4px 12px 10px 14px; }
+.chatSendCircleBtn { background: var(--blue); height: 36px; width: 36px; }
+
+@media (max-width: 900px) {
+  .appChatShell { padding: 0; gap: 0; }
+  .appChatSidebar,
+  .appChatMain { border: 0; border-radius: 0; }
+  .appChatTopbar, .appChatSystemPrompt { padding-inline: 12px; }
+  .appChatMessages { padding-inline: 12px; }
+  .appChatComposer { padding-inline: 12px; }
+  .appChatMsgRow.assistant { padding-left: 0; }
+}
