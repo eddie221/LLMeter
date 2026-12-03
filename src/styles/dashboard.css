@@ -462,3 +462,158 @@
     scroll-snap-align: start;
   }
 }
+
+/* ── Overview: summary + donut cards ── */
+.donutCard {
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 20px;
+}
+
+.panelTitle {
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.panelSub {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.summaryList {
+  background: var(--bg);
+  border-radius: 12px;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: space-between;
+  margin-top: 16px;
+  padding: 8px 16px;
+}
+
+.summaryRow {
+  align-items: center;
+  display: flex;
+  font-size: 13px;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 9px 0;
+}
+
+.summaryRow strong { font-weight: 700; }
+.tone-green { color: var(--green); }
+.tone-purple { color: var(--purple); }
+.tone-orange { color: var(--orange); }
+.tone-blue { color: var(--blue); }
+
+.donutWrap {
+  align-self: center;
+  margin: 14px 0;
+  position: relative;
+  width: min(100%, 200px);
+}
+
+.donutSvg { display: block; width: 100%; }
+.donutSvg circle { transition: opacity 120ms ease, stroke-width 120ms ease; }
+.donutHalo { fill: none; stroke: rgba(125, 140, 163, 0.08); stroke-width: 1; }
+.donutTrack { fill: none; stroke: rgba(125, 140, 163, 0.1); }
+
+.donutCenter {
+  align-items: center;
+  display: flex;
+  flex-direction: column;
+  inset: 0;
+  justify-content: center;
+  pointer-events: none;
+  position: absolute;
+}
+
+.donutPercent { font-size: 26px; font-weight: 500; letter-spacing: -0.02em; }
+.donutLabel {
+  color: var(--muted);
+  font-size: 13px;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.donutLegend {
+  background: var(--bg);
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: auto;
+  min-height: 132px;
+  padding: 10px 12px;
+}
+
+.donutLegendRow {
+  align-items: center;
+  border-radius: 6px;
+  display: flex;
+  font-size: 13px;
+  gap: 8px;
+  padding: 3px 4px;
+}
+
+.donutLegendRow.active { background: rgba(125, 140, 163, 0.12); }
+.donutLegendName { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.donutLegendValue { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* ── Overview: trend chart panel ── */
+.chartTabs,
+.rangeSegment {
+  background: var(--bg);
+  border-radius: 10px;
+  display: inline-flex;
+  gap: 2px;
+  padding: 4px;
+}
+
+.chartTab,
+.rangeSegment button {
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  color: var(--muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 7px 14px;
+  white-space: nowrap;
+}
+
+.rangeSegment button { font-size: 12px; padding: 6px 10px; }
+.chartTab:hover,
+.rangeSegment button:hover { color: var(--text); }
+.chartTab.active,
+.rangeSegment button.active { background: var(--blue-dim); color: var(--blue); }
+
+.trendBody { padding: 8px 24px 20px; }
+
+.trendChart { display: block; width: 100%; }
+.trendLine { fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-width: 2.5; }
+.trendCursor { stroke: rgba(125, 140, 163, 0.4); stroke-dasharray: 4 4; }
+.trendDot { stroke-width: 3; }
+
+.trend-blue { --trend: var(--blue); }
+.trend-green { --trend: var(--green); }
+.trend-purple { --trend: var(--purple); }
+.trend-orange { --trend: var(--orange); }
+.trendLine { stroke: var(--trend); }
+.trendDot { fill: var(--panel); stroke: var(--trend); }
+.trendStopTop { stop-color: var(--trend); stop-opacity: 0.38; }
+.trendStopBottom { stop-color: var(--trend); stop-opacity: 0; }
+
+@media (max-width: 900px) {
+  .dailyUsageHeader { overflow-x: auto; flex-wrap: nowrap !important; scrollbar-width: none; }
+  .trendBody { padding-inline: 10px; }
+  .trendChart { min-height: 220px; }
+}

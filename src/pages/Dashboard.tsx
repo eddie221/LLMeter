@@ -283,6 +283,127 @@ export function Metric({ label, value, tone = 'blue', values = [] }: { label: st
   return <Card withBorder className={`metricCard metric-${tone}`}><Text c="dimmed" size="sm">{label}</Text><Title>{value.toLocaleString()}</Title><MetricSparkline values={values} tone={tone} /></Card>;
 }
 
+type DonutSlice = { label: string; value: number; color: string };
+
+function buildSlices(items: { label: string; value: number }[], maxSlices = 5): DonutSlice[] {
+  const sorted = items.filter(item => item.value > 0).sort((a, b) => b.value - a.value);
+  const head = sorted.slice(0, maxSlices);
+  const rest = sorted.slice(maxSlices).reduce((sum, item) => sum + item.value, 0);
+  const all = rest > 0 ? [...head, { label: 'Other', value: rest }] : head;
+  return all.map((item, index) => ({ ...item, color: modelChartColors[index % modelChartColors.length] }));
+}
+
+export function DonutCard({ title, subtitle, slices, unit = '' }: { title: string; subtitle: string; slices: DonutSlice[]; unit?: string }) {
+  const [active, setActive] = useState<number | null>(null);
+  const total = slices.reduce((sum, slice) => sum + slice.value, 0);
+  const size = 200;
+  const stroke = 14;
+  const radius = (size - stroke) / 2 - 6;
+  const circumference = 2 * Math.PI * radius;
+  const gap = slices.length > 1 ? stroke + 4 : 0;
+  const focus = active !== null ? slices[active] : slices[0];
+  let offset = 0;
+  return (
+    <Card withBorder className="donutCard">
+      <Text className="panelTitle">{title}</Text>
+      <Text className="panelSub">{subtitle}</Text>
+      <div className="donutWrap">
+        <svg viewBox={`0 0 ${size} ${size}`} className="donutSvg" role="img" aria-label={title}>
+          <circle cx={size / 2} cy={size / 2} r={radius + stroke / 2 + 8} className="donutHalo" />
+          <circle cx={size / 2} cy={size / 2} r={radius} className="donutTrack" strokeWidth={stroke} />
+          <g transform={`rotate(-90 ${size / 2} ${size / 2})`}>
+            {total > 0 ? slices.map((slice, index) => {
+              const full = (slice.value / total) * circumference;
+              const length = Math.max(0.01, full - gap);
+              const start = offset;
+              offset += full;
+              return <circle key={slice.label} cx={size / 2} cy={size / 2} r={radius} fill="none" stroke={slice.color} strokeWidth={active === index ? stroke + 3 : stroke} strokeLinecap="round" strokeDasharray={`${length} ${circumference - length}`} strokeDashoffset={-(start + gap / 2)} opacity={active === null || active === index ? 1 : 0.35} onMouseEnter={() => setActive(index)} onMouseLeave={() => setActive(null)} />;
+            }) : null}
+          </g>
+        </svg>
+        <div className="donutCenter">
+          <span className="donutPercent" style={{ color: focus?.color }}>{focus && total > 0 ? `${((focus.value / total) * 100).toFixed(1)}%` : '—'}</span>
+          <span className="donutLabel">{focus && total > 0 ? focus.label : 'No data'}</span>
+        </div>
+      </div>
+      <div className="donutLegend">
+        {slices.length === 0 ? <Text size="sm" c="dimmed">No usage in this range.</Text> : slices.map((slice, index) => (
+          <div key={slice.label} className={active === index ? 'donutLegendRow active' : 'donutLegendRow'} onMouseEnter={() => setActive(index)} onMouseLeave={() => setActive(null)}>
+            <span className="legendDot" style={{ background: slice.color }} />
+            <span className="donutLegendName" title={slice.label}>{slice.label}</span>
+            <span className="donutLegendValue">{formatCompact(slice.value)}{unit}</span>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+export function SummaryCard({ rows }: { rows: { label: string; value: string; tone?: string }[] }) {
+  return (
+    <Card withBorder className="donutCard summaryCard">
+      <Text className="panelTitle">Summary</Text>
+      <div className="summaryList">
+        {rows.map(row => <div key={row.label} className="summaryRow"><span>{row.label}</span><strong className={row.tone ? `tone-${row.tone}` : undefined}>{row.value}</strong></div>)}
+      </div>
+    </Card>
+  );
+}
+
+export type TrendMetric = 'total_tokens' | 'requests' | 'input_tokens' | 'output_tokens';
+
+export function TrendAreaChart({ points, metric, tone }: { points: { day: string; requests: number; input_tokens: number; output_tokens: number; total_tokens: number }[]; metric: TrendMetric; tone: string }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const width = 1000;
+  const height = 340;
+  const pad = { top: 20, right: 56, bottom: 36, left: 12 };
+  const plotW = width - pad.left - pad.right;
+  const plotH = height - pad.top - pad.bottom;
+  if (points.length === 0) return <div className="lineChartEmpty"><Text c="dimmed">No usage logged yet.</Text></div>;
+  const values = points.map(point => point[metric]);
+  const maxValue = Math.max(1, ...values);
+  const xFor = (index: number) => pad.left + (points.length <= 1 ? plotW / 2 : (index / (points.length - 1)) * plotW);
+  const yFor = (value: number) => pad.top + plotH - (value / maxValue) * plotH;
+  const line = values.map((value, index) => `${index === 0 ? 'M' : 'L'} ${xFor(index)} ${yFor(value)}`).join(' ');
+  const area = `${line} L ${xFor(values.length - 1)} ${pad.top + plotH} L ${xFor(0)} ${pad.top + plotH} Z`;
+  const tickEvery = Math.max(1, Math.ceil(points.length / 8));
+  const gradId = `trendGrad-${tone}`;
+  const onMove = (event: React.MouseEvent<SVGSVGElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = ((event.clientX - rect.left) / rect.width) * width;
+    const index = points.length <= 1 ? 0 : Math.round(((x - pad.left) / plotW) * (points.length - 1));
+    setHover(Math.max(0, Math.min(points.length - 1, index)));
+  };
+  const hp = hover !== null ? points[hover] : null;
+  const hx = hover !== null ? xFor(hover) : 0;
+  const tipLeft = hx > width * 0.7;
+  return (
+    <svg viewBox={`0 0 ${width} ${height}`} className={`trendChart trend-${tone}`} role="img" aria-label="Usage trend" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
+      <defs>
+        <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1"><stop offset="0%" className="trendStopTop" /><stop offset="100%" className="trendStopBottom" /></linearGradient>
+      </defs>
+      {[0, 0.25, 0.5, 0.75, 1].map(ratio => {
+        const y = pad.top + plotH - ratio * plotH;
+        return <g key={ratio}><line x1={pad.left} x2={width - pad.right} y1={y} y2={y} className="chartGrid" strokeDasharray={ratio === 0 ? undefined : '4 6'} /><text x={width - pad.right + 10} y={y + 4} className="chartAxisText">{formatCompact(Math.round(maxValue * ratio))}</text></g>;
+      })}
+      <path d={area} fill={`url(#${gradId})`} />
+      <path d={line} className="trendLine" />
+      {points.map((point, index) => index % tickEvery === 0 ? <text key={point.day} x={xFor(index)} y={height - 10} textAnchor="middle" className="chartAxisText">{shortDate(point.day)}</text> : null)}
+      {hp ? (
+        <g>
+          <line x1={hx} x2={hx} y1={pad.top} y2={pad.top + plotH} className="trendCursor" />
+          <circle cx={hx} cy={yFor(hp[metric])} r="6" className="trendDot" />
+          <g transform={`translate(${tipLeft ? hx - 214 : hx + 14} ${pad.top + 8})`} className="chartTooltip">
+            <rect width="200" height="112" rx="10" />
+            <text x="14" y="26" className="chartTooltipTitle" style={{ fontSize: 14 }}>{hp.day}</text>
+            {([['Requests', hp.requests], ['Input', hp.input_tokens], ['Output', hp.output_tokens], ['Total', hp.total_tokens]] as [string, number][]).map(([label, value], i) => <g key={label} transform={`translate(0 ${i * 20})`}><text x="14" y="52" className="chartAxisText">{label}</text><text x="186" y="52" textAnchor="end" className="chartTooltipValue" style={{ fontSize: 13 }}>{value.toLocaleString()}</text></g>)}
+          </g>
+        </g>
+      ) : null}
+    </svg>
+  );
+}
+
 export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
   const isPhone = useIsCompact(PHONE_WIDTH);
   const [scope, setScope] = useState<DashboardScope>(currentUser.role === 'admin' ? 'all' : 'mine');
@@ -293,6 +414,7 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
   const [hiddenChartModels, setHiddenChartModels] = useState<string[]>([]);
   const [filterUserId, setFilterUserId] = useState<string | null>(null);
   const [filterModel, setFilterModel] = useState<string | null>(null);
+  const [chartTab, setChartTab] = useState<TrendMetric | 'by_model'>('total_tokens');
   const { startTs, endTs } = getTimeWindow(timeRange, customStart, customEnd);
   const { data: users } = useAsyncData<UserAccount[]>(
     () => currentUser.role === 'admin' ? invoke('list_users', { requesterRole: currentUser.role }) : Promise.resolve([]),
@@ -315,6 +437,25 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
     [data?.daily_usage, startTs, endTs],
   );
   const displayDays = useMemo(() => displayDailyUsage.map(point => point.day), [displayDailyUsage]);
+  const modelUsage = data?.model_usage ?? [];
+  const totalTokens = (data?.input_tokens ?? 0) + (data?.output_tokens ?? 0);
+  const requestSlices = useMemo(() => buildSlices(modelUsage.map(m => ({ label: m.model, value: m.requests }))), [modelUsage]);
+  const tokenSlices = useMemo(() => buildSlices(modelUsage.map(m => ({ label: m.model, value: m.input_tokens + m.output_tokens }))), [modelUsage]);
+  const ioSlices: DonutSlice[] = [
+    { label: 'Input', value: data?.input_tokens ?? 0, color: 'var(--green)' },
+    { label: 'Output', value: data?.output_tokens ?? 0, color: 'var(--purple)' },
+  ].filter(slice => slice.value > 0);
+  const peakDay = displayDailyUsage.reduce<{ day: string; total_tokens: number } | null>((best, p) => (!best || p.total_tokens > best.total_tokens ? p : best), null);
+  const summaryRows = [
+    { label: 'Requests', value: (data?.request_count ?? 0).toLocaleString() },
+    { label: 'Input tokens', value: (data?.input_tokens ?? 0).toLocaleString(), tone: 'green' },
+    { label: 'Output tokens', value: (data?.output_tokens ?? 0).toLocaleString(), tone: 'purple' },
+    { label: 'Total tokens', value: totalTokens.toLocaleString(), tone: 'orange' },
+    { label: 'Avg tokens / request', value: data?.request_count ? Math.round(totalTokens / data.request_count).toLocaleString() : '—' },
+    { label: 'Models used', value: String(modelUsage.length) },
+    { label: 'Active days', value: String(displayDailyUsage.filter(p => p.requests > 0).length) },
+    { label: 'Peak day', value: peakDay && peakDay.total_tokens > 0 ? shortDate(peakDay.day) : '—' },
+  ];
   const selectRange = (range: TimeRange) => {
     if (range === 'custom') {
       setCustomOpen(true);
@@ -396,10 +537,27 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
         }}
       />
     </Modal>
-    <SimpleGrid className="metricRail" cols={{ base: 1, sm: 2, lg: 4 }}><Metric label="Total requests" value={data?.request_count ?? 0} tone="blue" values={displayDailyUsage.map(point => point.requests)} /><Metric label="Input tokens" value={data?.input_tokens ?? 0} tone="green" values={displayDailyUsage.map(point => point.input_tokens)} /><Metric label="Output tokens" value={data?.output_tokens ?? 0} tone="purple" values={displayDailyUsage.map(point => point.output_tokens)} /><Metric label="Total tokens" value={(data?.input_tokens ?? 0) + (data?.output_tokens ?? 0)} tone="orange" values={displayDailyUsage.map(point => point.total_tokens)} /></SimpleGrid>
-    <SimpleGrid cols={1}>
-      <Card withBorder className="dailyUsagePanel"><Group justify="space-between" align="center" className="dailyUsageHeader"><Title order={3}>Usage</Title><Group gap="sm"><span className="usagePill usageStaticPill">Default project ×</span><Button className="usagePill usageDatePill" variant="default" onClick={() => selectRange('custom')}>{rangeLabel(timeRange, customStart, customEnd)}</Button><Button className="usageIconButton" variant="default" onClick={() => void reload()}>Refresh</Button></Group></Group><Group className="usageRangeRail dailyUsageRangeRail"><Button size="sm" className={timeRange === 'today' ? 'usageRangeChip active' : 'usageRangeChip'} onClick={() => selectRange('today')}>Today</Button><Button size="sm" className={timeRange === '7d' ? 'usageRangeChip active' : 'usageRangeChip'} onClick={() => selectRange('7d')}>Last 7 days</Button><Button size="sm" className={timeRange === '30d' ? 'usageRangeChip active' : 'usageRangeChip'} onClick={() => selectRange('30d')}>Last 30 days</Button><Button size="sm" className={timeRange === 'custom' ? 'usageRangeChip active' : 'usageRangeChip'} onClick={() => selectRange('custom')}>Custom</Button></Group><ModelDailyTokenChart points={data?.model_daily_usage ?? []} days={displayDays} hiddenModels={hiddenChartModels} onToggleModel={toggleChartModel} /></Card>
-      <Card withBorder><Title order={3}>Model breakdown</Title><Table.ScrollContainer minWidth={isPhone ? 0 : 760}><Table mt="md" className="stackTable"><Table.Thead><Table.Tr><Table.Th>Model</Table.Th><Table.Th>Provider</Table.Th><Table.Th>Requests</Table.Th><Table.Th>Input</Table.Th><Table.Th>Output</Table.Th><Table.Th>Total</Table.Th></Table.Tr></Table.Thead><Table.Tbody>{(data?.model_usage ?? []).map((item) => <Table.Tr key={item.model}><Table.Td data-label="Model">{item.model}</Table.Td><Table.Td data-label="Provider"><Badge color="green" variant="light">Local</Badge></Table.Td><Table.Td data-label="Requests">{item.requests.toLocaleString()}</Table.Td><Table.Td data-label="Input">{item.input_tokens.toLocaleString()}</Table.Td><Table.Td data-label="Output">{item.output_tokens.toLocaleString()}</Table.Td><Table.Td data-label="Total">{(item.input_tokens + item.output_tokens).toLocaleString()}</Table.Td></Table.Tr>)}</Table.Tbody></Table></Table.ScrollContainer></Card>
+    <SimpleGrid className="metricRail" cols={{ base: 1, sm: 2, lg: 4 }}>
+      <SummaryCard rows={summaryRows} />
+      <DonutCard title="Requests by model" subtitle={rangeLabel(timeRange, customStart, customEnd)} slices={requestSlices} />
+      <DonutCard title="Tokens by model" subtitle={rangeLabel(timeRange, customStart, customEnd)} slices={tokenSlices} />
+      <DonutCard title="Input vs output" subtitle={rangeLabel(timeRange, customStart, customEnd)} slices={ioSlices} />
     </SimpleGrid>
+    <Card withBorder className="dailyUsagePanel">
+      <Group justify="space-between" align="center" className="dailyUsageHeader">
+        <div className="chartTabs">
+          {([['total_tokens', 'Tokens'], ['requests', 'Requests'], ['input_tokens', 'Input'], ['output_tokens', 'Output'], ['by_model', 'By model']] as [TrendMetric | 'by_model', string][]).map(([key, label]) => <button key={key} type="button" className={chartTab === key ? 'chartTab active' : 'chartTab'} onClick={() => setChartTab(key)}>{label}</button>)}
+        </div>
+        <div className="rangeSegment">
+          {([['today', 'Today'], ['7d', '7D'], ['30d', '30D'], ['all', 'All'], ['custom', 'Custom']] as [TimeRange, string][]).map(([key, label]) => <button key={key} type="button" className={timeRange === key ? 'active' : ''} onClick={() => selectRange(key)}>{label}</button>)}
+        </div>
+      </Group>
+      <div className="trendBody">
+        {chartTab === 'by_model'
+          ? <ModelDailyTokenChart points={data?.model_daily_usage ?? []} days={displayDays} hiddenModels={hiddenChartModels} onToggleModel={toggleChartModel} />
+          : <TrendAreaChart points={displayDailyUsage} metric={chartTab} tone={chartTab === 'requests' ? 'green' : chartTab === 'input_tokens' ? 'purple' : chartTab === 'output_tokens' ? 'orange' : 'blue'} />}
+      </div>
+    </Card>
+    <Card withBorder><Title order={3}>Model breakdown</Title><Table.ScrollContainer minWidth={isPhone ? 0 : 760}><Table mt="md" className="stackTable"><Table.Thead><Table.Tr><Table.Th>Model</Table.Th><Table.Th>Provider</Table.Th><Table.Th>Requests</Table.Th><Table.Th>Input</Table.Th><Table.Th>Output</Table.Th><Table.Th>Total</Table.Th></Table.Tr></Table.Thead><Table.Tbody>{(data?.model_usage ?? []).map((item) => <Table.Tr key={item.model}><Table.Td data-label="Model">{item.model}</Table.Td><Table.Td data-label="Provider"><Badge color="green" variant="light">Local</Badge></Table.Td><Table.Td data-label="Requests">{item.requests.toLocaleString()}</Table.Td><Table.Td data-label="Input">{item.input_tokens.toLocaleString()}</Table.Td><Table.Td data-label="Output">{item.output_tokens.toLocaleString()}</Table.Td><Table.Td data-label="Total">{(item.input_tokens + item.output_tokens).toLocaleString()}</Table.Td></Table.Tr>)}</Table.Tbody></Table></Table.ScrollContainer></Card>
   </Stack>;
 }
