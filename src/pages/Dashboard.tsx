@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, isWeb } from '../lib/backend';
 import {
   Badge,
   Button,
@@ -261,10 +261,12 @@ export function InferenceDefaultsCard({ currentUser, embedded = false }: { curre
         <Text size="xs" c="dimmed">Default hyperparameters applied to every chat request. Override per-session from the Chat tab sidebar.</Text>
       </div>
       <InferenceParamsPanel params={params} onChange={setParams} title="Default Parameters" compact />
-      <div style={{ padding: '0 16px 16px' }}>
-        <Button size="xs" onClick={save} loading={saving} disabled={!settings.data}>Save defaults</Button>
-        {saveMsg ? <Text size="xs" c={saveMsg === 'Saved.' ? 'teal' : 'red'} mt={4}>{saveMsg}</Text> : null}
-      </div>
+      {isWeb ? null : (
+        <div style={{ padding: '0 16px 16px' }}>
+          <Button size="xs" onClick={save} loading={saving} disabled={!settings.data}>Save defaults</Button>
+          {saveMsg ? <Text size="xs" c={saveMsg === 'Saved.' ? 'teal' : 'red'} mt={4}>{saveMsg}</Text> : null}
+        </div>
+      )}
     </Stack>
   );
 

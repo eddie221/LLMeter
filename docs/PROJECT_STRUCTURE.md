@@ -116,11 +116,7 @@ src-tauri/
 │       └── darwin-arm64/   # Bundled llama-server + shared libs for macOS ARM
 │           ├── bin/llama-server
 │           └── lib/*.dylib
-└── web/                    # Standalone web dashboard (served headlessly by the daemon)
-    ├── index.html
-    ├── dashboard.js
-    ├── dashboard.css
-    └── vendor/bootstrap-icons/
+└── build.rs                # Embeds ../dist (the built React UI) so the API server can serve it
 ```
 
 ---

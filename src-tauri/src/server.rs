@@ -10,7 +10,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Query, State};
 use axum::http::header;
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -120,21 +120,6 @@ impl ServerManager {
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
         let app = Router::new()
-            .route("/", get(web_dashboard))
-            .route("/web/assets/dashboard.css", get(web_dashboard_css))
-            .route("/web/assets/dashboard.js", get(web_dashboard_js))
-            .route(
-                "/web/assets/vendor/bootstrap-icons/bootstrap-icons.css",
-                get(web_bootstrap_icons_css),
-            )
-            .route(
-                "/web/assets/vendor/bootstrap-icons/fonts/bootstrap-icons.woff2",
-                get(web_bootstrap_icons_woff2),
-            )
-            .route(
-                "/web/assets/vendor/bootstrap-icons/fonts/bootstrap-icons.woff",
-                get(web_bootstrap_icons_woff),
-            )
             .route("/web/setup-state", get(web_setup_state))
             .route("/web/setup", post(web_setup))
             .route("/web/login", post(web_login))
@@ -157,6 +142,9 @@ impl ServerManager {
                 get(web_chat_sessions).post(web_save_chat_session),
             )
             .route("/web/chat/sessions/delete", post(web_delete_chat_session))
+            .route("/web/chat", post(web_chat))
+            .route("/web/chat/cancel", post(web_chat_cancel))
+            .route("/web/settings", get(web_settings))
             .route("/web/me", get(web_me))
             .route("/web/logout", post(web_logout))
             .route("/web/profile", post(web_update_profile))
@@ -173,6 +161,7 @@ impl ServerManager {
             .route("/v1/chat/completions", post(chat_completions))
             .route("/v1/embeddings", post(embeddings))
             .route("/api/v1/chat", post(simple_chat))
+            .fallback(web_ui)
             .layer(axum::middleware::from_fn_with_state(
                 self.clone(),
                 web_running_guard,
@@ -229,6 +218,8 @@ struct DashboardQuery {
     scope: Option<String>,
     start_ts: Option<i64>,
     end_ts: Option<i64>,
+    filter_user_id: Option<i64>,
+    filter_model: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -390,53 +381,6 @@ fn write_web_group_metadata(dir: &std::path::Path, group: &ChatGroupRecord) -> R
     fs::write(dir.join("group.json"), json).map_err(|err| err.to_string())
 }
 
-async fn web_dashboard() -> Html<&'static str> {
-    Html(WEB_DASHBOARD_HTML)
-}
-
-async fn web_dashboard_css() -> Response {
-    (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        WEB_DASHBOARD_CSS,
-    )
-        .into_response()
-}
-
-async fn web_dashboard_js() -> Response {
-    (
-        [(
-            header::CONTENT_TYPE,
-            "application/javascript; charset=utf-8",
-        )],
-        WEB_DASHBOARD_JS,
-    )
-        .into_response()
-}
-
-async fn web_bootstrap_icons_css() -> Response {
-    (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        WEB_BOOTSTRAP_ICONS_CSS,
-    )
-        .into_response()
-}
-
-async fn web_bootstrap_icons_woff2() -> Response {
-    (
-        [(header::CONTENT_TYPE, "font/woff2")],
-        WEB_BOOTSTRAP_ICONS_WOFF2,
-    )
-        .into_response()
-}
-
-async fn web_bootstrap_icons_woff() -> Response {
-    (
-        [(header::CONTENT_TYPE, "font/woff")],
-        WEB_BOOTSTRAP_ICONS_WOFF,
-    )
-        .into_response()
-}
-
 async fn web_setup_state(State(state): State<ApiState>) -> Response {
     match state.db.needs_setup() {
         Ok(needs_setup) => Json(json!({ "needs_setup": needs_setup })).into_response(),
@@ -487,14 +431,16 @@ async fn web_dashboard_data(
         Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
     };
 
+    // Per-user filtering is an admin view; other roles only ever see their own data.
+    let is_admin = auth.role == "admin";
     match state.db.dashboard(
         auth.user_id,
         auth.role,
         query.scope,
         query.start_ts,
         query.end_ts,
-        None,
-        None,
+        if is_admin { query.filter_user_id } else { None },
+        query.filter_model,
     ) {
         Ok(summary) => Json(summary).into_response(),
         Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
@@ -2091,6 +2037,173 @@ async fn simple_chat(
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct WebChatRequest {
+    model: String,
+    messages: Vec<ChatMessage>,
+    params: Option<crate::types::InferenceParams>,
+    request_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WebChatCancelRequest {
+    request_id: String,
+}
+
+fn sse_event(value: serde_json::Value) -> String {
+    format!("data: {value}\n\n")
+}
+
+/// Streaming chat for the web UI. Sends Server-Sent Events: `delta` chunks while the model
+/// generates, then one `done` (with the final result) or `error`.
+async fn web_chat(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Json(payload): Json<WebChatRequest>,
+) -> Response {
+    let auth = match authorize(&state.db, &headers) {
+        Ok(Some(auth)) => auth,
+        Ok(None) => {
+            return api_error(StatusCode::UNAUTHORIZED, "Sign in to chat.")
+        }
+        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    };
+    let request_id = payload
+        .request_id
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| crate::auth::generate_secret("chat"));
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (db, runtime) = (state.db.clone(), state.runtime.clone());
+    let chat_id = request_id.clone();
+    tokio::spawn(async move {
+        let delta_tx = tx.clone();
+        let cancel_runtime = runtime.clone();
+        let cancel_id = chat_id.clone();
+        let on_delta = move |delta: &str| {
+            // The browser went away (tab closed, connection dropped): stop generating.
+            if delta_tx.send(sse_event(json!({ "type": "delta", "delta": delta }))).is_err() {
+                cancel_runtime.cancel_chat(&cancel_id);
+            }
+        };
+        let result = crate::chat_service::run_app_chat(
+            &db,
+            &runtime,
+            crate::chat_service::AppChatRequest {
+                user_id: auth.user_id,
+                model: payload.model,
+                messages: payload.messages,
+                params: payload.params,
+                request_id: Some(chat_id),
+                source: "web",
+            },
+            &on_delta,
+        )
+        .await;
+        let _ = tx.send(sse_event(match result {
+            Ok(result) => json!({ "type": "done", "result": result }),
+            Err(message) => json!({ "type": "error", "message": message }),
+        }));
+    });
+    let body = axum::body::Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv()
+            .await
+            .map(|chunk| (Ok::<_, std::convert::Infallible>(chunk), rx))
+    }));
+    (
+        [
+            (header::CONTENT_TYPE, "text/event-stream"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::HeaderName::from_static("x-accel-buffering"), "no"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+async fn web_chat_cancel(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Json(payload): Json<WebChatCancelRequest>,
+) -> Response {
+    match authorize(&state.db, &headers) {
+        Ok(Some(_)) => {
+            state.runtime.cancel_chat(&payload.request_id);
+            Json(json!({ "ok": true })).into_response()
+        }
+        Ok(None) => api_error(StatusCode::UNAUTHORIZED, "Sign in to chat."),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    }
+}
+
+/// Settings the web UI may read. Paths and secrets stay on the host; admins only learn
+/// whether an Anthropic key is configured.
+async fn web_settings(State(state): State<ApiState>, headers: HeaderMap) -> Response {
+    let auth = match authorize(&state.db, &headers) {
+        Ok(Some(auth)) => auth,
+        Ok(None) => return api_error(StatusCode::UNAUTHORIZED, "Sign in to view settings."),
+        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    };
+    match state.db.get_settings() {
+        Ok(mut settings) => {
+            let has_anthropic_key = auth.role == "admin"
+                && settings.anthropic_api_key.as_deref().is_some_and(|k| !k.trim().is_empty());
+            settings.llama_cpp_path = None;
+            settings.mlx_python_path = None;
+            settings.hf_convert_script_path = None;
+            settings.anthropic_api_key = has_anthropic_key.then(|| "configured".to_string());
+            Json(settings).into_response()
+        }
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    }
+}
+
+mod web_assets {
+    include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
+}
+
+/// Serves the built React UI. Unknown paths fall back to `index.html` so client-side
+/// routes work; API-looking paths that matched nothing stay 404.
+async fn web_ui(uri: axum::http::Uri) -> Response {
+    let path = uri.path();
+    if path.starts_with("/web/") || path.starts_with("/v1/") || path.starts_with("/api/") {
+        return api_error(StatusCode::NOT_FOUND, "Not found.");
+    }
+    let find = |p: &str| web_assets::WEB_ASSETS.iter().find(|(name, _)| *name == p).map(|(_, bytes)| *bytes);
+    let (name, bytes) = match find(path) {
+        Some(bytes) if path != "/" => (path, bytes),
+        _ => match find("/index.html") {
+            Some(bytes) => ("/index.html", bytes),
+            None => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    "The web UI is not built into this binary. Run `npm run build`, then rebuild.",
+                )
+                    .into_response()
+            }
+        },
+    };
+    let mime = match name.rsplit('.').next().unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "ttf" => "font/ttf",
+        _ => "application/octet-stream",
+    };
+    // Vite fingerprints everything under /assets/, so it can be cached forever.
+    let cache = if name.starts_with("/assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache)], bytes).into_response()
+}
+
 fn authorize(db: &Db, headers: &HeaderMap) -> Result<Option<AuthContext>, String> {
     let secret = if let Some(value) = headers.get("authorization") {
         let value = value.to_str().map_err(|err| err.to_string())?;
@@ -2204,15 +2317,6 @@ fn api_error(status: StatusCode, message: &str) -> Response {
         .into_response()
 }
 
-const WEB_DASHBOARD_HTML: &str = include_str!("../web/index.html");
-const WEB_DASHBOARD_CSS: &str = include_str!("../web/dashboard.css");
-const WEB_DASHBOARD_JS: &str = include_str!("../web/dashboard.js");
-const WEB_BOOTSTRAP_ICONS_CSS: &str =
-    include_str!("../web/vendor/bootstrap-icons/bootstrap-icons.css");
-const WEB_BOOTSTRAP_ICONS_WOFF2: &[u8] =
-    include_bytes!("../web/vendor/bootstrap-icons/fonts/bootstrap-icons.woff2");
-const WEB_BOOTSTRAP_ICONS_WOFF: &[u8] =
-    include_bytes!("../web/vendor/bootstrap-icons/fonts/bootstrap-icons.woff");
 
 #[cfg(test)]
 mod anthropic_tool_tests {

@@ -26,7 +26,8 @@ SQLite is stored under the Tauri app data directory as `llmeter.sqlite`. First l
 
 - `GET /v1/models`
 - `POST /v1/chat/completions`
-- `GET /` web dashboard
+- `GET /` web UI (the same React app as the desktop app, embedded from `dist/` at build time)
+- `POST /web/chat` (streaming chat, Server-Sent Events), `POST /web/chat/cancel`, `GET /web/settings`
 - `GET /web/setup-state`
 - `POST /web/setup`
 - `POST /web/login`

@@ -1898,6 +1898,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "futures-util",
  "rand 0.9.4",
  "reqwest 0.12.28",
  "rusqlite",

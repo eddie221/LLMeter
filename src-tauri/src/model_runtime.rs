@@ -34,6 +34,8 @@ pub struct ModelRuntime {
     loading: Arc<Mutex<HashMap<String, ModelRecord>>>,
     active: Arc<Mutex<HashMap<String, usize>>>,
     gates: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
+    /// In-flight chat requests by request ID, so the user can stop them.
+    chat_cancels: Arc<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
     last_used: Arc<Mutex<HashMap<String, std::time::Instant>>>,
     logs: Arc<Mutex<Vec<String>>>,
     pub client: reqwest::Client,
@@ -46,6 +48,7 @@ impl Default for ModelRuntime {
             loading: Arc::new(Mutex::new(HashMap::new())),
             active: Arc::new(Mutex::new(HashMap::new())),
             gates: Arc::new(Mutex::new(HashMap::new())),
+            chat_cancels: Arc::new(std::sync::Mutex::new(HashMap::new())),
             last_used: Arc::new(Mutex::new(HashMap::new())),
             logs: Arc::new(Mutex::new(Vec::new())),
             client: reqwest::Client::new(),
@@ -220,6 +223,22 @@ impl ModelRuntime {
             }
         };
         RequestSlot { runtime: self.clone(), runtime_name: runtime_name.to_string(), _permit: permit }
+    }
+
+    pub fn register_chat(&self, request_id: &str) -> Arc<tokio::sync::Notify> {
+        let notify = Arc::new(tokio::sync::Notify::new());
+        self.chat_cancels.lock().unwrap().insert(request_id.to_string(), notify.clone());
+        notify
+    }
+
+    pub fn finish_chat(&self, request_id: &str) {
+        self.chat_cancels.lock().unwrap().remove(request_id);
+    }
+
+    pub fn cancel_chat(&self, request_id: &str) {
+        if let Some(notify) = self.chat_cancels.lock().unwrap().get(request_id) {
+            notify.notify_one();
+        }
     }
 
     pub async fn increment_active(&self, runtime_name: &str) {

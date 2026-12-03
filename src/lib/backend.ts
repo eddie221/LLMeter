@@ -1,0 +1,192 @@
+/**
+ * One entry point for talking to the LLMeter backend.
+ *
+ * Inside the desktop app this is Tauri's `invoke`/`listen`. In a browser (the UI served by
+ * the API server) the same calls are translated to the server's `/web/*` HTTP routes, so
+ * every page works unchanged in both places. The web UI is limited to using and viewing:
+ * model management, settings and user administration stay in the desktop app.
+ */
+import { invoke as tauriInvoke } from '@tauri-apps/api/core';
+import { listen as tauriListen, TauriEvent } from '@tauri-apps/api/event';
+
+export { TauriEvent };
+
+export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+export const isWeb = !isTauri;
+
+type Args = Record<string, any> | undefined;
+type Unlisten = () => void;
+
+const KEY_STORAGE = 'llmeter.web.apiKey';
+export const SIGNED_OUT_EVENT = 'llmeter:signed-out';
+
+function readKey(): string | null {
+  try { return localStorage.getItem(KEY_STORAGE); } catch { return null; }
+}
+function writeKey(key: string | null) {
+  try { key ? localStorage.setItem(KEY_STORAGE, key) : localStorage.removeItem(KEY_STORAGE); } catch { /* storage unavailable */ }
+}
+
+async function errorMessage(res: Response): Promise<string> {
+  const text = await res.text().catch(() => '');
+  try {
+    const parsed = JSON.parse(text);
+    return parsed?.error?.message ?? parsed?.message ?? text;
+  } catch {
+    return text || `Request failed (${res.status})`;
+  }
+}
+
+async function request(method: 'GET' | 'POST', path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+  const headers: Record<string, string> = {};
+  const key = readKey();
+  if (key) headers.Authorization = `Bearer ${key}`;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
+  if (!res.ok) {
+    // A rejected key means the session is gone; send the user back to the login screen.
+    if (res.status === 401 && key && !path.startsWith('/web/login')) {
+      writeKey(null);
+      window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
+    }
+    throw new Error(await errorMessage(res));
+  }
+  return res;
+}
+
+const get = async (path: string) => (await request('GET', path)).json();
+const post = async (path: string, body: unknown) => (await request('POST', path, body)).json();
+const query = (params: Record<string, unknown>) => {
+  const usp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') usp.set(k, String(v));
+  const s = usp.toString();
+  return s ? `?${s}` : '';
+};
+
+// --- events (the web equivalent of Tauri's emit/listen) ---------------------------------
+const listeners = new Map<string, Set<(event: { payload: any }) => void>>();
+function emit(name: string, payload: unknown) {
+  listeners.get(name)?.forEach(handler => handler({ payload }));
+}
+
+export async function listen<T = unknown>(name: string, handler: (event: { payload: T }) => void): Promise<Unlisten> {
+  if (isTauri) return tauriListen<T>(name, handler as any);
+  // Only the chat stream is emitted in the browser; native events such as file drops are not.
+  const set = listeners.get(name) ?? new Set();
+  set.add(handler as any);
+  listeners.set(name, set);
+  return () => { set.delete(handler as any); };
+}
+
+// --- streaming chat ---------------------------------------------------------------------
+async function webChat(args: Args): Promise<unknown> {
+  const requestId: string | undefined = args?.requestId;
+  const res = await request('POST', '/web/chat', {
+    model: args?.model,
+    messages: args?.messages,
+    params: args?.params ?? null,
+    request_id: requestId,
+  });
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error('Streaming is not supported by this browser.');
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let result: unknown;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let end: number;
+    while ((end = buffer.indexOf('\n\n')) >= 0) {
+      const frame = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      const data = frame.split('\n').find(line => line.startsWith('data:'))?.slice(5).trim();
+      if (!data) continue;
+      const event = JSON.parse(data);
+      if (event.type === 'delta') emit('chat-delta', { request_id: requestId, delta: event.delta });
+      else if (event.type === 'done') result = event.result;
+      else if (event.type === 'error') throw new Error(event.message);
+    }
+  }
+  if (result === undefined) throw new Error('The connection closed before the reply finished.');
+  return result;
+}
+
+const notInWeb = (name: string) => () => Promise.reject(new Error(`"${name}" is only available in the desktop app.`));
+
+// --- command → HTTP mapping -------------------------------------------------------------
+// Who is asking (user id, role) always comes from the API key on the server, never from
+// the arguments the page sends.
+const webCommands: Record<string, (a: Args) => Promise<unknown>> = {
+  get_setup_state: () => get('/web/setup-state'),
+  setup_admin: async a => {
+    const r = await post('/web/setup', a?.input);
+    writeKey(r.api_key);
+    return r.user;
+  },
+  login: async a => {
+    const r = await post('/web/login', a?.input);
+    writeKey(r.api_key);
+    return { user: r.user, api_key: null };
+  },
+  get_public_server_status: async () => (await get('/web/server')).server,
+  loaded_model_status: async () => (await get('/web/server')).loaded_models,
+  list_models: async () => (await get('/web/models')).models,
+  scan_model_store: async () => undefined,
+  get_model_store_dir: async () => '',
+  get_system_memory: async () => null,
+  get_settings: () => get('/web/settings'),
+
+  list_chat_groups: () => get('/web/chat/groups'),
+  create_chat_group: a => post('/web/chat/groups', { name: a?.name }),
+  delete_chat_group: a => post('/web/chat/groups/delete', { group_id: a?.groupId }),
+  list_chat_sessions: a => get(`/web/chat/sessions${query({ group_id: a?.groupId })}`),
+  save_chat_session: a => post('/web/chat/sessions', { group_id: a?.groupId, session: a?.session }),
+  delete_chat_session: a => post('/web/chat/sessions/delete', { group_id: a?.groupId, session_id: a?.sessionId }),
+  chat: webChat,
+  cancel_chat: a => post('/web/chat/cancel', { request_id: a?.requestId }),
+
+  dashboard: a => get(`/web/dashboard${query({
+    scope: a?.scope, start_ts: a?.startTs, end_ts: a?.endTs, filter_user_id: a?.filterUserId, filter_model: a?.filterModel,
+  })}`),
+  list_logs: a => get(`/web/logs${query({ search: a?.search })}`),
+  list_users: async () => (await get('/web/admin').catch(() => ({ users: [] }))).users,
+
+  list_api_keys: async a => (a?.userId == null ? (await get('/web/admin')).api_keys : get('/web/api-keys')),
+  create_api_key: a => post('/web/api-keys', { label: a?.label }),
+  delete_api_key: a => post('/web/api-keys/delete', { key_id: a?.keyId }),
+  update_user: a => post('/web/profile', {
+    username: a?.input?.username,
+    display_name: a?.input?.display_name,
+    password: a?.input?.password ?? null,
+  }),
+
+  read_chat_attachment: notInWeb('read_chat_attachment'),
+  open_external_url: async a => { window.open(String(a?.url ?? ''), '_blank', 'noopener'); },
+  reveal_chat_session: notInWeb('reveal_chat_session'),
+};
+
+export async function invoke<T = unknown>(command: string, args?: Args): Promise<T> {
+  if (isTauri) return tauriInvoke<T>(command, args);
+  const handler = webCommands[command];
+  if (!handler) throw new Error(`"${command}" is only available in the desktop app.`);
+  return (await handler(args)) as T;
+}
+
+// --- web session ------------------------------------------------------------------------
+/** The signed-in user for a stored web session, or null. */
+export async function restoreWebSession<T = unknown>(): Promise<T | null> {
+  if (!readKey()) return null;
+  try {
+    return (await get('/web/me')).user as T;
+  } catch {
+    writeKey(null);
+    return null;
+  }
+}
+
+export async function signOut(): Promise<void> {
+  if (isTauri) return;
+  try { await request('POST', '/web/logout'); } catch { /* already signed out */ }
+  writeKey(null);
+}

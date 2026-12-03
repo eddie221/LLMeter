@@ -1,4 +1,5 @@
 mod auth;
+mod chat_service;
 pub mod cli;
 mod db;
 mod inference;
@@ -9,7 +10,6 @@ mod runtime_backend;
 mod server;
 mod types;
 
-use crate::auth::{now_ts, token_estimate};
 use crate::db::Db;
 use crate::model_runtime::ModelRuntime;
 use crate::server::ServerManager;
@@ -32,8 +32,6 @@ pub struct AppState {
     python_env_dir: PathBuf,
     /// Download IDs that have been requested to cancel.
     cancelled_downloads: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
-    /// In-flight chat requests, keyed by request ID, that can be stopped by the user.
-    chat_cancels: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Notify>>>>,
     // Keeps the async log-file writer alive for the lifetime of the app.
     _log_guard: tracing_appender::non_blocking::WorkerGuard,
 }
@@ -1565,7 +1563,6 @@ fn list_logs(
 }
 
 #[tauri::command]
-#[tracing::instrument(skip_all, fields(model = %model, num_messages = messages.len()), err)]
 async fn chat(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -1575,156 +1572,19 @@ async fn chat(
     user_id: i64,
     request_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    tracing::info!("chat request started");
-    let num_messages = messages.len();
-    let input_text = messages
-        .iter()
-        .map(|message| format!("{}: {}", message.role, message.content.to_log_text()))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let request = crate::inference::ChatCompletionRequest {
-        model: model.clone(),
-        messages,
-        temperature: params.as_ref().and_then(|p| p.temperature),
-        max_tokens: params.as_ref().and_then(|p| p.max_tokens).or(Some(2048)),
-        top_p: params.as_ref().and_then(|p| p.top_p),
-        top_k: params.as_ref().and_then(|p| p.top_k),
-        min_p: params.as_ref().and_then(|p| p.min_p),
-        repeat_penalty: params.as_ref().and_then(|p| p.repeat_penalty),
-        presence_penalty: params.as_ref().and_then(|p| p.presence_penalty),
-        stop: params.as_ref().and_then(|p| p.stop.clone()),
-        tools: None,
-        tool_choice: None,
-    };
-    state.runtime.push_log(format!(
-        "> chat  model=\"{}\"  messages={}  input=\"{}\"",
-        model,
-        num_messages,
-        truncate_log(&input_text, 120)
-    )).await;
-
-    let cancel = request_id.as_ref().map(|id| {
-        let notify = std::sync::Arc::new(tokio::sync::Notify::new());
-        state.chat_cancels.lock().unwrap().insert(id.clone(), notify.clone());
-        notify
-    });
-    // Text streamed so far, kept outside the request future so a stop can still return it.
-    let partial = std::sync::Mutex::new(String::new());
     let emit_id = request_id.clone();
-    let on_delta = |delta: &str| {
-        partial.lock().unwrap().push_str(delta);
+    let on_delta = move |delta: &str| {
         if let Some(id) = &emit_id {
-            use tauri::Emitter;
             let _ = app.emit("chat-delta", serde_json::json!({ "request_id": id, "delta": delta }));
         }
     };
-    // Dropping the in-flight future closes the connection, which stops generation.
-    let outcome = match &cancel {
-        Some(notify) => tokio::select! {
-            res = crate::inference::run_chat_streaming(&state.db, &state.runtime, request, Some(&on_delta)) => Some(res),
-            _ = notify.notified() => None,
-        },
-        None => Some(crate::inference::run_chat_streaming(&state.db, &state.runtime, request, Some(&on_delta)).await),
-    };
-    if let Some(id) = &request_id {
-        state.chat_cancels.lock().unwrap().remove(id);
-    }
-    let Some(outcome) = outcome else {
-        let text = partial.lock().unwrap().clone();
-        state.runtime.push_log(format!("< stopped by user  model=\"{}\"  partial_chars={}", model, text.chars().count())).await;
-        if text.is_empty() {
-            return Err("Generation stopped.".into());
-        }
-        let output_tokens = token_estimate(&text);
-        let input_tokens = token_estimate(&input_text);
-        let _ = state.db.add_log(&RequestLogRecord {
-            id: 0,
-            user_id,
-            username: None,
-            display_name: None,
-            api_key_prefix: "desktop".into(),
-            endpoint: "/app/chat".into(),
-            model: Some(model.clone()),
-            input_text: input_text.clone(),
-            output_text: text.clone(),
-            input_tokens,
-            output_tokens,
-            status_code: 200,
-            error_message: None,
-            created_at: now_ts(),
-        });
-        return Ok(serde_json::json!({
-            "text": text,
-            "output_tokens": output_tokens,
-            "input_tokens": input_tokens,
-            "time_ms": 0,
-            "finish_reason": "stopped",
-        }));
-    };
-    let result = match outcome {
-        Ok(result) => result,
-        Err(err) => {
-            state.runtime.push_log(format!("< 400 ERROR  {}", truncate_log(&err, 160))).await;
-            let _ = state.db.add_log(&RequestLogRecord {
-                id: 0,
-                user_id,
-                username: None,
-                display_name: None,
-                api_key_prefix: "desktop".into(),
-                endpoint: "/app/chat".into(),
-                model: Some(model.clone()),
-                input_text: input_text.clone(),
-                output_text: String::new(),
-                input_tokens: token_estimate(&input_text),
-                output_tokens: 0,
-                status_code: 400,
-                error_message: Some(err.clone()),
-                created_at: now_ts(),
-            });
-            return Err(err);
-        }
-    };
-    let finish_reason = result
-        .response
-        .choices
-        .first()
-        .and_then(|c| c.finish_reason.clone());
-    state.runtime.push_log(format!(
-        "< 200 OK  in={} out={} total={}  {}ms  {:.1} tok/s",
-        result.input_tokens,
-        result.output_tokens,
-        result.input_tokens + result.output_tokens,
-        result.time_ms,
-        if result.time_ms > 0 { result.output_tokens as f64 * 1000.0 / result.time_ms as f64 } else { 0.0 }
-    )).await;
-    let _ = state.db.add_log(&RequestLogRecord {
-        id: 0,
-        user_id,
-        username: None,
-        display_name: None,
-        api_key_prefix: "desktop".into(),
-        endpoint: "/app/chat".into(),
-        model: Some(model.clone()),
-        input_text: result.input_text.clone(),
-        output_text: result.output_text.clone(),
-        input_tokens: result.input_tokens,
-        output_tokens: result.output_tokens,
-        status_code: 200,
-        error_message: None,
-        created_at: now_ts(),
-    });
-    tracing::info!(
-        output_tokens = result.output_tokens,
-        time_ms = result.time_ms,
-        "chat completed"
-    );
-    Ok(serde_json::json!({
-        "text": result.output_text,
-        "output_tokens": result.output_tokens,
-        "input_tokens": result.input_tokens,
-        "time_ms": result.time_ms,
-        "finish_reason": finish_reason,
-    }))
+    crate::chat_service::run_app_chat(
+        &state.db,
+        &state.runtime,
+        crate::chat_service::AppChatRequest { user_id, model, messages, params, request_id, source: "desktop" },
+        &on_delta,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1757,9 +1617,7 @@ fn get_system_memory() -> serde_json::Value {
 
 #[tauri::command]
 fn cancel_chat(state: State<'_, AppState>, request_id: String) {
-    if let Some(notify) = state.chat_cancels.lock().unwrap().get(&request_id) {
-        notify.notify_one();
-    }
+    state.runtime.cancel_chat(&request_id);
 }
 
 #[tauri::command]
@@ -1842,7 +1700,6 @@ pub fn run() {
                 hf_cache_dir,
                 python_env_dir,
                 cancelled_downloads: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-                chat_cancels: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
                 _log_guard: log_guard,
             });
             tauri::async_runtime::spawn(async move {

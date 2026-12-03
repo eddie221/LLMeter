@@ -1,5 +1,5 @@
-import { invoke } from '@tauri-apps/api/core';
-import { listen, TauriEvent } from '@tauri-apps/api/event';
+import { invoke } from '../lib/backend';
+import { listen, TauriEvent } from '../lib/backend';
 import {
   Badge,
   Button,

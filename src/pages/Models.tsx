@@ -1,5 +1,5 @@
-import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { invoke, isWeb } from '../lib/backend';
+import { listen } from '../lib/backend';
 import {
   ActionIcon,
   Badge,
@@ -289,7 +289,8 @@ function chatCurlExample(modelName: string, host: string, port: number, variant:
 }
 
 export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadServerStatus, setPage, onOpenInChat }: { currentUser: UserAccount; serverStatus: ServerStatus | null; setServerStatus: React.Dispatch<React.SetStateAction<ServerStatus | null>>; reloadServerStatus: () => Promise<void>; setPage?: (page: Page) => void; onOpenInChat?: (modelName: string) => void }) {
-  const isAdmin = currentUser.role === 'admin';
+  // Managing models (import, download, load, delete) is desktop-only; the browser UI just views them.
+  const isAdmin = currentUser.role === 'admin' && !isWeb;
   const { data, error, reload } = useAsyncData<ModelRecord[]>(async () => { await invoke('scan_model_store'); return invoke('list_models'); }, []);
   const loadedStatus = useAsyncData<LoadedModelStatus[]>(() => invoke('loaded_model_status'), []);
   const modelStore = useAsyncData<string>(() => invoke('get_model_store_dir'), []);

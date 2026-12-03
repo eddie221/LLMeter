@@ -2,7 +2,7 @@ import '@mantine/core/styles.css';
 import 'bootstrap-icons/font/bootstrap-icons.css';
 import './styles/index.css';
 
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, isWeb, restoreWebSession, signOut, SIGNED_OUT_EVENT } from './lib/backend';
 import {
   Badge,
   Container,
@@ -55,6 +55,19 @@ function App() {
 
   useEffect(() => { void refreshSetupState().catch((err) => setError(String(err))); }, []);
 
+  // In a browser, pick up a saved session on reload and drop back to login if the server
+  // rejects the key.
+  useEffect(() => {
+    if (!isWeb) return;
+    let cancelled = false;
+    void restoreWebSession<UserAccount>().then((user) => { if (user && !cancelled) setCurrentUser(user); });
+    const onSignedOut = () => setCurrentUser(null);
+    window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
+    return () => { cancelled = true; window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut); };
+  }, []);
+
+  const logout = () => { void signOut(); setCurrentUser(null); };
+
   const login = async (username: string, password: string) => {
     const result = await invoke<LoginResult>('login', { input: { username, password } });
     setCurrentUser(result.user);
@@ -73,13 +86,15 @@ function App() {
       {needsSetup === null ? <AuthFrame title="LLMeter"><Text>Loading...</Text>{error ? <ErrorCard message={error} /> : null}</AuthFrame> : null}
       {needsSetup === true ? <SetupScreen onSetup={setup} /> : null}
       {needsSetup === false && !currentUser ? <LoginScreen onLogin={login} /> : null}
-      {currentUser ? <Shell currentUser={currentUser} page={page} setPage={setPage} onLogout={() => setCurrentUser(null)} onUpdateUser={setCurrentUser} /> : null}
+      {currentUser ? <Shell currentUser={currentUser} page={page} setPage={setPage} onLogout={logout} onUpdateUser={setCurrentUser} /> : null}
     </MantineProvider>
   );
 }
 
 function Shell({ currentUser, page, setPage, onLogout, onUpdateUser }: { currentUser: UserAccount; page: Page; setPage: (page: Page) => void; onLogout: () => void; onUpdateUser: (u: UserAccount) => void }) {
-  const mainNavPages: Page[] = ['dashboard', 'models', 'chat', 'logs', ...(currentUser.role === 'admin' ? ['admin' as Page, 'cli' as Page] : [])];
+  // The browser UI is for using and viewing; user admin, the CLI guide and settings stay in the desktop app.
+  const showAdminPages = currentUser.role === 'admin' && !isWeb;
+  const mainNavPages: Page[] = ['dashboard', 'models', 'chat', 'logs', ...(showAdminPages ? ['admin' as Page, 'cli' as Page] : [])];
   const [collapsed, setCollapsed] = useState(false);
   const [chatModel, setChatModel] = useState<string | undefined>(undefined);
   const serverStatus = useAsyncData<ServerStatus>(
@@ -117,7 +132,7 @@ function Shell({ currentUser, page, setPage, onLogout, onUpdateUser }: { current
             <span className={dotClass} />
             <Text size="xs" c={isRunning ? 'green' : 'red'}>{isRunning ? 'Running' : 'Stopped'}</Text>
           </div>
-          {currentUser.role === 'admin' && (
+          {showAdminPages && (
             <button className={page === 'settings' ? 'navItem active' : 'navItem'} onClick={() => setPage('settings')} title={collapsed ? 'Settings' : undefined}>
               <i className="bi bi-gear" />
               <span className="navItemLabel">Settings</span>
