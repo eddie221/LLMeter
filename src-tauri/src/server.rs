@@ -145,6 +145,7 @@ impl ServerManager {
             .route("/web/chat", post(web_chat))
             .route("/web/chat/cancel", post(web_chat_cancel))
             .route("/web/mcp/status", get(web_mcp_status))
+            .route("/web/skills", get(web_skills))
             .route("/web/settings", get(web_settings))
             .route("/web/me", get(web_me))
             .route("/web/logout", post(web_logout))
@@ -2159,6 +2160,18 @@ async fn web_mcp_status(State(state): State<ApiState>, headers: HeaderMap) -> Re
         }
         Ok(Some(_)) => api_error(StatusCode::FORBIDDEN, "MCP tools are only available to admins."),
         Ok(None) => api_error(StatusCode::UNAUTHORIZED, "Sign in to use MCP tools."),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    }
+}
+
+/// Skills, for the web Tools page and the Chat skills picker. Editing is desktop-only.
+async fn web_skills(State(state): State<ApiState>, headers: HeaderMap) -> Response {
+    match authorize(&state.db, &headers) {
+        Ok(Some(_)) => match state.db.list_skills() {
+            Ok(skills) => Json(json!({ "skills": skills })).into_response(),
+            Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+        },
+        Ok(None) => api_error(StatusCode::UNAUTHORIZED, "Sign in to see skills."),
         Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
     }
 }

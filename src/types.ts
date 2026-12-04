@@ -1,4 +1,4 @@
-export type Page = 'dashboard' | 'chat' | 'models' | 'logs' | 'admin' | 'profile' | 'settings' | 'cli';
+export type Page = 'dashboard' | 'chat' | 'models' | 'logs' | 'tools' | 'admin' | 'profile' | 'settings' | 'cli';
 export type UserAccount = { id: number; uid: string; username: string; display_name: string; role: 'admin' | 'user'; enabled: boolean; created_at: number };
 export type LoginResult = { user: UserAccount; api_key: string | null };
 export type ApiKeyRecord = { id: number; user_id: number; username: string | null; display_name: string | null; label: string; key_prefix: string; enabled: boolean; created_at: number };
@@ -12,6 +12,8 @@ export type McpToolInfo = { name: string; tool: string; description: string };
 export type McpServerStatus = { name: string; transport: 'stdio' | 'http'; enabled: boolean; connected: boolean; error: string | null; tools: McpToolInfo[] };
 /** One MCP tool call made while answering a chat message. */
 export type McpToolCall = { id: string; name: string; server: string | null; tool: string | null; arguments: unknown; status: 'running' | 'done' | 'error'; result: string | null };
+/** A SKILL.md instruction pack; `instructions` is the text after the front matter. */
+export type SkillRecord = { id: number; name: string; description: string; content: string; instructions: string; created_at: number; updated_at: number };
 export type AppStorageDirs = { app_data_dir: string; database_path: string; model_store_dir: string; session_store_dir: string; hf_cache_dir: string };
 export type ServerStatus = { state: string; host: string; port: number; error: string | null };
 export type RequestLogRecord = { id: number; user_id: number; username: string | null; display_name: string | null; api_key_prefix: string; endpoint: string; model: string | null; input_text: string; output_text: string; input_tokens: number; output_tokens: number; status_code: number; error_message: string | null; created_at: number };

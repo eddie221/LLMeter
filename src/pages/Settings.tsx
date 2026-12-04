@@ -9,13 +9,12 @@ import {
   Stack,
   Switch,
   Text,
-  Textarea,
   TextInput,
   Tooltip,
 } from '@mantine/core';
 import { useEffect, useState } from 'react';
 
-import type { AppStorageDirs, McpServerStatus, ServerStatus, SettingsRecord, UserAccount } from '../types';
+import type { AppStorageDirs, ServerStatus, SettingsRecord, UserAccount } from '../types';
 import { Bi } from '../components/Bi';
 import { ErrorCard, Header } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
@@ -31,102 +30,6 @@ function openInFinder(path: string) {
   void invoke('open_external_url', { url: `file://${target}` });
 }
 
-
-const MCP_EXAMPLE = `{
-  "mcpServers": {
-    "filesystem": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/Users/me/Documents"]
-    },
-    "remote-example": {
-      "url": "https://example.com/mcp",
-      "headers": { "Authorization": "Bearer <token>" },
-      "disabled": true
-    }
-  }
-}`;
-
-/**
- * MCP servers whose tools local models can call from Chat. Uses the same JSON as Claude
- * Desktop's `mcpServers`, so an existing configuration can be pasted in.
- */
-function McpServersCard({ currentUser }: { currentUser: UserAccount }) {
-  const config = useAsyncData<string>(() => invoke('get_mcp_config', { requesterRole: currentUser.role }), [currentUser.role]);
-  const [text, setText] = useState('');
-  const [dirty, setDirty] = useState(false);
-  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
-  const [status, setStatus] = useState<McpServerStatus[] | null>(null);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => { if (config.data !== null) { setText(config.data); setDirty(false); } }, [config.data]);
-
-  const check = async () => {
-    setBusy(true);
-    try {
-      setStatus(await invoke<McpServerStatus[]>('mcp_status', { requesterRole: currentUser.role }));
-    } catch (err) {
-      setMessage({ ok: false, text: String(err) });
-    } finally {
-      setBusy(false);
-    }
-  };
-  const save = async () => {
-    setMessage(null);
-    try {
-      const saved = await invoke<string>('save_mcp_config', { config: text, requesterRole: currentUser.role });
-      setText(saved);
-      setDirty(false);
-      setMessage({ ok: true, text: 'MCP servers saved.' });
-      await check();
-    } catch (err) {
-      setMessage({ ok: false, text: String(err) });
-    }
-  };
-
-  return (
-    <Card withBorder className="settingsSection">
-      <Text className="settingsSectionLabel">MCP servers</Text>
-      <Text c="dimmed" size="sm">
-        Tools from these Model Context Protocol servers can be used by local models in Chat (turn on <b>Tools</b> in the message box).
-        Paste a Claude Desktop <code>mcpServers</code> block: <code>command</code>/<code>args</code>/<code>env</code> start a local server,
-        <code> url</code>/<code>headers</code> connect to a remote one, and <code>"disabled": true</code> turns a server off.
-        Servers run on this computer with your permissions, and only admins can use their tools.
-      </Text>
-      <Textarea
-        className="mono mcpConfigInput"
-        autosize
-        minRows={6}
-        maxRows={20}
-        placeholder={MCP_EXAMPLE}
-        value={text}
-        onChange={(e) => { setText(e.currentTarget.value); setDirty(true); setMessage(null); }}
-        spellCheck={false}
-      />
-      {message ? <Text size="sm" c={message.ok ? 'green' : 'red'} className="mcpMessage">{message.text}</Text> : null}
-      {status ? (
-        <Stack gap={6} className="mcpStatusList">
-          {status.length === 0 ? <Text c="dimmed" size="sm">No MCP servers configured.</Text> : null}
-          {status.map(server => (
-            <div key={server.name} className="mcpStatusRow">
-              <Group gap="xs" wrap="nowrap">
-                <Bi name={!server.enabled ? 'pause-circle' : server.connected ? 'check-circle-fill' : 'x-circle-fill'} className={!server.enabled ? 'mcpOff' : server.connected ? 'mcpOk' : 'mcpFail'} />
-                <Text fw={700} size="sm">{server.name}</Text>
-                <Text c="dimmed" size="xs">{server.transport}{!server.enabled ? ' · disabled' : server.connected ? ` · ${server.tools.length} tools` : ''}</Text>
-              </Group>
-              {server.error ? <pre className="mcpError">{server.error}</pre> : null}
-              {server.tools.length > 0 ? (
-                <Text c="dimmed" size="xs" className="mcpToolNames">{server.tools.map(tool => tool.tool).join(', ')}</Text>
-              ) : null}
-            </div>
-          ))}
-        </Stack>
-      ) : null}
-      <Group justify="space-between" mt="sm">
-        <Button variant="light" onClick={check} loading={busy} disabled={dirty}>Test connections</Button>
-        <Button onClick={save} disabled={!dirty}>Save MCP servers</Button>
-      </Group>
-    </Card>
-  );
-}
 
 export function SettingsPanel({ currentUser, onSaved }: { currentUser: UserAccount; onSaved?: () => void | Promise<void> }) {
   const { data, error, reload } = useAsyncData<SettingsRecord>(() => invoke('get_settings', { requesterRole: currentUser.role }), [currentUser.role]);
@@ -215,7 +118,6 @@ export function SettingsPanel({ currentUser, onSaved }: { currentUser: UserAccou
             <Button variant="light" onClick={reload}>Refresh</Button>
             <Button onClick={save}>Save settings</Button>
           </Group>
-          <McpServersCard currentUser={currentUser} />
         </Stack>
       ) : <Text c="dimmed">Loading settings...</Text>}
     </Stack>

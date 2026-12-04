@@ -78,6 +78,7 @@ src-tauri/src/
 ├── inference.rs        # Chat completion request/response types, token helpers (~465 lines)
 ├── llama_bundle.rs     # Resolves bundled llama-server binary path at runtime (~185 lines)
 ├── mcp.rs              # MCP client (stdio + Streamable HTTP) giving chat access to MCP tools
+├── skills.rs           # SKILL.md parsing for skills (instruction packs added to the system prompt)
 ├── model_runtime.rs    # llama-server process lifecycle (start/stop/health) (~396 lines)
 ├── server.rs           # Axum HTTP server — OpenAI-compatible /v1/ routes (~1 733 lines)
 └── types.rs            # Shared Rust types and Serde structs (~265 lines)

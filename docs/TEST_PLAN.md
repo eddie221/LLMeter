@@ -26,13 +26,18 @@
 
 ## MCP Tools Acceptance
 
-1. In Settings → MCP servers, paste a Claude Desktop `mcpServers` block (for example the filesystem server via `npx`), save, and press **Test connections**: each enabled server shows its tools, a broken one shows its error and stderr.
+1. On Tools → MCP servers, open **Edit configuration**, paste a Claude Desktop `mcpServers` block (for example the filesystem server via `npx`) and save: each enabled server shows its tools with descriptions, a broken one shows its error and stderr. The switch disables/enables a server; **Reconnect** restarts it.
 2. Load a local model with tool-calling support (llama-server runs with `--jinja`). In Chat, turn on **Tools** and ask something that needs a tool.
 3. Confirm the answer shows "Used N tools" with each call's arguments and result, and that Logs show `[mcp] call …` lines.
 4. Confirm the Tools button is disabled for non-admin users and for Claude models, and that `/web/chat` with `use_tools: true` from a non-admin key fails.
 5. Change or disable a server and confirm the next chat uses the new configuration; quit the app and confirm stdio server processes exit.
 
 `cargo test` covers config parsing, stdio and HTTP round trips against small mock servers, and streamed `tool_calls` assembly.
+
+## Skills Acceptance
+
+1. On Tools → Skills (desktop, admin), create a skill from the template, edit it, and delete one. Invalid front matter shows an error; duplicate names are refused.
+2. In Chat, open **Skills**, tick a skill, send a message: the model follows it and the answer's stats show "Skills: name". The web UI lists skills read-only.
 
 ## Current Known Gaps
 

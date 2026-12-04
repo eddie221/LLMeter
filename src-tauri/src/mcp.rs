@@ -358,6 +358,17 @@ impl McpManager {
         })
     }
 
+    /// Drop one server's connection so the next use connects again.
+    pub async fn disconnect(&self, server: &str) {
+        let client = {
+            let mut state = self.state.lock().await;
+            state.servers.remove(server).and_then(|slot| slot.client)
+        };
+        if let Some(client) = client {
+            client.shutdown().await;
+        }
+    }
+
     /// Disconnect every server (stops stdio child processes).
     pub async fn shutdown(&self) {
         let clients: Vec<Arc<McpClient>> = {
