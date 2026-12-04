@@ -117,3 +117,36 @@
 .settingsActions {
   padding-top: 2px;
 }
+
+/* MCP servers card */
+.mcpConfigInput textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+}
+.mcpMessage {
+  margin-top: 6px;
+}
+.mcpStatusList {
+  margin-top: 10px;
+}
+.mcpStatusRow {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.mcpOk { color: var(--green); }
+.mcpFail { color: var(--red-soft); }
+.mcpOff { color: var(--muted); }
+.mcpToolNames {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+.mcpError {
+  color: var(--red-soft);
+  font-size: 12px;
+  margin: 6px 0 0;
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

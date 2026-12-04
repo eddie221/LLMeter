@@ -86,6 +86,7 @@ async function webChat(args: Args): Promise<unknown> {
     messages: args?.messages,
     params: args?.params ?? null,
     request_id: requestId,
+    use_tools: Boolean(args?.useTools),
   });
   const reader = res.body?.getReader();
   if (!reader) throw new Error('Streaming is not supported by this browser.');
@@ -104,6 +105,7 @@ async function webChat(args: Args): Promise<unknown> {
       if (!data) continue;
       const event = JSON.parse(data);
       if (event.type === 'delta') emit('chat-delta', { request_id: requestId, delta: event.delta });
+      else if (event.type === 'tool') emit('chat-tool', { request_id: requestId, event: event.event });
       else if (event.type === 'done') result = event.result;
       else if (event.type === 'error') throw new Error(event.message);
     }
@@ -145,6 +147,7 @@ const webCommands: Record<string, (a: Args) => Promise<unknown>> = {
   delete_chat_session: a => post('/web/chat/sessions/delete', { group_id: a?.groupId, session_id: a?.sessionId }),
   chat: webChat,
   cancel_chat: a => post('/web/chat/cancel', { request_id: a?.requestId }),
+  mcp_status: async () => (await get('/web/mcp/status')).servers,
 
   dashboard: a => get(`/web/dashboard${query({
     scope: a?.scope, start_ts: a?.startTs, end_ts: a?.endTs, filter_user_id: a?.filterUserId, filter_model: a?.filterModel,

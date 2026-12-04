@@ -24,6 +24,16 @@
 11. Confirm Admin is hidden for non-admin users after role changes.
 12. Confirm invalid API keys return `401`.
 
+## MCP Tools Acceptance
+
+1. In Settings → MCP servers, paste a Claude Desktop `mcpServers` block (for example the filesystem server via `npx`), save, and press **Test connections**: each enabled server shows its tools, a broken one shows its error and stderr.
+2. Load a local model with tool-calling support (llama-server runs with `--jinja`). In Chat, turn on **Tools** and ask something that needs a tool.
+3. Confirm the answer shows "Used N tools" with each call's arguments and result, and that Logs show `[mcp] call …` lines.
+4. Confirm the Tools button is disabled for non-admin users and for Claude models, and that `/web/chat` with `use_tools: true` from a non-admin key fails.
+5. Change or disable a server and confirm the next chat uses the new configuration; quit the app and confirm stdio server processes exit.
+
+`cargo test` covers config parsing, stdio and HTTP round trips against small mock servers, and streamed `tool_calls` assembly.
+
 ## Current Known Gaps
 
 - Password storage uses salted SHA-256 for v1 scaffolding; replace with a reviewed password KDF before production release.

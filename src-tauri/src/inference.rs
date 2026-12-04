@@ -342,6 +342,8 @@ async fn read_chat_stream(
     let mut finish_reason: Option<String> = None;
     let mut usage: Option<ChatUsage> = None;
     let mut id = String::new();
+    // Tool calls arrive in pieces, keyed by `index`: the name first, the arguments in fragments.
+    let mut tool_calls: Vec<(String, String, String)> = Vec::new();
     'stream: while let Some(chunk) = response
         .chunk()
         .await
@@ -369,6 +371,22 @@ async fn read_chat_stream(
                         on_delta(delta);
                     }
                 }
+                for call in choice["delta"]["tool_calls"].as_array().into_iter().flatten() {
+                    let index = call["index"].as_u64().unwrap_or(tool_calls.len() as u64) as usize;
+                    while tool_calls.len() <= index {
+                        tool_calls.push(Default::default());
+                    }
+                    let entry = &mut tool_calls[index];
+                    if let Some(call_id) = call["id"].as_str() {
+                        entry.0 = call_id.to_string();
+                    }
+                    if let Some(name) = call["function"]["name"].as_str() {
+                        entry.1.push_str(name);
+                    }
+                    if let Some(arguments) = call["function"]["arguments"].as_str() {
+                        entry.2.push_str(arguments);
+                    }
+                }
                 if let Some(reason) = choice["finish_reason"].as_str() {
                     finish_reason = Some(reason.to_string());
                 }
@@ -382,6 +400,22 @@ async fn read_chat_stream(
             }
         }
     }
+    let mut message = ChatMessage::new("assistant", ChatMessageContent::Text(text));
+    let tool_calls: Vec<serde_json::Value> = tool_calls
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (_, name, _))| !name.is_empty())
+        .map(|(index, (call_id, name, arguments))| {
+            serde_json::json!({
+                "id": if call_id.is_empty() { format!("call_{index}") } else { call_id },
+                "type": "function",
+                "function": { "name": name, "arguments": arguments },
+            })
+        })
+        .collect();
+    if !tool_calls.is_empty() {
+        message.tool_calls = Some(tool_calls);
+    }
     Ok(ChatCompletionResponse {
         id,
         object: "chat.completion".into(),
@@ -389,7 +423,7 @@ async fn read_chat_stream(
         model: model.to_string(),
         choices: vec![ChatChoice {
             index: 0,
-            message: ChatMessage::new("assistant", ChatMessageContent::Text(text)),
+            message,
             finish_reason,
         }],
         usage,
@@ -603,5 +637,53 @@ impl PipeSome for String {
         } else {
             Some(self)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Serve `body` once as an SSE response and return its URL.
+    async fn serve_once(body: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        format!("http://{addr}/")
+    }
+
+    #[tokio::test]
+    async fn stream_collects_tool_call_fragments() {
+        let url = serve_once(concat!(
+            "data: {\"id\":\"x\",\"choices\":[{\"delta\":{\"content\":\"Let me check.\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"function\":{\"name\":\"fs__read\",\"arguments\":\"{\\\"pa\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"th\\\":\\\"/a\\\"}\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ))
+        .await;
+        let response = reqwest::get(url).await.unwrap();
+        let seen = std::sync::Mutex::new(String::new());
+        let on_delta = |d: &str| seen.lock().unwrap().push_str(d);
+        let parsed = read_chat_stream(response, "m", &on_delta).await.unwrap();
+        assert_eq!(seen.lock().unwrap().as_str(), "Let me check.");
+        let choice = &parsed.choices[0];
+        assert_eq!(choice.finish_reason.as_deref(), Some("tool_calls"));
+        let calls = choice.message.tool_calls.as_ref().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["id"], "call_a");
+        assert_eq!(calls[0]["function"]["name"], "fs__read");
+        assert_eq!(calls[0]["function"]["arguments"], "{\"path\":\"/a\"}");
     }
 }
