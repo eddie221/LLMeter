@@ -10,6 +10,8 @@ Built with **Tauri 2** (Rust backend) and **React + TypeScript** (frontend). A R
 
 - **Local inference server** — OpenAI-compatible HTTP API served from your machine, accessible to other tools and scripts
 - **Multi-user accounts** — Admin and standard user roles; per-user API keys with label management
+- **MCP tools** — Connect Model Context Protocol servers (Claude Desktop `mcpServers` format, stdio or HTTP) on the Tools page and let local models call their tools from Chat
+- **Skills** — Claude-style `SKILL.md` instruction packs, managed on the Tools page and switched on per chat
 - **Chat interface** — Persistent chat sessions organised into projects/groups with rename, duplicate, and export (JSON / Markdown)
 - **Model management** — Import GGUF files or local MLX model folders, configure inference parameters per-load (temperature, top-p, context window, etc.), and monitor loaded state
 - **Dashboard** — Real-time charts for token throughput, request counts, and model usage

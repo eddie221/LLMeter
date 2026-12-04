@@ -18,7 +18,10 @@ import type {
   ChatGroup,
   InferenceParams,
   LoadedModelStatus,
+  McpServerStatus,
+  McpToolCall,
   SettingsRecord,
+  SkillRecord,
   UserAccount,
 } from '../types';
 import { ANTHROPIC_MODELS, MAX_CHAT_ATTACHMENT_BYTES } from '../constants';
@@ -30,7 +33,7 @@ import { useIsCompact } from '../hooks/useIsCompact';
 import { formatBytes, downloadTextFile } from '../lib/format';
 
 export type ChatMsgAttachment = { name: string; mime: string; size: number; kind: 'text' | 'image' | 'binary'; content: string };
-export type ChatMsgMeta = { model?: string; output_tokens?: number; input_tokens?: number; time_ms?: number; finish_reason?: string };
+export type ChatMsgMeta = { model?: string; output_tokens?: number; input_tokens?: number; time_ms?: number; finish_reason?: string; tool_calls?: McpToolCall[]; skills?: string[] };
 export type ChatMsg = { role: 'user' | 'assistant' | 'system'; content: string; attachments?: ChatMsgAttachment[]; timestamp?: number; meta?: ChatMsgMeta };
 export type ChatSession = { id: string; title: string; model: string; systemPrompt: string; messages: ChatMsg[]; createdAt: number; updatedAt: number };
 export type ChatAttachment = { id: string; name: string; mime: string; size: number; kind: 'text' | 'image' | 'binary'; content: string };
@@ -223,6 +226,59 @@ export function attachmentIconClass(file: { name?: string; mime?: string; kind?:
   return 'file-earmark';
 }
 
+const TOOLS_STORAGE = 'llmeter.chat.mcpTools';
+const SKILLS_STORAGE = 'llmeter.chat.skills';
+
+/** The system-prompt section that carries the skills turned on for a chat. */
+function skillsPrompt(skills: SkillRecord[]): string {
+  if (skills.length === 0) return '';
+  return [
+    'You have the following skills. Follow a skill\'s instructions whenever the request matches its description.',
+    ...skills.map(skill => `<skill name="${skill.name}" description="${skill.description.replace(/"/g, "'")}">\n${skill.instructions}\n</skill>`),
+  ].join('\n\n');
+}
+const MAX_TOOL_TEXT = 4000;
+
+function toolText(value: unknown): string {
+  const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+  return text.length > MAX_TOOL_TEXT ? `${text.slice(0, MAX_TOOL_TEXT)}\n…` : text;
+}
+
+/** The MCP tool calls behind an answer, collapsed to one line until opened. */
+function ToolCallList({ calls }: { calls: McpToolCall[] }) {
+  if (calls.length === 0) return null;
+  const running = calls.some(call => call.status === 'running');
+  const failed = calls.filter(call => call.status === 'error').length;
+  return (
+    <details className="chatToolCalls">
+      <summary>
+        <Bi name={running ? 'hourglass-split' : 'wrench'} />
+        {running
+          ? `Running ${calls[calls.length - 1].tool ?? calls[calls.length - 1].name}…`
+          : `Used ${calls.length} tool${calls.length === 1 ? '' : 's'}`}
+        {failed > 0 ? <span className="chatToolCallsFailed">· {failed} failed</span> : null}
+      </summary>
+      {calls.map((call, index) => (
+        <details key={`${call.id}-${index}`} className={`chatToolCall ${call.status}`}>
+          <summary>
+            <Bi name={call.status === 'running' ? 'hourglass-split' : call.status === 'error' ? 'x-circle' : 'check-circle'} />
+            <span className="chatToolCallName">{call.tool ?? call.name}</span>
+            {call.server ? <span className="chatToolCallServer">{call.server}</span> : null}
+          </summary>
+          <div className="chatToolCallLabel">Arguments</div>
+          <pre>{toolText(call.arguments)}</pre>
+          {call.result !== null ? (
+            <>
+              <div className="chatToolCallLabel">Result</div>
+              <pre>{toolText(call.result)}</pre>
+            </>
+          ) : null}
+        </details>
+      ))}
+    </details>
+  );
+}
+
 export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAccount; requestedModel?: string }) {
   const isAdmin = currentUser.role === 'admin';
   const loadedStatus = useAsyncData<LoadedModelStatus[]>(() => invoke('loaded_model_status'), []);
@@ -269,6 +325,30 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
   useEffect(() => { if (requestedModel) setSelectedModel(requestedModel); }, [requestedModel]);
   const [inferParams, setInferParams] = useState<InferenceParams>({});
   const [thinkEnabled, setThinkEnabled] = useState(false);
+  // MCP tools are run on the host, so only admins can use them.
+  const mcpStatus = useAsyncData<McpServerStatus[]>(
+    () => invoke('mcp_status', { requesterRole: currentUser.role }),
+    [currentUser.role],
+    isAdmin,
+  );
+  const [toolsEnabled, setToolsEnabled] = useState(() => {
+    try { return localStorage.getItem(TOOLS_STORAGE) === '1'; } catch { return false; }
+  });
+  const toggleTools = () => setToolsEnabled(prev => {
+    try { localStorage.setItem(TOOLS_STORAGE, prev ? '0' : '1'); } catch { /* storage unavailable */ }
+    return !prev;
+  });
+  const [streamingTools, setStreamingTools] = useState<McpToolCall[]>([]);
+  const skillList = useAsyncData<SkillRecord[]>(() => invoke('list_skills'), []);
+  const [selectedSkills, setSelectedSkills] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem(SKILLS_STORAGE) ?? '[]'); } catch { return []; }
+  });
+  const toggleSkill = (name: string) => setSelectedSkills(prev => {
+    const next = prev.includes(name) ? prev.filter(n => n !== name) : [...prev, name];
+    try { localStorage.setItem(SKILLS_STORAGE, JSON.stringify(next)); } catch { /* storage unavailable */ }
+    return next;
+  });
+  const activeSkills = (skillList.data ?? []).filter(skill => selectedSkills.includes(skill.name));
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -294,6 +374,17 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
   const estimatedTokens = messages.reduce((sum, m) => sum + Math.ceil(m.content.length / 4), 0);
   const visionCapable = modelSupportsImages(model, loadedStatus.data ?? []);
   const thinkingCapable = model.startsWith('claude-') || Boolean(activeLoadedStatus?.model_type?.includes('reasoning'));
+  const mcpServers = (mcpStatus.data ?? []).filter(server => server.enabled && server.connected);
+  const mcpToolCount = mcpServers.reduce((sum, server) => sum + server.tools.length, 0);
+  const toolsAvailable = isAdmin && mcpToolCount > 0 && !model.startsWith('claude-');
+  const useTools = toolsAvailable && toolsEnabled;
+  const toolsTitle = !isAdmin
+    ? 'MCP tools are available to admins'
+    : model.startsWith('claude-')
+      ? 'MCP tools work with local models'
+      : mcpToolCount === 0
+        ? (mcpStatus.loading ? 'Connecting to MCP servers…' : 'No MCP tools. Add MCP servers in Settings.')
+        : `${toolsEnabled ? 'Disable' : 'Enable'} ${mcpToolCount} MCP tool${mcpToolCount === 1 ? '' : 's'} from ${mcpServers.map(server => server.name).join(', ')}`;
   const sessionAgeLabel = (session: ChatSession) => {
     const diff = Math.max(0, Date.now() - session.updatedAt);
     const day = 24 * 60 * 60 * 1000;
@@ -744,22 +835,41 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
       })),
       { role: 'user', content: chatPromptContent(input, attachmentsAtSend) },
     ]);
-    const fullMessages: ChatRequestMessage[] = systemPrompt.trim()
-      ? [{ role: 'system', content: systemPrompt.trim() }, ...requestHistory]
+    const skillsAtSend = activeSkills;
+    const systemText = [systemPrompt.trim(), skillsPrompt(skillsAtSend)].filter(Boolean).join('\n\n');
+    const fullMessages: ChatRequestMessage[] = systemText
+      ? [{ role: 'system', content: systemText }, ...requestHistory]
       : requestHistory;
     const requestId = `chat-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     activeRequestIdRef.current = requestId;
     setStreamingText('');
+    setStreamingTools([]);
     const unlisten = await listen<{ request_id: string; delta: string }>('chat-delta', event => {
       if (event.payload.request_id === requestId) setStreamingText(prev => prev + event.payload.delta);
     });
+    const unlistenTools = await listen<{ request_id: string; event: McpToolCall }>('chat-tool', event => {
+      if (event.payload.request_id !== requestId) return;
+      const call = event.payload.event;
+      setStreamingTools(prev => {
+        const index = prev.findIndex(item => item.id === call.id && item.status === 'running');
+        return index >= 0 ? prev.map((item, i) => (i === index ? call : item)) : [...prev, call];
+      });
+    });
     try {
-      const raw = await invoke<{ text: string; output_tokens: number; input_tokens: number; time_ms: number; finish_reason?: string }>('chat', { model: modelAtSend, messages: fullMessages, params: Object.keys(inferParams).length > 0 ? inferParams : null, userId: currentUser.id, requestId });
+      const raw = await invoke<{ text: string; output_tokens: number; input_tokens: number; time_ms: number; finish_reason?: string; tool_calls?: McpToolCall[] }>('chat', { model: modelAtSend, messages: fullMessages, params: Object.keys(inferParams).length > 0 ? inferParams : null, userId: currentUser.id, requestId, useTools });
       const assistantMsg: ChatMsg = {
         role: 'assistant',
         content: raw.text,
         timestamp: Date.now(),
-        meta: { model: modelAtSend, output_tokens: raw.output_tokens, input_tokens: raw.input_tokens, time_ms: raw.time_ms, finish_reason: raw.finish_reason },
+        meta: {
+          model: modelAtSend,
+          output_tokens: raw.output_tokens,
+          input_tokens: raw.input_tokens,
+          time_ms: raw.time_ms,
+          finish_reason: raw.finish_reason,
+          tool_calls: raw.tool_calls?.length ? raw.tool_calls : undefined,
+          skills: skillsAtSend.length ? skillsAtSend.map(skill => skill.name) : undefined,
+        },
       };
       setSessions(prev => prev.map(session => {
         if (session.id !== sessionId) return session;
@@ -775,8 +885,10 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
       if (!String(err).includes('Generation stopped.')) setError(String(err));
     } finally {
       unlisten();
+      unlistenTools();
       activeRequestIdRef.current = null;
       setStreamingText('');
+      setStreamingTools([]);
       setLoading(false);
     }
   };
@@ -976,6 +1088,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                   })() : (
                     <div key={i} className="appChatMsgRow assistant">
                       <div className="appChatAsstModelLabel"><span className="appChatAsstBadge"><Bi name="stars" /></span>{msg.meta?.model || model || 'Assistant'}</div>
+                      {msg.meta?.tool_calls?.length ? <ToolCallList calls={msg.meta.tool_calls} /> : null}
                       <div className="appChatAsstContent">
                         <MarkdownView content={msg.content} />
                       </div>
@@ -987,6 +1100,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                           {msg.meta.output_tokens ? <span>· {msg.meta.output_tokens} tokens</span> : null}
                           {msg.meta.time_ms ? <span>· {(msg.meta.time_ms / 1000).toFixed(2)}s</span> : null}
                           {msg.meta.finish_reason ? <span>· Stop: {msg.meta.finish_reason}</span> : null}
+                          {msg.meta.skills?.length ? <span>· Skills: {msg.meta.skills.join(', ')}</span> : null}
                         </div>
                       )}
                       <div className="appChatMsgActions">
@@ -1003,6 +1117,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                 {loading && (
                   <div className="appChatMsgRow assistant">
                     <div className="appChatAsstModelLabel"><span className="appChatAsstBadge"><Bi name="stars" /></span>{model || 'Assistant'}</div>
+                    <ToolCallList calls={streamingTools} />
                     {streamingText
                       ? <div className="appChatAsstContent"><MarkdownView content={streamingText} /></div>
                       : <div className="appChatAsstContent appChatAsstThinking">
@@ -1049,9 +1164,45 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                 <button type="button" className="chatComposerIconBtn" title="Attach file" onClick={() => fileInputRef.current?.click()} disabled={loading}>
                   <Bi name="paperclip" />
                 </button>
-                <button type="button" className="chatComposerIconBtn" title="Tools (coming soon)" disabled>
+                <button
+                  type="button"
+                  className={`chatComposerToggle chatToggleTools${useTools ? ' active' : ''}`}
+                  title={toolsTitle}
+                  onClick={toggleTools}
+                  disabled={!toolsAvailable}
+                >
                   <Bi name="wrench" />
+                  Tools{toolsAvailable ? ` · ${mcpToolCount}` : ''}
                 </button>
+                <Menu position="top-start" shadow="xl" width={300} closeOnItemClick={false} onOpen={() => void skillList.reload()} classNames={{ dropdown: "chatSessionMenu" }}>
+                  <Menu.Target>
+                    <button
+                      type="button"
+                      className={`chatComposerToggle chatToggleSkills${activeSkills.length ? ' active' : ''}`}
+                      title={(skillList.data ?? []).length ? 'Choose skills to add to the system prompt' : 'No skills yet. Add them on the Tools page.'}
+                      disabled={loading}
+                    >
+                      <Bi name="journal-text" />
+                      Skills{activeSkills.length ? ` · ${activeSkills.length}` : ''}
+                    </button>
+                  </Menu.Target>
+                  <Menu.Dropdown>
+                    {(skillList.data ?? []).length === 0
+                      ? <Menu.Label>No skills yet. Add them on the Tools page.</Menu.Label>
+                      : (skillList.data ?? []).map(skill => (
+                        <Menu.Item
+                          key={skill.id}
+                          leftSection={<Bi name={selectedSkills.includes(skill.name) ? 'check-square-fill' : 'square'} />}
+                          onClick={() => toggleSkill(skill.name)}
+                        >
+                          <div className="chatSkillItem">
+                            <span className="chatSkillName">{skill.name}</span>
+                            <span className="chatSkillDesc">{skill.description}</span>
+                          </div>
+                        </Menu.Item>
+                      ))}
+                  </Menu.Dropdown>
+                </Menu>
                 {thinkingCapable && (
                   <button type="button" className={`chatComposerToggle chatToggleThink${thinkEnabled ? ' active' : ''}`} onClick={() => setThinkEnabled(v => !v)}>
                     <Bi name="lightbulb" />

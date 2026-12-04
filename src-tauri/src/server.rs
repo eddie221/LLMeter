@@ -144,6 +144,8 @@ impl ServerManager {
             .route("/web/chat/sessions/delete", post(web_delete_chat_session))
             .route("/web/chat", post(web_chat))
             .route("/web/chat/cancel", post(web_chat_cancel))
+            .route("/web/mcp/status", get(web_mcp_status))
+            .route("/web/skills", get(web_skills))
             .route("/web/settings", get(web_settings))
             .route("/web/me", get(web_me))
             .route("/web/logout", post(web_logout))
@@ -2043,6 +2045,8 @@ struct WebChatRequest {
     messages: Vec<ChatMessage>,
     params: Option<crate::types::InferenceParams>,
     request_id: Option<String>,
+    #[serde(default)]
+    use_tools: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2085,6 +2089,10 @@ async fn web_chat(
                 cancel_runtime.cancel_chat(&cancel_id);
             }
         };
+        let tool_tx = tx.clone();
+        let on_tool = move |event: &serde_json::Value| {
+            let _ = tool_tx.send(sse_event(json!({ "type": "tool", "event": event })));
+        };
         let result = crate::chat_service::run_app_chat(
             &db,
             &runtime,
@@ -2095,8 +2103,9 @@ async fn web_chat(
                 params: payload.params,
                 request_id: Some(chat_id),
                 source: "web",
+                use_tools: payload.use_tools,
             },
-            &on_delta,
+            crate::chat_service::ChatCallbacks { on_delta: &on_delta, on_tool: &on_tool },
         )
         .await;
         let _ = tx.send(sse_event(match result {
@@ -2131,6 +2140,38 @@ async fn web_chat_cancel(
             Json(json!({ "ok": true })).into_response()
         }
         Ok(None) => api_error(StatusCode::UNAUTHORIZED, "Sign in to chat."),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    }
+}
+
+/// MCP servers and their tools, so an admin's web chat can offer the tools toggle.
+async fn web_mcp_status(State(state): State<ApiState>, headers: HeaderMap) -> Response {
+    match authorize(&state.db, &headers) {
+        Ok(Some(auth)) if auth.role == "admin" => {
+            let runtime = state.runtime.clone();
+            let log = move |line: String| {
+                let runtime = runtime.clone();
+                tokio::spawn(async move { runtime.push_log(line).await });
+            };
+            match state.runtime.mcp.status(&state.db, &log).await {
+                Ok(servers) => Json(json!({ "servers": servers })).into_response(),
+                Err(err) => api_error(StatusCode::BAD_REQUEST, &err),
+            }
+        }
+        Ok(Some(_)) => api_error(StatusCode::FORBIDDEN, "MCP tools are only available to admins."),
+        Ok(None) => api_error(StatusCode::UNAUTHORIZED, "Sign in to use MCP tools."),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    }
+}
+
+/// Skills, for the web Tools page and the Chat skills picker. Editing is desktop-only.
+async fn web_skills(State(state): State<ApiState>, headers: HeaderMap) -> Response {
+    match authorize(&state.db, &headers) {
+        Ok(Some(_)) => match state.db.list_skills() {
+            Ok(skills) => Json(json!({ "skills": skills })).into_response(),
+            Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+        },
+        Ok(None) => api_error(StatusCode::UNAUTHORIZED, "Sign in to see skills."),
         Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
     }
 }

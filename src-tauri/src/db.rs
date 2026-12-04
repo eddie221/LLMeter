@@ -125,6 +125,18 @@ impl Db {
         let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN inference_defaults TEXT;");
         let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN mlx_python_path TEXT;");
         let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN max_concurrency INTEGER;");
+        let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN mcp_servers TEXT;");
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS skills (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                description TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );",
+        )
+        .map_err(|err| err.to_string())?;
         let _ = conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS user_provider_keys (
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -846,6 +858,106 @@ impl Db {
         self.get_settings()
     }
 
+    /// The MCP server configuration as the admin wrote it (Claude Desktop `mcpServers`
+    /// JSON). Empty when none is set.
+    pub fn get_mcp_config(&self) -> Result<String, String> {
+        self.connect()?
+            .query_row("SELECT mcp_servers FROM settings WHERE id = 1", [], |row| {
+                row.get::<_, Option<String>>(0)
+            })
+            .map(|text| text.unwrap_or_default())
+            .map_err(|err| err.to_string())
+    }
+
+    /// Store the MCP configuration after checking that it parses.
+    pub fn save_mcp_config(&self, text: &str) -> Result<String, String> {
+        crate::mcp::parse_config(text)?;
+        let stored = if text.trim().is_empty() { None } else { Some(text.to_string()) };
+        self.connect()?
+            .execute("UPDATE settings SET mcp_servers = ?1 WHERE id = 1", params![stored])
+            .map_err(|err| err.to_string())?;
+        self.get_mcp_config()
+    }
+
+    pub fn list_skills(&self) -> Result<Vec<crate::skills::SkillRecord>, String> {
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare("SELECT id, content, created_at, updated_at FROM skills ORDER BY name COLLATE NOCASE")
+            .map_err(|err| err.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?))
+            })
+            .map_err(|err| err.to_string())?;
+        let mut skills = Vec::new();
+        for row in rows {
+            let (id, content, created_at, updated_at) = row.map_err(|err| err.to_string())?;
+            // Stored skills were validated on save; skip any that no longer parse.
+            if let Ok(parsed) = crate::skills::parse_skill(&content) {
+                skills.push(crate::skills::SkillRecord {
+                    id,
+                    name: parsed.name,
+                    description: parsed.description,
+                    instructions: parsed.instructions,
+                    content,
+                    created_at,
+                    updated_at,
+                });
+            }
+        }
+        Ok(skills)
+    }
+
+    /// Create a skill (`id` None) or replace one, from its SKILL.md text.
+    pub fn save_skill(&self, id: Option<i64>, content: &str) -> Result<crate::skills::SkillRecord, String> {
+        let parsed = crate::skills::parse_skill(content)?;
+        let conn = self.connect()?;
+        let now = crate::auth::now_ts();
+        let duplicate: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM skills WHERE name = ?1 COLLATE NOCASE AND id IS NOT ?2",
+                params![parsed.name, id],
+                |row| row.get(0),
+            )
+            .ok();
+        if duplicate.is_some() {
+            return Err(format!("A skill named \"{}\" already exists.", parsed.name));
+        }
+        let id = match id {
+            Some(id) => {
+                let changed = conn
+                    .execute(
+                        "UPDATE skills SET name = ?1, description = ?2, content = ?3, updated_at = ?4 WHERE id = ?5",
+                        params![parsed.name, parsed.description, content, now, id],
+                    )
+                    .map_err(|err| err.to_string())?;
+                if changed == 0 {
+                    return Err("Skill not found.".into());
+                }
+                id
+            }
+            None => {
+                conn.execute(
+                    "INSERT INTO skills (name, description, content, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+                    params![parsed.name, parsed.description, content, now],
+                )
+                .map_err(|err| err.to_string())?;
+                conn.last_insert_rowid()
+            }
+        };
+        self.list_skills()?
+            .into_iter()
+            .find(|skill| skill.id == id)
+            .ok_or_else(|| "Skill not found.".into())
+    }
+
+    pub fn delete_skill(&self, id: i64) -> Result<(), String> {
+        self.connect()?
+            .execute("DELETE FROM skills WHERE id = ?1", params![id])
+            .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
     pub fn add_log(&self, log: &RequestLogRecord) -> Result<(), String> {
         self.connect()?
             .execute(
@@ -1242,4 +1354,28 @@ fn log_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestLogRecord> {
         error_message: row.get(12)?,
         created_at: row.get(13)?,
     })
+}
+
+#[cfg(test)]
+mod skill_tests {
+    use super::*;
+
+    #[test]
+    fn skills_save_update_and_delete() {
+        let dir = std::env::temp_dir().join(format!("llmeter-skill-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::new(dir.join("test.db"), dir.join("models"));
+        db.init().unwrap();
+        let a = db.save_skill(None, "---\nname: alpha\ndescription: First.\n---\nDo A.").unwrap();
+        assert_eq!(a.instructions, "Do A.");
+        db.save_skill(None, "---\nname: beta\ndescription: Second.\n---\nDo B.").unwrap();
+        assert!(db.save_skill(None, "---\nname: Alpha\ndescription: Dup.\n---\nX").is_err());
+        let a2 = db.save_skill(Some(a.id), "---\nname: alpha\ndescription: Changed.\n---\nDo A2.").unwrap();
+        assert_eq!(a2.description, "Changed.");
+        assert_eq!(db.list_skills().unwrap().len(), 2);
+        db.delete_skill(a.id).unwrap();
+        let names: Vec<_> = db.list_skills().unwrap().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, vec!["beta"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
