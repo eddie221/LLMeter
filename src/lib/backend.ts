@@ -150,6 +150,7 @@ const webCommands: Record<string, (a: Args) => Promise<unknown>> = {
     scope: a?.scope, start_ts: a?.startTs, end_ts: a?.endTs, filter_user_id: a?.filterUserId, filter_model: a?.filterModel,
   })}`),
   list_logs: a => get(`/web/logs${query({ search: a?.search })}`),
+  queue_status: a => get(`/web/queue${query({ scope: a?.scope })}`),
   list_users: async () => (await get('/web/admin').catch(() => ({ users: [] }))).users,
 
   list_api_keys: async a => (a?.userId == null ? (await get('/web/admin')).api_keys : get('/web/api-keys')),

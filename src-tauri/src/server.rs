@@ -1,7 +1,7 @@
 use crate::auth::{now_ts, token_estimate};
 use crate::db::{AuthContext, Db};
 use crate::inference::{run_chat, ChatCompletionRequest, ChatMessage, ChatMessageContent};
-use crate::model_runtime::ModelRuntime;
+use crate::model_runtime::{ModelRuntime, TaskOwner};
 use crate::types::{
     ChatGroupRecord, ChatSessionRecord, CreateUserRequest, LoginRequest, ModelLoadSettings,
     RequestLogRecord, ServerStatus, SetupAdminRequest, UpdateUserRequest,
@@ -125,6 +125,7 @@ impl ServerManager {
             .route("/web/login", post(web_login))
             .route("/web/dashboard", get(web_dashboard_data))
             .route("/web/logs", get(web_logs))
+            .route("/web/queue", get(web_queue))
             .route("/web/server", get(web_server_state))
             .route("/web/admin/server/start", post(web_admin_start_server))
             .route("/web/admin/server/stop", post(web_admin_stop_server))
@@ -467,6 +468,33 @@ async fn web_logs(
         Ok(logs) => Json(logs).into_response(),
         Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
     }
+}
+
+#[derive(Deserialize)]
+struct QueueQuery {
+    scope: Option<String>,
+}
+
+/// The signed-in user's queued and running requests. Admins can ask for `scope=all`.
+async fn web_queue(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Query(query): Query<QueueQuery>,
+) -> Response {
+    let auth = match authorize(&state.db, &headers) {
+        Ok(Some(auth)) => auth,
+        Ok(None) => return api_error(StatusCode::UNAUTHORIZED, "Sign in to view the queue."),
+        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    };
+    let snapshot = crate::model_runtime::queue_status(
+        &state.db,
+        &state.runtime,
+        auth.user_id,
+        &auth.role,
+        query.scope.as_deref(),
+    )
+    .await;
+    Json(snapshot).into_response()
 }
 
 async fn web_server_state(State(state): State<ApiState>, headers: HeaderMap) -> Response {
@@ -1152,7 +1180,7 @@ async fn chat_completions(
         .map(|msg| format!("{}: {}", msg.role, msg.content.to_log_text()))
         .collect::<Vec<_>>()
         .join("\n");
-    let result = run_chat(&state.db, &state.runtime, payload).await;
+    let result = run_chat(&state.db, &state.runtime, payload, &TaskOwner::new(auth.user_id, auth.api_key_prefix.clone(), "/v1/chat/completions")).await;
     match result {
         Ok(result) => {
             state
@@ -1315,7 +1343,7 @@ async fn embeddings(
         }
     };
 
-    let _slot = state.runtime.acquire_slot(&model).await;
+    let _slot = state.runtime.acquire_slot(&model, &TaskOwner::new(auth.user_id, auth.api_key_prefix.clone(), "/v1/embeddings")).await;
     let response = match state.client
         .post(&endpoint)
         .header("Content-Type", "application/json")
@@ -1523,7 +1551,7 @@ async fn anthropic_messages(
             .and_then(anthropic_tool_choice_to_openai),
     };
 
-    match run_chat(&state.db, &state.runtime, completion_request).await {
+    match run_chat(&state.db, &state.runtime, completion_request, &TaskOwner::new(auth.user_id, auth.api_key_prefix.clone(), "/v1/messages")).await {
         Ok(result) => {
             state
                 .runtime
@@ -1971,7 +1999,7 @@ async fn simple_chat(
         tool_choice: None,
     };
 
-    match run_chat(&state.db, &state.runtime, completion_request).await {
+    match run_chat(&state.db, &state.runtime, completion_request, &TaskOwner::new(auth.user_id, auth.api_key_prefix.clone(), "/api/v1/chat")).await {
         Ok(result) => {
             state
                 .runtime

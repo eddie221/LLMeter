@@ -1,6 +1,6 @@
 use crate::auth::{now_ts, token_estimate};
 use crate::db::Db;
-use crate::model_runtime::ModelRuntime;
+use crate::model_runtime::{ModelRuntime, TaskOwner};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -151,8 +151,9 @@ pub async fn run_chat(
     db: &Db,
     runtime: &ModelRuntime,
     request: ChatCompletionRequest,
+    owner: &TaskOwner,
 ) -> Result<InferenceResult, String> {
-    run_chat_streaming(db, runtime, request, None).await
+    run_chat_streaming(db, runtime, request, owner, None).await
 }
 
 /// Called with each newly generated piece of text while a local model is streaming.
@@ -166,6 +167,7 @@ pub async fn run_chat_streaming(
     db: &Db,
     runtime: &ModelRuntime,
     request: ChatCompletionRequest,
+    owner: &TaskOwner,
     on_delta: Option<DeltaCallback<'_>>,
 ) -> Result<InferenceResult, String> {
     tracing::info!("run_chat entered");
@@ -234,7 +236,7 @@ pub async fn run_chat_streaming(
 
     let endpoint = runtime.endpoint_for(&request.model).await?;
     // Queue behind earlier requests for this model; held until the response is done.
-    let _slot = runtime.acquire_slot(&request.model).await;
+    let _slot = runtime.acquire_slot(&request.model, owner).await;
     let input_text = request
         .messages
         .iter()

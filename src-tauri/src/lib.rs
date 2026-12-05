@@ -1563,6 +1563,23 @@ fn list_logs(
 }
 
 #[tauri::command]
+async fn queue_status(
+    state: State<'_, AppState>,
+    requester_user_id: i64,
+    requester_role: String,
+    scope: Option<String>,
+) -> Result<crate::types::QueueSnapshot, String> {
+    Ok(crate::model_runtime::queue_status(
+        &state.db,
+        &state.runtime,
+        requester_user_id,
+        &requester_role,
+        scope.as_deref(),
+    )
+    .await)
+}
+
+#[tauri::command]
 async fn chat(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -1762,6 +1779,7 @@ pub fn run() {
             create_api_key,
             delete_api_key,
             list_logs,
+            queue_status,
             dashboard,
             chat,
             get_system_memory,
