@@ -38,9 +38,10 @@ src/
 ├── components/
 │   └── common.tsx          # Shared UI components (ErrorCard, etc.)
 ├── hooks/
-│   └── useAsyncData.ts     # Generic async data-loading hook
+│   ├── useAsyncData.ts     # Generic async data-loading hook
+│   └── useTableState.ts    # Search + pagination state for tables (pairs with TableControls)
 ├── lib/
-│   └── pagination.ts       # Table pagination helpers
+│   └── pagination.ts       # Table pagination and search helpers
 └── styles/                 # Modular CSS (loaded via styles/index.css)
     ├── index.css           # @import barrel for all style modules
     ├── base.css            # CSS variables, body reset, utility classes

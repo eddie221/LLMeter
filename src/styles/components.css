@@ -315,3 +315,10 @@
 
 /* Collapsed prompt/output previews show a few lines; Expand shows everything */
 .promptText.collapsed textarea { overflow: hidden; }
+
+.tableMatchCount {
+  height: 30px;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+}
