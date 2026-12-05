@@ -33,6 +33,7 @@ SQLite is stored under the Tauri app data directory as `llmeter.sqlite`. First l
 - `POST /web/login`
 - `GET /web/dashboard`
 - `GET /web/logs`
+- `GET /web/queue` (the caller's queued and running model requests; admins may pass `scope=all`)
 
 Both endpoints require `Authorization: Bearer <api_key>`.
 

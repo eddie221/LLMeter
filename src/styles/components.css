@@ -315,3 +315,19 @@
 
 /* Collapsed prompt/output previews show a few lines; Expand shows everything */
 .promptText.collapsed textarea { overflow: hidden; }
+
+/* Queue page */
+.queueStatValue {
+  font-size: 1.75rem;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.queueModelRow {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.queueModelRow:last-child {
+  border-bottom: none;
+}

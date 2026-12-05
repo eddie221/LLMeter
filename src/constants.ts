@@ -5,6 +5,7 @@ export const pageLabels: Array<[Page, string]> = [
   ['chat', 'Chat'],
   ['models', 'Server'],
   ['logs', 'Logs'],
+  ['queue', 'Queue'],
   ['admin', 'Admin'],
   ['cli', 'CLI'],
   ['profile', 'Profile'],

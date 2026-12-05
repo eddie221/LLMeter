@@ -26,6 +26,7 @@ import { AuthFrame, LoginScreen, SetupScreen } from './pages/Auth';
 import { ChatPage } from './pages/Chat';
 import { DashboardPage } from './pages/Dashboard';
 import { LogsPage } from './pages/Logs';
+import { QueuePage } from './pages/Queue';
 import { ModelsPage } from './pages/Models';
 import { AdminPage } from './pages/Admin';
 import { CliPage } from './pages/Cli';
@@ -37,6 +38,7 @@ const navPageIcons: Record<Page, string> = {
   chat: 'bi-chat-dots',
   models: 'bi-cpu',
   logs: 'bi-terminal',
+  queue: 'bi-hourglass-split',
   admin: 'bi-people',
   cli: 'bi-book',
   profile: 'bi-person-circle',
@@ -95,7 +97,7 @@ function App() {
 function Shell({ currentUser, page, setPage, onLogout, onUpdateUser }: { currentUser: UserAccount; page: Page; setPage: (page: Page) => void; onLogout: () => void; onUpdateUser: (u: UserAccount) => void }) {
   // The browser UI is for using and viewing; user admin, the CLI guide and settings stay in the desktop app.
   const showAdminPages = currentUser.role === 'admin' && !isWeb;
-  const mainNavPages: Page[] = ['dashboard', 'models', 'chat', 'logs', ...(showAdminPages ? ['admin' as Page, 'cli' as Page] : [])];
+  const mainNavPages: Page[] = ['dashboard', 'models', 'chat', 'queue', 'logs', ...(showAdminPages ? ['admin' as Page, 'cli' as Page] : [])];
   const [collapsed, setCollapsed] = useState(false);
   // On narrow screens the sidebar becomes a slide-in drawer behind a top bar.
   const isCompact = useIsCompact();
@@ -191,6 +193,7 @@ function Shell({ currentUser, page, setPage, onLogout, onUpdateUser }: { current
 
 function PageView({ page, currentUser, setPage, onUpdateUser, serverStatus, setServerStatus, reloadServerStatus }: { page: Page; currentUser: UserAccount; setPage: (p: Page) => void; onUpdateUser: (u: UserAccount) => void; serverStatus: ServerStatus | null; setServerStatus: React.Dispatch<React.SetStateAction<ServerStatus | null>>; reloadServerStatus: () => Promise<void> }) {
   if (page === 'logs') return <LogsPage currentUser={currentUser} />;
+  if (page === 'queue') return <QueuePage currentUser={currentUser} />;
   if (page === 'admin') return currentUser.role === 'admin' ? <AdminPage currentUser={currentUser} /> : <ErrorCard message="Admin access required." />;
   if (page === 'cli') return <CliPage />;
   if (page === 'profile') return <ProfilePage currentUser={currentUser} onUpdateUser={onUpdateUser} />;
