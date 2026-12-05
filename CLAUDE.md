@@ -39,6 +39,7 @@ cd src-tauri && cargo build  # also builds the `llmeter` CLI/daemon binary
 
 - Narrow screens: `useIsCompact()` (`src/hooks/useIsCompact.ts`) is true at <=900px (sidebar becomes a drawer, Chat list/conversation alternate); `PHONE_WIDTH` (640px) turns tables into cards. The Tauri window has a 1080x720 minimum, so none of this affects desktop.
 - To make a table stack into cards on phones, add `className="stackTable"` and a `data-label="Column name"` on every `Table.Td` (empty label = full-width action cell), and use `minWidth={isPhone ? 0 : N}` on `Table.ScrollContainer`.
+- Every table gets search and paging: `const table = useTableState(rows, (row) => 'text to search')` (`src/hooks/useTableState.ts`), then `<TableControls {...table.controls} />` above the table, render `table.rows`, and show `<NoMatches search={table.search} />` when `table.noMatches`. Tables searched on the server (Logs) pass no search function and keep their own search box.
 - Dark theme only; colors come from the CSS variables in `src/styles/base.css`.
 
 ## Testing and verifying changes

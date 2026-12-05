@@ -44,10 +44,10 @@ import type {
 } from '../types';
 import { defaultModelLoadSettings } from '../constants';
 import { Bi } from '../components/Bi';
-import { EmptyState, ErrorCard, Header, LoadSettingsSection, StatusToast, TableControls } from '../components/common';
+import { EmptyState, ErrorCard, Header, LoadSettingsSection, NoMatches, StatusToast, TableControls } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
-import { paginateRows } from '../lib/pagination';
+import { useTableState } from '../hooks/useTableState';
 import { formatBytes } from '../lib/format';
 import { SettingsPanel } from './Settings';
 import { renderLogLine } from './Logs';
@@ -344,8 +344,6 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const [mmprojectPathInput, setMmprojPathInput] = useState('');
   const [savingMmproj, setSavingMmproj] = useState(false);
   const [logLines, setLogLines] = useState<string[]>([]);
-  const [modelsShown, setModelsShown] = useState('25');
-  const [modelsPage, setModelsPage] = useState(0);
   const logContainerRef = useRef<HTMLDivElement>(null);
   const userScrolledUp = useRef(false);
 
@@ -613,13 +611,13 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
 
   const loadableModels = (data ?? []).filter(m => m.status !== 'unsupported');
   const readyModels = loadableModels;
-  const modelsPageData = paginateRows(data ?? [], modelsPage, modelsShown);
-  const visibleModels = modelsPageData.rows;
   const loadedStatuses = loadedStatus.data ?? [];
   const activeLoadedStatuses = loadedStatuses.filter(s => s.loaded && s.model_id !== null && s.model_name);
   const loadingStatuses = loadedStatuses.filter(s => s.loading && s.model_name);
   const loadedByName = new Map(activeLoadedStatuses.map(s => [s.model_name as string, s]));
   const loadedBaseIds = new Set(activeLoadedStatuses.map(s => s.model_id as number));
+  const modelsTable = useTableState(data, (model) => `${model.name} ${model.format} ${model.hf_repo ?? ''} ${model.model_type ? pipelineTagToDisplay(model.model_type).label : ''} ${loadedBaseIds.has(model.id) ? 'loaded' : 'unloaded'}`);
+  const visibleModels = modelsTable.rows;
   const loadedModels = activeLoadedStatuses
     .map(status => {
       const base = (data ?? []).find(model => model.id === status.model_id);
@@ -1065,7 +1063,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
               <Stack style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
                 <Group justify="space-between" align="center">
                   <Title order={3}>Available Models</Title>
-                  <TableControls shown={modelsShown} onShownChange={(value) => { setModelsShown(value); setModelsPage(0); }} page={modelsPageData.page} totalPages={modelsPageData.totalPages} onPageChange={setModelsPage}>
+                  <TableControls {...modelsTable.controls} searchPlaceholder="Name, type, status…">
                     {isAdmin && <Button size="xs" variant="default" onClick={() => setImportOpen(true)}>↓ Import Model</Button>}
                   </TableControls>
                 </Group>
@@ -1086,6 +1084,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                       </Table.Tbody>
                     </Table>
                   </Table.ScrollContainer>
+                  {modelsTable.noMatches ? <NoMatches search={modelsTable.search} /> : null}
                   {(data?.length ?? 0) === 0 ? <EmptyState title="No imported models" description={isAdmin ? 'Import a local GGUF file, an MLX folder, or download a compatible model from Hugging Face to get started.' : 'No models are available yet. Ask an admin to import or download one.'} compact /> : null}
                 </Card>
               </Stack>
