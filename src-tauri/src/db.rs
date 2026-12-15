@@ -1,4 +1,4 @@
-use crate::auth::{generate_secret, hash_password, hash_secret, new_salt, now_ts};
+use crate::auth::{generate_secret, hash_password, hash_secret, now_ts, verify_password, PasswordCheck};
 use crate::types::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::fs;
@@ -220,8 +220,18 @@ impl Db {
         if !enabled {
             return Err("This account is disabled.".into());
         }
-        if hash_password(&input.password, &salt) != stored_hash {
-            return Err("Invalid username or password.".into());
+        match verify_password(&input.password, &salt, &stored_hash) {
+            PasswordCheck::Mismatch => return Err("Invalid username or password.".into()),
+            PasswordCheck::Match => {}
+            PasswordCheck::MatchNeedsRehash => {
+                // Move accounts created before Argon2 to it the first time they sign in.
+                let password_hash = hash_password(&input.password)?;
+                conn.execute(
+                    "UPDATE users SET password_salt = '', password_hash = ?1 WHERE id = ?2",
+                    params![password_hash, user_id],
+                )
+                .map_err(|err| err.to_string())?;
+            }
         }
         self.get_user(user_id)
     }
@@ -250,8 +260,8 @@ impl Db {
     pub fn create_user(&self, input: CreateUserRequest) -> Result<UserAccount, String> {
         validate_role(&input.role)?;
         validate_password_strength(&input.password)?;
-        let salt = new_salt();
-        let password_hash = hash_password(&input.password, &salt);
+        let salt = String::new();
+        let password_hash = hash_password(&input.password)?;
         let conn = self.connect()?;
         let uid = self.new_unique_user_uid(&conn)?;
         conn.execute(
@@ -268,8 +278,8 @@ impl Db {
         let conn = self.connect()?;
         if let Some(password) = input.password.filter(|value| !value.is_empty()) {
             validate_password_strength(&password)?;
-            let salt = new_salt();
-            let password_hash = hash_password(&password, &salt);
+            let salt = String::new();
+            let password_hash = hash_password(&password)?;
             conn.execute(
                 "UPDATE users SET username = ?1, display_name = ?2, role = ?3, enabled = ?4, password_salt = ?5, password_hash = ?6 WHERE id = ?7",
                 params![input.username, input.display_name, input.role, bool_i64(input.enabled), salt, password_hash, input.id],
