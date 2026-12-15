@@ -16,7 +16,7 @@ LLMeter is a Tauri desktop app with a React + TypeScript frontend and a Rust bac
 - `src-tauri/src/db.rs` manages SQLite migrations and CRUD operations.
 - `src-tauri/src/server.rs` runs the OpenAI-compatible HTTP server with API-key authentication.
 - `src-tauri/src/model_runtime.rs` keeps one selected model resident through `llama-server`; `src-tauri/src/inference.rs` proxies chat requests to that loaded model.
-- `src-tauri/src/auth.rs` centralizes key generation, hashing, timestamps, and approximate token counting.
+- `src-tauri/src/auth.rs` centralizes key generation, hashing, timestamps, and approximate token counting. Passwords are stored as Argon2id PHC strings; accounts that still have the old salted SHA-256 hash are re-hashed with Argon2id the next time they sign in.
 
 ## Persistence
 
@@ -25,7 +25,14 @@ SQLite is stored under the Tauri app data directory as `llmeter.sqlite`. First l
 ## API Surface
 
 - `GET /v1/models`
-- `POST /v1/chat/completions`
+- `POST /v1/chat/completions` (`"stream": true` streams OpenAI `chat.completion.chunk` events as the model generates, ending with `data: [DONE]`; the usage chunk is sent only with `stream_options.include_usage`)
+- `POST /v1/messages` (Anthropic Messages format; `"stream": true` streams `text_delta` events, tool calls arrive as complete `tool_use` blocks at the end)
+
+A streaming request that fails before generating (unknown model, bad parameters, full queue) gets a normal JSON error and status code. If the client disconnects mid-stream, generation stops and the request is logged with status 499.
+
+### Request queue limits
+
+Each loaded model runs `max_concurrency` requests at once; the rest wait in order. Settings → Runtime caps the wait: `max_queue_length` (default 32, 0 = no limit) refuses further requests with **429**, and `queue_timeout_secs` (default 600, 0 = no limit) fails a request that waited too long with **503**. Both apply to chat and embeddings.
 - `GET /` web UI (the same React app as the desktop app, embedded from `dist/` at build time)
 - `POST /web/chat` (streaming chat, Server-Sent Events), `POST /web/chat/cancel`, `GET /web/settings`
 - `GET /web/setup-state`

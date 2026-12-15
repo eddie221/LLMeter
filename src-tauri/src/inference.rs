@@ -251,7 +251,9 @@ pub async fn run_chat_with(
 
     let endpoint = runtime.endpoint_for(&request.model).await?;
     // Queue behind earlier requests for this model; held until the response is done.
-    let _slot = runtime.acquire_slot(&request.model).await;
+    let _slot = runtime
+        .acquire_slot(&request.model, db.get_settings()?.queue_limits())
+        .await?;
     let input_text = request
         .messages
         .iter()

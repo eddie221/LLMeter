@@ -125,6 +125,8 @@ impl Db {
         let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN inference_defaults TEXT;");
         let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN mlx_python_path TEXT;");
         let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN max_concurrency INTEGER;");
+        let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN max_queue_length INTEGER;");
+        let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN queue_timeout_secs INTEGER;");
         let _ = conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS user_provider_keys (
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -812,7 +814,7 @@ impl Db {
     pub fn get_settings(&self) -> Result<SettingsRecord, String> {
         self.connect()?
             .query_row(
-                "SELECT host, port, default_model, llama_cpp_path, hf_convert_script_path, allow_non_localhost, require_api_key, anthropic_api_key, inference_defaults, mlx_python_path, max_concurrency FROM settings WHERE id = 1",
+                "SELECT host, port, default_model, llama_cpp_path, hf_convert_script_path, allow_non_localhost, require_api_key, anthropic_api_key, inference_defaults, mlx_python_path, max_concurrency, max_queue_length, queue_timeout_secs FROM settings WHERE id = 1",
                 [],
                 |row| {
                     let inference_defaults_json: Option<String> = row.get(8).unwrap_or(None);
@@ -830,6 +832,8 @@ impl Db {
                         anthropic_api_key: row.get(7).unwrap_or(None),
                         inference_defaults,
                         max_concurrency: row.get::<_, Option<i64>>(10).unwrap_or(None).map(|n| n as u32),
+                        max_queue_length: row.get::<_, Option<i64>>(11).unwrap_or(None).map(|n| n as u32),
+                        queue_timeout_secs: row.get::<_, Option<i64>>(12).unwrap_or(None).map(|n| n as u32),
                     })
                 },
             )
@@ -849,8 +853,8 @@ impl Db {
             .and_then(|p| serde_json::to_string(p).ok());
         self.connect()?
             .execute(
-                "UPDATE settings SET host = ?1, port = ?2, default_model = ?3, llama_cpp_path = ?4, hf_convert_script_path = ?5, allow_non_localhost = ?6, require_api_key = ?7, anthropic_api_key = ?8, inference_defaults = ?9, mlx_python_path = ?10, max_concurrency = ?11 WHERE id = 1",
-                params![input.host, input.port, input.default_model, input.llama_cpp_path, input.hf_convert_script_path, bool_i64(input.allow_non_localhost), bool_i64(input.require_api_key), input.anthropic_api_key, inference_defaults_json, input.mlx_python_path, input.max_concurrency.map(|n| n.clamp(1, 16))],
+                "UPDATE settings SET host = ?1, port = ?2, default_model = ?3, llama_cpp_path = ?4, hf_convert_script_path = ?5, allow_non_localhost = ?6, require_api_key = ?7, anthropic_api_key = ?8, inference_defaults = ?9, mlx_python_path = ?10, max_concurrency = ?11, max_queue_length = ?12, queue_timeout_secs = ?13 WHERE id = 1",
+                params![input.host, input.port, input.default_model, input.llama_cpp_path, input.hf_convert_script_path, bool_i64(input.allow_non_localhost), bool_i64(input.require_api_key), input.anthropic_api_key, inference_defaults_json, input.mlx_python_path, input.max_concurrency.map(|n| n.clamp(1, 16)), input.max_queue_length.map(|n| n.min(1000)), input.queue_timeout_secs.map(|n| n.min(86_400))],
             )
             .map_err(|err| err.to_string())?;
         self.get_settings()

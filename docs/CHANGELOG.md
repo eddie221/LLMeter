@@ -20,3 +20,6 @@
 - Added admin-only model Load/Eject controls on the Models page.
 - Added a multi-model runtime that starts one private `llama-server` process per loaded GGUF model and keeps each model resident in RAM until ejected.
 - Routed chat completions through the public LLMeter port by model name, then internally proxies to the matching private `llama-server` process.
+- Added token-by-token streaming (`"stream": true`) to the public `POST /v1/chat/completions` and `POST /v1/messages` endpoints, including tool calls; a client disconnect stops generation.
+- Changed password storage to Argon2id; existing SHA-256 password hashes are upgraded automatically at the next sign-in.
+- Added per-model queue limits (Settings → Runtime): a full queue answers 429 and a request that waits too long answers 503.

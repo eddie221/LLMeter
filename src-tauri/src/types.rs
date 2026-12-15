@@ -144,11 +144,31 @@ pub struct SettingsRecord {
     /// Requests one llama.cpp model handles at once; the rest queue. Unset means 1.
     #[serde(default)]
     pub max_concurrency: Option<u32>,
+    /// Requests that may wait per model before new ones get 429. Unset means
+    /// `DEFAULT_MAX_QUEUE_LENGTH`; 0 means no limit.
+    #[serde(default)]
+    pub max_queue_length: Option<u32>,
+    /// Seconds a request may wait for a slot before it fails with 503. Unset means
+    /// `DEFAULT_QUEUE_TIMEOUT_SECS`; 0 means wait forever.
+    #[serde(default)]
+    pub queue_timeout_secs: Option<u32>,
 }
+
+pub const DEFAULT_MAX_QUEUE_LENGTH: u32 = 32;
+pub const DEFAULT_QUEUE_TIMEOUT_SECS: u32 = 600;
 
 impl SettingsRecord {
     pub fn concurrency(&self) -> usize {
         self.max_concurrency.unwrap_or(1).clamp(1, 16) as usize
+    }
+
+    pub fn queue_limits(&self) -> crate::model_runtime::QueueLimits {
+        let max_waiting = self.max_queue_length.unwrap_or(DEFAULT_MAX_QUEUE_LENGTH);
+        let max_wait = self.queue_timeout_secs.unwrap_or(DEFAULT_QUEUE_TIMEOUT_SECS);
+        crate::model_runtime::QueueLimits {
+            max_waiting: (max_waiting > 0).then_some(max_waiting as usize),
+            max_wait: (max_wait > 0).then(|| std::time::Duration::from_secs(max_wait as u64)),
+        }
     }
 }
 
@@ -278,6 +298,10 @@ pub struct SaveSettingsRequest {
     pub inference_defaults: Option<InferenceParams>,
     #[serde(default)]
     pub max_concurrency: Option<u32>,
+    #[serde(default)]
+    pub max_queue_length: Option<u32>,
+    #[serde(default)]
+    pub queue_timeout_secs: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

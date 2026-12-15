@@ -34,7 +34,7 @@ Verify:
 - [x] Store API keys as hashes and only reveal raw keys at creation.
 - [x] Support `admin` and `user` roles.
 - [x] Add user and API key backend operations.
-- [ ] Replace v1 SHA-256 password hashing with a reviewed commercializable password KDF before production release.
+- [x] Replace v1 SHA-256 password hashing with a reviewed commercializable password KDF before production release (Argon2id; old hashes upgrade at sign-in).
 
 Verify:
 - [x] Database initializes on first launch.
@@ -164,4 +164,5 @@ Verify:
 - [x] Route chat completions through the loaded model runtime.
 - [x] Eject kills the loaded model process and frees RAM.
 - [x] Add multi-model residency by running one private `llama-server` process per loaded model and routing requests by model name through the public LLMeter port.
-- [ ] Add memory controls and queueing limits for large multi-model deployments.
+- [ ] Add memory controls for large multi-model deployments.
+- [x] Add queueing limits (max waiting requests → 429, queue timeout → 503).

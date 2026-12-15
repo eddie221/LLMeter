@@ -34,6 +34,8 @@ pub struct ModelRuntime {
     loading: Arc<Mutex<HashMap<String, ModelRecord>>>,
     active: Arc<Mutex<HashMap<String, usize>>>,
     gates: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
+    /// Requests waiting for a slot, per model (running ones not included).
+    waiting: Arc<std::sync::Mutex<HashMap<String, usize>>>,
     /// In-flight chat requests by request ID, so the user can stop them.
     chat_cancels: Arc<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
     last_used: Arc<Mutex<HashMap<String, std::time::Instant>>>,
@@ -48,6 +50,7 @@ impl Default for ModelRuntime {
             loading: Arc::new(Mutex::new(HashMap::new())),
             active: Arc::new(Mutex::new(HashMap::new())),
             gates: Arc::new(Mutex::new(HashMap::new())),
+            waiting: Arc::new(std::sync::Mutex::new(HashMap::new())),
             chat_cancels: Arc::new(std::sync::Mutex::new(HashMap::new())),
             last_used: Arc::new(Mutex::new(HashMap::new())),
             logs: Arc::new(Mutex::new(Vec::new())),
@@ -65,6 +68,39 @@ struct LoadedModel {
     load_settings: Option<ModelLoadSettings>,
     child: Child,
     backend: RuntimeBackend,
+}
+
+/// How long a model's queue may get, from Settings (`SettingsRecord::queue_limits`).
+/// `None` means no limit.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct QueueLimits {
+    /// Requests that may wait (not counting the ones running) before new ones are refused.
+    pub max_waiting: Option<usize>,
+    /// How long a request may wait for a slot.
+    pub max_wait: Option<Duration>,
+}
+
+/// Start of the error when a model's queue is full. The API answers it with 429.
+pub const QUEUE_FULL_ERROR: &str = "The model's request queue is full";
+/// Start of the error when a request waited too long. The API answers it with 503.
+pub const QUEUE_TIMEOUT_ERROR: &str = "Timed out waiting in the model's request queue";
+
+/// Holds one place in a model's waiting count; gives it back when dropped.
+struct WaitingPlace {
+    waiting: Arc<std::sync::Mutex<HashMap<String, usize>>>,
+    name: String,
+}
+
+impl Drop for WaitingPlace {
+    fn drop(&mut self) {
+        let mut waiting = self.waiting.lock().unwrap();
+        if let Some(count) = waiting.get_mut(&self.name) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                waiting.remove(&self.name);
+            }
+        }
+    }
 }
 
 /// Undoes `increment_active` if a queued request is dropped before it gets a slot.
@@ -200,7 +236,9 @@ impl ModelRuntime {
 
     /// Waits for a free request slot on `runtime_name`. The model counts as busy from the
     /// moment the request queues, so it cannot be auto-ejected while requests are waiting.
-    pub async fn acquire_slot(&self, runtime_name: &str) -> RequestSlot {
+    /// Fails with `QUEUE_FULL_ERROR` when `limits.max_waiting` requests are already waiting,
+    /// and with `QUEUE_TIMEOUT_ERROR` after waiting `limits.max_wait`.
+    pub async fn acquire_slot(&self, runtime_name: &str, limits: QueueLimits) -> Result<RequestSlot, String> {
         // The gate is sized when the model loads (see `load_model_inner`); a model that is
         // not loaded falls back to one at a time and fails later at `endpoint_for`.
         let gate = self
@@ -210,19 +248,55 @@ impl ModelRuntime {
             .entry(runtime_name.to_string())
             .or_insert_with(|| Arc::new(Semaphore::new(1)))
             .clone();
-        self.increment_active(runtime_name).await;
-        let permit = match gate.clone().try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(_) => {
-                self.push_log(format!("[{runtime_name}] Busy; request queued.")).await;
-                // If this request is dropped while queued, release its busy count.
-                let waiting = CancelGuard { runtime: self.clone(), name: Some(runtime_name.to_string()) };
-                let permit = gate.acquire_owned().await.expect("request gate is never closed");
-                waiting.disarm();
-                permit
-            }
+        if let Ok(permit) = gate.clone().try_acquire_owned() {
+            self.increment_active(runtime_name).await;
+            return Ok(RequestSlot { runtime: self.clone(), runtime_name: runtime_name.to_string(), _permit: permit });
+        }
+        let place = self.take_waiting_place(runtime_name, limits.max_waiting);
+        let Some(place) = place else {
+            let max = limits.max_waiting.unwrap_or_default();
+            self.push_log(format!("[{runtime_name}] Queue full ({max} waiting); request refused.")).await;
+            return Err(format!("{QUEUE_FULL_ERROR} ({max} requests waiting). Try again later."));
         };
-        RequestSlot { runtime: self.clone(), runtime_name: runtime_name.to_string(), _permit: permit }
+        self.increment_active(runtime_name).await;
+        self.push_log(format!("[{runtime_name}] Busy; request queued.")).await;
+        // If this request is dropped while queued, release its busy count.
+        let cancel = CancelGuard { runtime: self.clone(), name: Some(runtime_name.to_string()) };
+        let acquire = gate.acquire_owned();
+        let permit = match limits.max_wait {
+            Some(max_wait) => match tokio::time::timeout(max_wait, acquire).await {
+                Ok(permit) => permit,
+                Err(_) => {
+                    self.push_log(format!("[{runtime_name}] Request waited {}s in the queue; gave up.", max_wait.as_secs())).await;
+                    return Err(format!(
+                        "{QUEUE_TIMEOUT_ERROR} after {}s. The model is busy; try again later.",
+                        max_wait.as_secs()
+                    ));
+                }
+            },
+            None => acquire.await,
+        }
+        .expect("request gate is never closed");
+        cancel.disarm();
+        drop(place);
+        Ok(RequestSlot { runtime: self.clone(), runtime_name: runtime_name.to_string(), _permit: permit })
+    }
+
+    /// Count one more request waiting on `runtime_name`, unless `max_waiting` already are.
+    fn take_waiting_place(&self, runtime_name: &str, max_waiting: Option<usize>) -> Option<WaitingPlace> {
+        let mut waiting = self.waiting.lock().unwrap();
+        let count = waiting.entry(runtime_name.to_string()).or_insert(0);
+        if max_waiting.is_some_and(|max| *count >= max) {
+            return None;
+        }
+        *count += 1;
+        Some(WaitingPlace { waiting: self.waiting.clone(), name: runtime_name.to_string() })
+    }
+
+    /// Requests waiting for a slot on `runtime_name`, not counting running ones.
+    #[cfg(test)]
+    pub fn waiting_count(&self, runtime_name: &str) -> usize {
+        self.waiting.lock().unwrap().get(runtime_name).copied().unwrap_or(0)
     }
 
     pub fn register_chat(&self, request_id: &str) -> Arc<tokio::sync::Notify> {
@@ -590,6 +664,36 @@ fn find_free_port() -> Result<u16, String> {
     Ok(port)
 }
 
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn full_queue_is_refused_and_long_waits_time_out() {
+        let runtime = ModelRuntime::new();
+        let limits = QueueLimits { max_waiting: Some(1), max_wait: Some(Duration::from_millis(200)) };
+        let held = runtime.acquire_slot("m", limits).await.unwrap();
+        let rt = runtime.clone();
+        let queued = tokio::spawn(async move { rt.acquire_slot("m", limits).await.map(|_| ()) });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(runtime.waiting_count("m"), 1);
+
+        let refused = runtime.acquire_slot("m", limits).await.err().unwrap();
+        assert!(refused.starts_with(QUEUE_FULL_ERROR), "{refused}");
+
+        let timed_out = queued.await.unwrap().err().unwrap();
+        assert!(timed_out.starts_with(QUEUE_TIMEOUT_ERROR), "{timed_out}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(runtime.waiting_count("m"), 0);
+        assert_eq!(runtime.active.lock().await.get("m").copied(), Some(1));
+
+        // Once the slot frees up, the next request runs straight away.
+        drop(held);
+        let next = runtime.acquire_slot("m", limits).await;
+        assert!(next.is_ok());
+    }
+}
+
 #[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
 mod tests {
     use super::*;
@@ -600,9 +704,9 @@ mod tests {
     #[tokio::test]
     async fn requests_for_one_model_run_one_at_a_time_in_order() {
         let runtime = ModelRuntime::new();
-        let first = runtime.acquire_slot("m").await;
+        let first = runtime.acquire_slot("m", QueueLimits::default()).await.unwrap();
         let rt = runtime.clone();
-        let second = tokio::spawn(async move { rt.acquire_slot("m").await });
+        let second = tokio::spawn(async move { rt.acquire_slot("m", QueueLimits::default()).await.unwrap() });
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(!second.is_finished(), "second request must wait for the first");
         assert_eq!(runtime.active.lock().await.get("m").copied(), Some(2));
@@ -614,9 +718,9 @@ mod tests {
         assert!(runtime.active.lock().await.get("m").is_none());
 
         // A queued request that is cancelled gives back its busy count.
-        let held = runtime.acquire_slot("m").await;
+        let held = runtime.acquire_slot("m", QueueLimits::default()).await.unwrap();
         let rt = runtime.clone();
-        let queued = tokio::spawn(async move { rt.acquire_slot("m").await });
+        let queued = tokio::spawn(async move { rt.acquire_slot("m", QueueLimits::default()).await.unwrap() });
         tokio::time::sleep(Duration::from_millis(50)).await;
         queued.abort();
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -672,6 +776,7 @@ HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port')+1])), Handler).se
             hf_convert_script_path: settings.hf_convert_script_path,
             allow_non_localhost: false, require_api_key: true,
             anthropic_api_key: None, inference_defaults: None, max_concurrency: None,
+            max_queue_length: None, queue_timeout_secs: None,
         }).unwrap();
         assert_eq!(db.get_settings().unwrap().mlx_python_path.as_deref(), executable.to_str());
         let mlx = db.import_model(snapshot.to_string_lossy().into()).unwrap();

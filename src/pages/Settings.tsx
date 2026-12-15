@@ -100,6 +100,22 @@ export function SettingsPanel({ currentUser, onSaved }: { currentUser: UserAccou
               value={settings.max_concurrency ?? 1}
               onChange={(value) => updateSettings({ ...settings, max_concurrency: Math.min(16, Math.max(1, Number(value) || 1)) })}
             />
+            <NumberInput
+              label="Max waiting requests per model"
+              description="When this many requests are already waiting for a model, new ones are refused with HTTP 429 so clients can retry later. 0 means no limit."
+              min={0}
+              max={1000}
+              value={settings.max_queue_length ?? 32}
+              onChange={(value) => updateSettings({ ...settings, max_queue_length: Math.min(1000, Math.max(0, Math.floor(Number(value) || 0))) })}
+            />
+            <NumberInput
+              label="Queue timeout (seconds)"
+              description="A request that waits longer than this for its model gives up with HTTP 503. 0 means wait forever."
+              min={0}
+              max={86400}
+              value={settings.queue_timeout_secs ?? 600}
+              onChange={(value) => updateSettings({ ...settings, queue_timeout_secs: Math.min(86400, Math.max(0, Math.floor(Number(value) || 0))) })}
+            />
             <TextInput
               label="MLX Python path"
               description="Optional override. On Apple Silicon, the app creates a private venv and installs mlx-lm automatically at startup."

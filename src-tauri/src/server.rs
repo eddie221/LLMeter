@@ -1212,7 +1212,7 @@ async fn chat_completions(
         Err(err) => {
             state
                 .runtime
-                .push_log(format!("< 400 ERROR  {}", truncate(&err, 160)))
+                .push_log(format!("< {} ERROR  {}", chat_error_status(&err).as_u16(), truncate(&err, 160)))
                 .await;
             let _ = state.db.add_log(&RequestLogRecord {
                 id: 0,
@@ -1226,11 +1226,11 @@ async fn chat_completions(
                 output_text: String::new(),
                 input_tokens: token_estimate(&input_text),
                 output_tokens: 0,
-                status_code: 400,
+                status_code: chat_error_status(&err).as_u16() as i64,
                 error_message: Some(err.clone()),
                 created_at: now_ts(),
             });
-            api_error(StatusCode::BAD_REQUEST, &err)
+            api_error(chat_error_status(&err), &err)
         }
     }
 }
@@ -1250,7 +1250,7 @@ enum StreamMsg {
 async fn sse_after_first(mut rx: tokio::sync::mpsc::UnboundedReceiver<StreamMsg>) -> Response {
     let first = match rx.recv().await {
         Some(StreamMsg::Data(first)) => first,
-        Some(StreamMsg::Error(err)) => return api_error(StatusCode::BAD_REQUEST, &err),
+        Some(StreamMsg::Error(err)) => return api_error(chat_error_status(&err), &err),
         None => {
             return api_error(StatusCode::INTERNAL_SERVER_ERROR, "The stream ended unexpectedly.")
         }
@@ -1276,6 +1276,18 @@ async fn sse_after_first(mut rx: tokio::sync::mpsc::UnboundedReceiver<StreamMsg>
         body,
     )
         .into_response()
+}
+
+/// HTTP status for a failed chat request: 429 when the model's queue is full, 503 when the
+/// request waited too long for a slot, 400 otherwise.
+fn chat_error_status(err: &str) -> StatusCode {
+    if err.starts_with(crate::model_runtime::QUEUE_FULL_ERROR) {
+        StatusCode::TOO_MANY_REQUESTS
+    } else if err.starts_with(crate::model_runtime::QUEUE_TIMEOUT_ERROR) {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::BAD_REQUEST
+    }
 }
 
 /// Write one public API request to the request log.
@@ -1433,12 +1445,12 @@ async fn openai_stream(
                 } else {
                     let _ = tx.send(StreamMsg::Error(err.clone()));
                 }
-                state.runtime.push_log(format!("< 400 ERROR  {}", truncate(&err, 160))).await;
+                state.runtime.push_log(format!("< {} ERROR  {}", chat_error_status(&err).as_u16(), truncate(&err, 160))).await;
                 let output = std::mem::take(&mut *partial.lock().unwrap());
                 let output_tokens = token_estimate(&output);
                 log_api_request(
                     &state.db, &auth, ENDPOINT, &model, input_text.clone(), output,
-                    token_estimate(&input_text), output_tokens, 400, Some(err),
+                    token_estimate(&input_text), output_tokens, chat_error_status(&err).as_u16() as i64, Some(err),
                 );
             }
             None => {
@@ -1561,7 +1573,18 @@ async fn embeddings(
         }
     };
 
-    let _slot = state.runtime.acquire_slot(&model).await;
+    let _slot = match state.runtime.acquire_slot(&model, state.db.get_settings().map(|s| s.queue_limits()).unwrap_or_default()).await {
+        Ok(slot) => slot,
+        Err(err) => {
+            let status = chat_error_status(&err);
+            state.runtime.push_log(format!("< {} ERROR  {err}", status.as_u16())).await;
+            log_api_request(
+                &state.db, &auth, "/v1/embeddings", &model, String::new(), String::new(),
+                0, 0, status.as_u16() as i64, Some(err.clone()),
+            );
+            return api_error(status, &err);
+        }
+    };
     let response = match state.client
         .post(&endpoint)
         .header("Content-Type", "application/json")
@@ -1834,7 +1857,7 @@ async fn anthropic_messages(
         Err(err) => {
             state
                 .runtime
-                .push_log(format!("< 400 ERROR  {}", truncate(&err, 160)))
+                .push_log(format!("< {} ERROR  {}", chat_error_status(&err).as_u16(), truncate(&err, 160)))
                 .await;
             let _ = state.db.add_log(&RequestLogRecord {
                 id: 0,
@@ -1848,11 +1871,11 @@ async fn anthropic_messages(
                 output_text: String::new(),
                 input_tokens: token_estimate(&input_text),
                 output_tokens: 0,
-                status_code: 400,
+                status_code: chat_error_status(&err).as_u16() as i64,
                 error_message: Some(err.clone()),
                 created_at: now_ts(),
             });
-            api_error(StatusCode::BAD_REQUEST, &err)
+            api_error(chat_error_status(&err), &err)
         }
     }
 }
@@ -2214,12 +2237,12 @@ async fn anthropic_stream(
                 } else {
                     let _ = tx.send(StreamMsg::Error(err.clone()));
                 }
-                state.runtime.push_log(format!("< 400 ERROR  {}", truncate(&err, 160))).await;
+                state.runtime.push_log(format!("< {} ERROR  {}", chat_error_status(&err).as_u16(), truncate(&err, 160))).await;
                 let output = std::mem::take(&mut *partial.lock().unwrap());
                 let output_tokens = token_estimate(&output);
                 log_api_request(
                     &state.db, &auth, ENDPOINT, &model, input_text.clone(), output,
-                    token_estimate(&input_text), output_tokens, 400, Some(err),
+                    token_estimate(&input_text), output_tokens, chat_error_status(&err).as_u16() as i64, Some(err),
                 );
             }
             None => {
@@ -2367,7 +2390,7 @@ async fn simple_chat(
         Err(err) => {
             state
                 .runtime
-                .push_log(format!("< 400 ERROR  {}", truncate(&err, 160)))
+                .push_log(format!("< {} ERROR  {}", chat_error_status(&err).as_u16(), truncate(&err, 160)))
                 .await;
             let _ = state.db.add_log(&RequestLogRecord {
                 id: 0,
@@ -2381,11 +2404,11 @@ async fn simple_chat(
                 output_text: String::new(),
                 input_tokens: 0,
                 output_tokens: 0,
-                status_code: 400,
+                status_code: chat_error_status(&err).as_u16() as i64,
                 error_message: Some(err.clone()),
                 created_at: now_ts(),
             });
-            api_error(StatusCode::BAD_REQUEST, &err)
+            api_error(chat_error_status(&err), &err)
         }
     }
 }
