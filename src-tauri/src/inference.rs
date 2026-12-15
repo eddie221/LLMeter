@@ -168,6 +168,23 @@ pub async fn run_chat_streaming(
     request: ChatCompletionRequest,
     on_delta: Option<DeltaCallback<'_>>,
 ) -> Result<InferenceResult, String> {
+    run_chat_with(db, runtime, request, on_delta, None).await
+}
+
+/// Called with every OpenAI `chat.completion.chunk` object the local model streams, with
+/// `model` already rewritten to the public model name. Used by the public streaming API so
+/// tool-call and reasoning deltas reach the client unchanged.
+pub type ChunkCallback<'a> = &'a (dyn Fn(&serde_json::Value) + Send + Sync);
+
+/// Like `run_chat_streaming`, but forwards raw stream chunks to `on_chunk` as well.
+/// Remote (Claude) models are not streamed and call neither callback.
+pub async fn run_chat_with(
+    db: &Db,
+    runtime: &ModelRuntime,
+    request: ChatCompletionRequest,
+    on_delta: Option<DeltaCallback<'_>>,
+    on_chunk: Option<ChunkCallback<'_>>,
+) -> Result<InferenceResult, String> {
     tracing::info!("run_chat entered");
     if request.model.trim().is_empty() {
         return Err("model is required".into());
@@ -245,7 +262,7 @@ pub async fn run_chat_streaming(
     let mut payload = runtime.prepare_chat_payload(&request.model, serde_json::to_value(&request).map_err(|e| e.to_string())?).await?;
     let t0 = std::time::Instant::now();
     let mut streamed: Option<ChatCompletionResponse> = None;
-    let body = if let Some(on_delta) = on_delta {
+    let body = if on_delta.is_some() || on_chunk.is_some() {
         payload["stream"] = serde_json::json!(true);
         payload["stream_options"] = serde_json::json!({ "include_usage": true });
         let response = runtime.client
@@ -263,7 +280,7 @@ pub async fn run_chat_streaming(
                 body
             });
         }
-        streamed = Some(read_chat_stream(response, &request.model, on_delta).await?);
+        streamed = Some(read_chat_stream(response, &request.model, on_delta, on_chunk).await?);
         String::new()
     } else {
         let response = runtime.client
@@ -335,10 +352,12 @@ pub async fn run_chat_streaming(
 async fn read_chat_stream(
     mut response: reqwest::Response,
     model: &str,
-    on_delta: DeltaCallback<'_>,
+    on_delta: Option<DeltaCallback<'_>>,
+    on_chunk: Option<ChunkCallback<'_>>,
 ) -> Result<ChatCompletionResponse, String> {
     let mut pending: Vec<u8> = Vec::new();
     let mut text = String::new();
+    let mut tool_calls: Vec<serde_json::Value> = Vec::new();
     let mut finish_reason: Option<String> = None;
     let mut usage: Option<ChatUsage> = None;
     let mut id = String::new();
@@ -356,7 +375,11 @@ async fn read_chat_stream(
             if data == "[DONE]" {
                 break 'stream;
             }
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else { continue };
+            let Ok(mut value) = serde_json::from_str::<serde_json::Value>(data) else { continue };
+            if let Some(on_chunk) = on_chunk {
+                value["model"] = serde_json::json!(model);
+                on_chunk(&value);
+            }
             if id.is_empty() {
                 if let Some(v) = value["id"].as_str() {
                     id = v.to_string();
@@ -366,7 +389,14 @@ async fn read_chat_stream(
                 if let Some(delta) = choice["delta"]["content"].as_str() {
                     if !delta.is_empty() {
                         text.push_str(delta);
-                        on_delta(delta);
+                        if let Some(on_delta) = on_delta {
+                            on_delta(delta);
+                        }
+                    }
+                }
+                if let Some(calls) = choice["delta"]["tool_calls"].as_array() {
+                    for call in calls {
+                        merge_tool_call_delta(&mut tool_calls, call);
                     }
                 }
                 if let Some(reason) = choice["finish_reason"].as_str() {
@@ -382,6 +412,10 @@ async fn read_chat_stream(
             }
         }
     }
+    let mut message = ChatMessage::new("assistant", ChatMessageContent::Text(text));
+    if !tool_calls.is_empty() {
+        message.tool_calls = Some(tool_calls);
+    }
     Ok(ChatCompletionResponse {
         id,
         object: "chat.completion".into(),
@@ -389,11 +423,40 @@ async fn read_chat_stream(
         model: model.to_string(),
         choices: vec![ChatChoice {
             index: 0,
-            message: ChatMessage::new("assistant", ChatMessageContent::Text(text)),
+            message,
             finish_reason,
         }],
         usage,
     })
+}
+
+/// Fold one streamed `delta.tool_calls[]` entry into the complete calls collected so far.
+/// The first fragment of a call carries its `id`, `type` and `function.name`; later
+/// fragments for the same `index` only append to `function.arguments`.
+fn merge_tool_call_delta(calls: &mut Vec<serde_json::Value>, delta: &serde_json::Value) {
+    let index = delta["index"].as_u64().unwrap_or(calls.len() as u64) as usize;
+    while calls.len() <= index {
+        calls.push(serde_json::json!({
+            "id": "",
+            "type": "function",
+            "function": { "name": "", "arguments": "" }
+        }));
+    }
+    let call = &mut calls[index];
+    if let Some(id) = delta["id"].as_str() {
+        call["id"] = serde_json::json!(id);
+    }
+    if let Some(kind) = delta["type"].as_str() {
+        call["type"] = serde_json::json!(kind);
+    }
+    if let Some(name) = delta["function"]["name"].as_str() {
+        let joined = format!("{}{}", call["function"]["name"].as_str().unwrap_or(""), name);
+        call["function"]["name"] = serde_json::json!(joined);
+    }
+    if let Some(args) = delta["function"]["arguments"].as_str() {
+        let joined = format!("{}{}", call["function"]["arguments"].as_str().unwrap_or(""), args);
+        call["function"]["arguments"] = serde_json::json!(joined);
+    }
 }
 
 /// Convert OpenAI-style message content to the format Anthropic's Messages API expects.
@@ -603,5 +666,28 @@ impl PipeSome for String {
         } else {
             Some(self)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streamed_tool_call_fragments_fold_into_complete_calls() {
+        let mut calls = Vec::new();
+        for delta in [
+            serde_json::json!({"index":0,"id":"call_1","type":"function","function":{"name":"get_weather","arguments":""}}),
+            serde_json::json!({"index":0,"function":{"arguments":"{\"city\":"}}),
+            serde_json::json!({"index":1,"id":"call_2","type":"function","function":{"name":"now","arguments":"{}"}}),
+            serde_json::json!({"index":0,"function":{"arguments":"\"Taipei\"}"}}),
+        ] {
+            merge_tool_call_delta(&mut calls, &delta);
+        }
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0]["id"], "call_1");
+        assert_eq!(calls[0]["function"]["name"], "get_weather");
+        assert_eq!(calls[0]["function"]["arguments"], "{\"city\":\"Taipei\"}");
+        assert_eq!(calls[1]["function"]["name"], "now");
     }
 }

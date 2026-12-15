@@ -1,6 +1,9 @@
 use crate::auth::{now_ts, token_estimate};
 use crate::db::{AuthContext, Db};
-use crate::inference::{run_chat, ChatCompletionRequest, ChatMessage, ChatMessageContent};
+use crate::inference::{
+    run_chat, run_chat_with, ChatCompletionRequest, ChatCompletionResponse, ChatMessage,
+    ChatMessageContent,
+};
 use crate::model_runtime::ModelRuntime;
 use crate::types::{
     ChatGroupRecord, ChatSessionRecord, CreateUserRequest, LoginRequest, ModelLoadSettings,
@@ -1091,10 +1094,22 @@ async fn list_models(State(state): State<ApiState>, headers: HeaderMap) -> Respo
     }
 }
 
+/// `POST /v1/chat/completions` body: the request forwarded to the model, plus the
+/// OpenAI streaming switches that LLMeter handles itself.
+#[derive(Debug, Deserialize)]
+struct OpenAiChatBody {
+    #[serde(flatten)]
+    request: ChatCompletionRequest,
+    #[serde(default)]
+    stream: Option<bool>,
+    #[serde(default)]
+    stream_options: Option<serde_json::Value>,
+}
+
 async fn chat_completions(
     State(state): State<ApiState>,
     headers: HeaderMap,
-    payload: Result<Json<ChatCompletionRequest>, JsonRejection>,
+    payload: Result<Json<OpenAiChatBody>, JsonRejection>,
 ) -> Response {
     if let Err(resp) = require_api_server_running(&state.server) {
         return resp;
@@ -1104,8 +1119,15 @@ async fn chat_completions(
         Err(resp) => return resp,
     };
 
-    let payload = match payload {
-        Ok(Json(payload)) => payload,
+    let (payload, stream, include_usage) = match payload {
+        Ok(Json(body)) => {
+            let include_usage = body
+                .stream_options
+                .as_ref()
+                .and_then(|options| options["include_usage"].as_bool())
+                .unwrap_or(false);
+            (body.request, body.stream == Some(true), include_usage)
+        }
         Err(err) => {
             let message = format!("Invalid chat completions request body: {err}");
             let _ = state.db.add_log(&RequestLogRecord {
@@ -1152,6 +1174,9 @@ async fn chat_completions(
         .map(|msg| format!("{}: {}", msg.role, msg.content.to_log_text()))
         .collect::<Vec<_>>()
         .join("\n");
+    if stream {
+        return openai_stream(state, auth, payload, input_text, include_usage).await;
+    }
     let result = run_chat(&state.db, &state.runtime, payload).await;
     match result {
         Ok(result) => {
@@ -1208,6 +1233,227 @@ async fn chat_completions(
             api_error(StatusCode::BAD_REQUEST, &err)
         }
     }
+}
+
+/// One message from a streaming request's worker task to its HTTP response.
+enum StreamMsg {
+    /// Ready-to-send SSE text.
+    Data(String),
+    /// The request failed before anything was streamed; answer with a normal JSON error.
+    Error(String),
+}
+
+/// Turn a worker's messages into a response. Waits for the first message so a request that
+/// fails before generating (unknown model, bad parameters) still gets a JSON error with a
+/// 4xx status; after that the response is an SSE stream. If the client disconnects, `rx`
+/// is dropped and the worker sees its sender close.
+async fn sse_after_first(mut rx: tokio::sync::mpsc::UnboundedReceiver<StreamMsg>) -> Response {
+    let first = match rx.recv().await {
+        Some(StreamMsg::Data(first)) => first,
+        Some(StreamMsg::Error(err)) => return api_error(StatusCode::BAD_REQUEST, &err),
+        None => {
+            return api_error(StatusCode::INTERNAL_SERVER_ERROR, "The stream ended unexpectedly.")
+        }
+    };
+    let rest = futures_util::stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await? {
+                StreamMsg::Data(data) => return Some((Ok::<_, std::convert::Infallible>(data), rx)),
+                StreamMsg::Error(_) => continue,
+            }
+        }
+    });
+    let body = axum::body::Body::from_stream(futures_util::StreamExt::chain(
+        futures_util::stream::once(async move { Ok::<_, std::convert::Infallible>(first) }),
+        rest,
+    ));
+    (
+        [
+            (header::CONTENT_TYPE, "text/event-stream"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::HeaderName::from_static("x-accel-buffering"), "no"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+/// Write one public API request to the request log.
+#[allow(clippy::too_many_arguments)]
+fn log_api_request(
+    db: &Db,
+    auth: &AuthContext,
+    endpoint: &str,
+    model: &str,
+    input_text: String,
+    output_text: String,
+    input_tokens: i64,
+    output_tokens: i64,
+    status_code: i64,
+    error_message: Option<String>,
+) {
+    let _ = db.add_log(&RequestLogRecord {
+        id: 0,
+        user_id: auth.user_id,
+        display_name: None,
+        username: None,
+        api_key_prefix: auth.api_key_prefix.clone(),
+        endpoint: endpoint.into(),
+        model: Some(model.to_string()),
+        input_text,
+        output_text,
+        input_tokens,
+        output_tokens,
+        status_code,
+        error_message,
+        created_at: now_ts(),
+    });
+}
+
+fn ok_log_line(input_tokens: i64, output_tokens: i64, time_ms: i64) -> String {
+    format!(
+        "< 200 OK  in={} out={} total={}  {}ms  {:.1} tok/s",
+        input_tokens,
+        output_tokens,
+        input_tokens + output_tokens,
+        time_ms,
+        if time_ms > 0 { output_tokens as f64 * 1000.0 / time_ms as f64 } else { 0.0 }
+    )
+}
+
+/// The status logged when the client hangs up before the reply is finished (nginx's
+/// "client closed request").
+const CLIENT_CLOSED_STATUS: i64 = 499;
+
+/// OpenAI `chat.completion.chunk` objects for a reply that was not streamed token by
+/// token (remote Claude models), so a streaming client still gets a valid stream.
+fn openai_chunks_from_response(
+    response: &ChatCompletionResponse,
+    include_usage: bool,
+) -> Vec<serde_json::Value> {
+    let choice = response.choices.first();
+    let mut delta = json!({
+        "role": "assistant",
+        "content": choice.map(|c| c.message.content.to_log_text()).unwrap_or_default(),
+    });
+    if let Some(calls) = choice.and_then(|c| c.message.tool_calls.as_ref()) {
+        let calls: Vec<serde_json::Value> = calls
+            .iter()
+            .enumerate()
+            .map(|(index, call)| {
+                let mut call = call.clone();
+                call["index"] = json!(index);
+                call
+            })
+            .collect();
+        delta["tool_calls"] = json!(calls);
+    }
+    let base = |choices: serde_json::Value| {
+        json!({
+            "id": response.id,
+            "object": "chat.completion.chunk",
+            "created": response.created,
+            "model": response.model,
+            "choices": choices,
+        })
+    };
+    let mut chunks = vec![base(json!([{
+        "index": 0,
+        "delta": delta,
+        "finish_reason": choice.and_then(|c| c.finish_reason.clone()).unwrap_or_else(|| "stop".into()),
+    }]))];
+    if include_usage {
+        let mut usage_chunk = base(json!([]));
+        usage_chunk["usage"] = json!(response.usage);
+        chunks.push(usage_chunk);
+    }
+    chunks
+}
+
+/// Streaming `POST /v1/chat/completions` (`"stream": true`): forwards the model's
+/// `chat.completion.chunk`s as they arrive and ends with `data: [DONE]`. The usage chunk is
+/// sent only when the client asked for it with `stream_options.include_usage`.
+async fn openai_stream(
+    state: ApiState,
+    auth: AuthContext,
+    request: ChatCompletionRequest,
+    input_text: String,
+    include_usage: bool,
+) -> Response {
+    const ENDPOINT: &str = "/v1/chat/completions";
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<StreamMsg>();
+    tokio::spawn(async move {
+        let model = request.model.clone();
+        let sent = std::sync::atomic::AtomicBool::new(false);
+        let partial = Mutex::new(String::new());
+        let chunk_tx = tx.clone();
+        let on_chunk = |chunk: &serde_json::Value| {
+            let usage_only = chunk["choices"].as_array().is_some_and(|c| c.is_empty());
+            if usage_only && !include_usage {
+                return;
+            }
+            let mut chunk = chunk.clone();
+            if !include_usage {
+                if let Some(object) = chunk.as_object_mut() {
+                    object.remove("usage");
+                }
+            }
+            sent.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = chunk_tx.send(StreamMsg::Data(sse_event(chunk)));
+        };
+        let on_delta = |delta: &str| partial.lock().unwrap().push_str(delta);
+        let outcome = tokio::select! {
+            result = run_chat_with(&state.db, &state.runtime, request, Some(&on_delta), Some(&on_chunk)) => Some(result),
+            _ = tx.closed() => None,
+        };
+        let sent = sent.load(std::sync::atomic::Ordering::SeqCst);
+        match outcome {
+            Some(Ok(result)) => {
+                if !sent {
+                    for chunk in openai_chunks_from_response(&result.response, include_usage) {
+                        let _ = tx.send(StreamMsg::Data(sse_event(chunk)));
+                    }
+                }
+                let _ = tx.send(StreamMsg::Data("data: [DONE]\n\n".into()));
+                state
+                    .runtime
+                    .push_log(ok_log_line(result.input_tokens, result.output_tokens, result.time_ms))
+                    .await;
+                log_api_request(
+                    &state.db, &auth, ENDPOINT, &model, result.input_text, result.output_text,
+                    result.input_tokens, result.output_tokens, 200, None,
+                );
+            }
+            Some(Err(err)) => {
+                if sent {
+                    let _ = tx.send(StreamMsg::Data(sse_event(json!({
+                        "error": { "message": err, "type": "server_error" }
+                    }))));
+                    let _ = tx.send(StreamMsg::Data("data: [DONE]\n\n".into()));
+                } else {
+                    let _ = tx.send(StreamMsg::Error(err.clone()));
+                }
+                state.runtime.push_log(format!("< 400 ERROR  {}", truncate(&err, 160))).await;
+                let output = std::mem::take(&mut *partial.lock().unwrap());
+                let output_tokens = token_estimate(&output);
+                log_api_request(
+                    &state.db, &auth, ENDPOINT, &model, input_text.clone(), output,
+                    token_estimate(&input_text), output_tokens, 400, Some(err),
+                );
+            }
+            None => {
+                state.runtime.push_log("< 499 client disconnected, generation stopped".into()).await;
+                let output = std::mem::take(&mut *partial.lock().unwrap());
+                let output_tokens = token_estimate(&output);
+                log_api_request(
+                    &state.db, &auth, ENDPOINT, &model, input_text.clone(), output,
+                    token_estimate(&input_text), output_tokens, CLIENT_CLOSED_STATUS,
+                    Some("Client disconnected before the reply finished.".into()),
+                );
+            }
+        }
+    });
+    sse_after_first(rx).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -1523,6 +1769,10 @@ async fn anthropic_messages(
             .and_then(anthropic_tool_choice_to_openai),
     };
 
+    if payload.stream == Some(true) {
+        return anthropic_stream(state, auth, completion_request, input_text).await;
+    }
+
     match run_chat(&state.db, &state.runtime, completion_request).await {
         Ok(result) => {
             state
@@ -1559,15 +1809,7 @@ async fn anthropic_messages(
                 .and_then(|choice| choice.message.tool_calls.as_deref())
                 .map(openai_tool_calls_to_anthropic)
                 .unwrap_or_default();
-            if payload.stream == Some(true) {
-                anthropic_stream_response(
-                    &model,
-                    &result.output_text,
-                    &tool_blocks,
-                    result.input_tokens,
-                    result.output_tokens,
-                )
-            } else {
+            {
                 let mut content = Vec::new();
                 if !result.output_text.is_empty() || tool_blocks.is_empty() {
                     content.push(json!({ "type": "text", "text": result.output_text }));
@@ -1779,15 +2021,17 @@ fn openai_tool_calls_to_anthropic(tool_calls: &[serde_json::Value]) -> Vec<serde
         .collect()
 }
 
-fn anthropic_stream_response(
-    model: &str,
-    output_text: &str,
-    tool_blocks: &[serde_json::Value],
-    input_tokens: i64,
-    output_tokens: i64,
-) -> Response {
-    let id = format!("msg_{}", now_ts());
-    let mut events = vec![(
+type AnthropicEvent = (&'static str, serde_json::Value);
+
+fn anthropic_sse(events: &[AnthropicEvent]) -> String {
+    events
+        .iter()
+        .map(|(event, data)| format!("event: {event}\ndata: {data}\n\n"))
+        .collect()
+}
+
+fn anthropic_message_start(id: &str, model: &str, input_tokens: i64) -> AnthropicEvent {
+    (
         "message_start",
         json!({
             "type": "message_start",
@@ -1802,26 +2046,47 @@ fn anthropic_stream_response(
                 "usage": { "input_tokens": input_tokens, "output_tokens": 0 }
             }
         }),
-    )];
+    )
+}
 
+fn anthropic_text_block_start(index: usize) -> AnthropicEvent {
+    (
+        "content_block_start",
+        json!({
+            "type": "content_block_start",
+            "index": index,
+            "content_block": { "type": "text", "text": "" }
+        }),
+    )
+}
+
+fn anthropic_text_delta(index: usize, text: &str) -> AnthropicEvent {
+    (
+        "content_block_delta",
+        json!({
+            "type": "content_block_delta",
+            "index": index,
+            "delta": { "type": "text_delta", "text": text }
+        }),
+    )
+}
+
+/// Events after the streamed text: close the text block (or send the whole text when
+/// nothing was streamed), then each tool_use block, then `message_delta` and `message_stop`.
+fn anthropic_tail_events(
+    text_already_open: bool,
+    output_text: &str,
+    tool_blocks: &[serde_json::Value],
+    input_tokens: i64,
+    output_tokens: i64,
+) -> Vec<AnthropicEvent> {
+    let mut events = Vec::new();
     let mut index = 0;
-    if !output_text.is_empty() || tool_blocks.is_empty() {
-        events.push((
-            "content_block_start",
-            json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": { "type": "text", "text": "" }
-            }),
-        ));
-        events.push((
-            "content_block_delta",
-            json!({
-                "type": "content_block_delta",
-                "index": index,
-                "delta": { "type": "text_delta", "text": output_text }
-            }),
-        ));
+    if text_already_open || !output_text.is_empty() || tool_blocks.is_empty() {
+        if !text_already_open {
+            events.push(anthropic_text_block_start(index));
+            events.push(anthropic_text_delta(index, output_text));
+        }
         events.push((
             "content_block_stop",
             json!({ "type": "content_block_stop", "index": index }),
@@ -1862,26 +2127,114 @@ fn anthropic_stream_response(
         index += 1;
     }
 
-    let stop_reason = if tool_blocks.is_empty() {
-        "end_turn"
-    } else {
-        "tool_use"
-    };
     events.push((
         "message_delta",
         json!({
             "type": "message_delta",
-            "delta": { "stop_reason": stop_reason, "stop_sequence": null },
-            "usage": { "output_tokens": output_tokens }
+            "delta": {
+                "stop_reason": if tool_blocks.is_empty() { "end_turn" } else { "tool_use" },
+                "stop_sequence": null
+            },
+            "usage": { "input_tokens": input_tokens, "output_tokens": output_tokens }
         }),
     ));
     events.push(("message_stop", json!({ "type": "message_stop" })));
+    events
+}
 
-    let body = events
-        .into_iter()
-        .map(|(event, data)| format!("event: {event}\ndata: {data}\n\n"))
-        .collect::<String>();
-    ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
+/// Streaming `POST /v1/messages` (`"stream": true`): text is sent as `text_delta` events
+/// while the model generates; tool calls follow as complete `tool_use` blocks at the end.
+async fn anthropic_stream(
+    state: ApiState,
+    auth: AuthContext,
+    request: ChatCompletionRequest,
+    input_text: String,
+) -> Response {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const ENDPOINT: &str = "/v1/messages";
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<StreamMsg>();
+    tokio::spawn(async move {
+        let model = request.model.clone();
+        let id = crate::auth::generate_secret("msg_");
+        let text_open = AtomicBool::new(false);
+        let partial = Mutex::new(String::new());
+        let delta_tx = tx.clone();
+        let on_delta = |delta: &str| {
+            partial.lock().unwrap().push_str(delta);
+            let mut events = Vec::new();
+            if !text_open.swap(true, Ordering::SeqCst) {
+                // The prompt size is only known at the end; message_delta repeats it.
+                events.push(anthropic_message_start(&id, &model, 0));
+                events.push(anthropic_text_block_start(0));
+            }
+            events.push(anthropic_text_delta(0, delta));
+            let _ = delta_tx.send(StreamMsg::Data(anthropic_sse(&events)));
+        };
+        let outcome = tokio::select! {
+            result = run_chat_with(&state.db, &state.runtime, request, Some(&on_delta), None) => Some(result),
+            _ = tx.closed() => None,
+        };
+        let started = text_open.load(Ordering::SeqCst);
+        match outcome {
+            Some(Ok(result)) => {
+                let tool_blocks = result
+                    .response
+                    .choices
+                    .first()
+                    .and_then(|choice| choice.message.tool_calls.as_deref())
+                    .map(openai_tool_calls_to_anthropic)
+                    .unwrap_or_default();
+                let mut events = Vec::new();
+                if !started {
+                    events.push(anthropic_message_start(&id, &model, result.input_tokens));
+                }
+                events.extend(anthropic_tail_events(
+                    started,
+                    &result.output_text,
+                    &tool_blocks,
+                    result.input_tokens,
+                    result.output_tokens,
+                ));
+                let _ = tx.send(StreamMsg::Data(anthropic_sse(&events)));
+                state
+                    .runtime
+                    .push_log(ok_log_line(result.input_tokens, result.output_tokens, result.time_ms))
+                    .await;
+                log_api_request(
+                    &state.db, &auth, ENDPOINT, &model, result.input_text, result.output_text,
+                    result.input_tokens, result.output_tokens, 200, None,
+                );
+            }
+            Some(Err(err)) => {
+                if started {
+                    let _ = tx.send(StreamMsg::Data(anthropic_sse(&[(
+                        "error",
+                        json!({ "type": "error", "error": { "type": "api_error", "message": err } }),
+                    )])));
+                } else {
+                    let _ = tx.send(StreamMsg::Error(err.clone()));
+                }
+                state.runtime.push_log(format!("< 400 ERROR  {}", truncate(&err, 160))).await;
+                let output = std::mem::take(&mut *partial.lock().unwrap());
+                let output_tokens = token_estimate(&output);
+                log_api_request(
+                    &state.db, &auth, ENDPOINT, &model, input_text.clone(), output,
+                    token_estimate(&input_text), output_tokens, 400, Some(err),
+                );
+            }
+            None => {
+                state.runtime.push_log("< 499 client disconnected, generation stopped".into()).await;
+                let output = std::mem::take(&mut *partial.lock().unwrap());
+                let output_tokens = token_estimate(&output);
+                log_api_request(
+                    &state.db, &auth, ENDPOINT, &model, input_text.clone(), output,
+                    token_estimate(&input_text), output_tokens, CLIENT_CLOSED_STATUS,
+                    Some("Client disconnected before the reply finished.".into()),
+                );
+            }
+        }
+    });
+    sse_after_first(rx).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -2429,5 +2782,51 @@ mod anthropic_tool_tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].content.to_log_text(), "hello");
         assert!(out[0].tool_calls.is_none());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn response(text: &str, tool_calls: Option<Vec<serde_json::Value>>) -> ChatCompletionResponse {
+        let mut message = ChatMessage::new("assistant", ChatMessageContent::text(text.to_string()));
+        message.tool_calls = tool_calls;
+        serde_json::from_value(json!({
+            "id": "r1", "object": "chat.completion", "created": 1, "model": "m",
+            "choices": [{ "index": 0, "message": message, "finish_reason": "stop" }],
+            "usage": { "prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5 }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn unstreamed_reply_becomes_one_chunk_plus_optional_usage() {
+        let calls = vec![json!({"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}})];
+        let chunks = openai_chunks_from_response(&response("hi", Some(calls)), false);
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0]["object"], "chat.completion.chunk");
+        assert_eq!(chunks[0]["choices"][0]["delta"]["content"], "hi");
+        assert_eq!(chunks[0]["choices"][0]["delta"]["tool_calls"][0]["index"], 0);
+
+        let chunks = openai_chunks_from_response(&response("hi", None), true);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[1]["choices"], json!([]));
+        assert_eq!(chunks[1]["usage"]["total_tokens"], 5);
+    }
+
+    #[test]
+    fn anthropic_tail_closes_streamed_text_or_sends_it_whole() {
+        let names = |events: &[AnthropicEvent]| events.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+        // Text already streamed: only close it.
+        let tail = anthropic_tail_events(true, "abc", &[], 1, 2);
+        assert_eq!(names(&tail), ["content_block_stop", "message_delta", "message_stop"]);
+        // Nothing streamed: send the text, then a tool_use block at the next index.
+        let tool = json!({"type":"tool_use","id":"t1","name":"f","input":{"a":1}});
+        let tail = anthropic_tail_events(false, "abc", &[tool], 1, 2);
+        assert_eq!(tail[1].1["delta"]["text"], "abc");
+        assert_eq!(tail[3].1["index"], 1);
+        assert_eq!(tail[3].1["content_block"]["type"], "tool_use");
+        assert_eq!(tail[6].1["delta"]["stop_reason"], "tool_use");
     }
 }
