@@ -1,0 +1,26 @@
+/* Skills page */
+.skillEditorInput textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+}
+.skillCard {
+  background: var(--panel);
+}
+.skillHeader {
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  text-align: left;
+}
+.skillDesc {
+  margin: 4px 0 0 22px;
+}
+.skillBody {
+  border-top: 1px solid var(--line-soft);
+  margin-top: 12px;
+  padding-top: 8px;
+}

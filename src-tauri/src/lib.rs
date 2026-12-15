@@ -4,7 +4,6 @@ pub mod cli;
 mod db;
 mod inference;
 mod llama_bundle;
-mod mcp;
 mod model_runtime;
 mod mlx_env;
 mod runtime_backend;
@@ -1573,69 +1572,20 @@ async fn chat(
     params: Option<InferenceParams>,
     user_id: i64,
     request_id: Option<String>,
-    use_tools: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     let emit_id = request_id.clone();
-    let delta_app = app.clone();
     let on_delta = move |delta: &str| {
         if let Some(id) = &emit_id {
-            let _ = delta_app.emit("chat-delta", serde_json::json!({ "request_id": id, "delta": delta }));
-        }
-    };
-    let tool_id = request_id.clone();
-    let on_tool = move |event: &serde_json::Value| {
-        if let Some(id) = &tool_id {
-            let _ = app.emit("chat-tool", serde_json::json!({ "request_id": id, "event": event }));
+            let _ = app.emit("chat-delta", serde_json::json!({ "request_id": id, "delta": delta }));
         }
     };
     crate::chat_service::run_app_chat(
         &state.db,
         &state.runtime,
-        crate::chat_service::AppChatRequest {
-            user_id,
-            model,
-            messages,
-            params,
-            request_id,
-            source: "desktop",
-            use_tools: use_tools.unwrap_or(false),
-        },
-        crate::chat_service::ChatCallbacks { on_delta: &on_delta, on_tool: &on_tool },
+        crate::chat_service::AppChatRequest { user_id, model, messages, params, request_id, source: "desktop" },
+        &on_delta,
     )
     .await
-}
-
-#[tauri::command]
-fn get_mcp_config(state: State<'_, AppState>, requester_role: String) -> Result<String, String> {
-    require_admin(&requester_role)?;
-    state.db.get_mcp_config()
-}
-
-#[tauri::command]
-fn save_mcp_config(state: State<'_, AppState>, config: String, requester_role: String) -> Result<String, String> {
-    require_admin(&requester_role)?;
-    tracing::info!("save_mcp_config called");
-    state.db.save_mcp_config(&config)
-}
-
-/// Reconnects one MCP server (or all with `name` None) and returns the new status.
-#[tauri::command]
-async fn mcp_reconnect(
-    state: State<'_, AppState>,
-    name: Option<String>,
-    requester_role: String,
-) -> Result<Vec<crate::mcp::McpServerStatus>, String> {
-    require_admin(&requester_role)?;
-    match name {
-        Some(name) => state.runtime.mcp.disconnect(&name).await,
-        None => state.runtime.mcp.shutdown().await,
-    }
-    let runtime = state.runtime.clone();
-    let log = move |line: String| {
-        let runtime = runtime.clone();
-        tokio::spawn(async move { runtime.push_log(line).await });
-    };
-    state.runtime.mcp.status(&state.db, &log).await
 }
 
 #[tauri::command]
@@ -1658,21 +1608,6 @@ fn save_skill(
 fn delete_skill(state: State<'_, AppState>, id: i64, requester_role: String) -> Result<(), String> {
     require_admin(&requester_role)?;
     state.db.delete_skill(id)
-}
-
-/// Connects to the enabled MCP servers and lists their tools.
-#[tauri::command]
-async fn mcp_status(
-    state: State<'_, AppState>,
-    requester_role: String,
-) -> Result<Vec<crate::mcp::McpServerStatus>, String> {
-    require_admin(&requester_role)?;
-    let runtime = state.runtime.clone();
-    let log = move |line: String| {
-        let runtime = runtime.clone();
-        tokio::spawn(async move { runtime.push_log(line).await });
-    };
-    state.runtime.mcp.status(&state.db, &log).await
 }
 
 #[tauri::command]
@@ -1855,10 +1790,6 @@ pub fn run() {
             get_system_memory,
             cancel_download,
             cancel_chat,
-            get_mcp_config,
-            save_mcp_config,
-            mcp_status,
-            mcp_reconnect,
             list_skills,
             save_skill,
             delete_skill,

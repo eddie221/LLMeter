@@ -125,7 +125,6 @@ impl Db {
         let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN inference_defaults TEXT;");
         let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN mlx_python_path TEXT;");
         let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN max_concurrency INTEGER;");
-        let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN mcp_servers TEXT;");
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS skills (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -856,27 +855,6 @@ impl Db {
             )
             .map_err(|err| err.to_string())?;
         self.get_settings()
-    }
-
-    /// The MCP server configuration as the admin wrote it (Claude Desktop `mcpServers`
-    /// JSON). Empty when none is set.
-    pub fn get_mcp_config(&self) -> Result<String, String> {
-        self.connect()?
-            .query_row("SELECT mcp_servers FROM settings WHERE id = 1", [], |row| {
-                row.get::<_, Option<String>>(0)
-            })
-            .map(|text| text.unwrap_or_default())
-            .map_err(|err| err.to_string())
-    }
-
-    /// Store the MCP configuration after checking that it parses.
-    pub fn save_mcp_config(&self, text: &str) -> Result<String, String> {
-        crate::mcp::parse_config(text)?;
-        let stored = if text.trim().is_empty() { None } else { Some(text.to_string()) };
-        self.connect()?
-            .execute("UPDATE settings SET mcp_servers = ?1 WHERE id = 1", params![stored])
-            .map_err(|err| err.to_string())?;
-        self.get_mcp_config()
     }
 
     pub fn list_skills(&self) -> Result<Vec<crate::skills::SkillRecord>, String> {

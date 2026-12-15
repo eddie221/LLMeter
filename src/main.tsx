@@ -31,14 +31,14 @@ import { AdminPage } from './pages/Admin';
 import { CliPage } from './pages/Cli';
 import { ProfilePage } from './pages/Profile';
 import { ApplicationSettingsPage } from './pages/Settings';
-import { ToolsPage } from './pages/Tools';
+import { SkillsPage } from './pages/Skills';
 
 const navPageIcons: Record<Page, string> = {
   dashboard: 'bi-bar-chart-line',
   chat: 'bi-chat-dots',
   models: 'bi-cpu',
   logs: 'bi-terminal',
-  tools: 'bi-tools',
+  skills: 'bi-journal-text',
   admin: 'bi-people',
   cli: 'bi-book',
   profile: 'bi-person-circle',
@@ -97,7 +97,7 @@ function App() {
 function Shell({ currentUser, page, setPage, onLogout, onUpdateUser }: { currentUser: UserAccount; page: Page; setPage: (page: Page) => void; onLogout: () => void; onUpdateUser: (u: UserAccount) => void }) {
   // The browser UI is for using and viewing; user admin, the CLI guide and settings stay in the desktop app.
   const showAdminPages = currentUser.role === 'admin' && !isWeb;
-  const mainNavPages: Page[] = ['dashboard', 'models', 'chat', 'logs', 'tools', ...(showAdminPages ? ['admin' as Page, 'cli' as Page] : [])];
+  const mainNavPages: Page[] = ['dashboard', 'models', 'chat', 'logs', 'skills', ...(showAdminPages ? ['admin' as Page, 'cli' as Page] : [])];
   const [collapsed, setCollapsed] = useState(false);
   // On narrow screens the sidebar becomes a slide-in drawer behind a top bar.
   const isCompact = useIsCompact();
@@ -195,7 +195,7 @@ function PageView({ page, currentUser, setPage, onUpdateUser, serverStatus, setS
   if (page === 'logs') return <LogsPage currentUser={currentUser} />;
   if (page === 'admin') return currentUser.role === 'admin' ? <AdminPage currentUser={currentUser} /> : <ErrorCard message="Admin access required." />;
   if (page === 'cli') return <CliPage />;
-  if (page === 'tools') return <ToolsPage currentUser={currentUser} />;
+  if (page === 'skills') return <SkillsPage currentUser={currentUser} />;
   if (page === 'profile') return <ProfilePage currentUser={currentUser} onUpdateUser={onUpdateUser} />;
   if (page === 'settings') return currentUser.role === 'admin' ? <ApplicationSettingsPage currentUser={currentUser} /> : <ErrorCard message="Admin access required." />;
   return <DashboardPage currentUser={currentUser} />;

@@ -39,8 +39,6 @@ pub struct ModelRuntime {
     last_used: Arc<Mutex<HashMap<String, std::time::Instant>>>,
     logs: Arc<Mutex<Vec<String>>>,
     pub client: reqwest::Client,
-    /// Connections to the MCP servers configured in Settings, shared by every chat.
-    pub mcp: crate::mcp::McpManager,
 }
 
 impl Default for ModelRuntime {
@@ -54,7 +52,6 @@ impl Default for ModelRuntime {
             last_used: Arc::new(Mutex::new(HashMap::new())),
             logs: Arc::new(Mutex::new(Vec::new())),
             client: reqwest::Client::new(),
-            mcp: crate::mcp::McpManager::new(),
         }
     }
 }
@@ -498,7 +495,6 @@ impl ModelRuntime {
     /// Kills every loaded model process, even ones mid-request. For shutdown only: unlike
     /// `eject_model`, it never refuses because a model is busy, so nothing is left running.
     pub async fn shutdown_all(&self) {
-        self.mcp.shutdown().await;
         let mut loaded: Vec<LoadedModel> =
             self.inner.lock().await.drain().map(|(_, loaded)| loaded).collect();
         self.last_used.lock().await.clear();

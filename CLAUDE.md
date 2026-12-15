@@ -23,8 +23,9 @@ cd src-tauri && cargo build  # also builds the `llmeter` CLI/daemon binary
   - `lib.rs` – Tauri commands and app state. `cli.rs` – admin CLI and the `--daemon-worker` headless server.
   - `server.rs` – axum API: `/v1/*` and `/api/v1/*` (public API), `/web/*` (browser UI), and the embedded web UI as fallback.
   - `model_runtime.rs` – loads/ejects model processes, per-model request queue. `runtime_backend.rs` – builds the llama-server / mlx-lm command lines.
-  - `inference.rs` – talks to the model process (streaming and non-streaming). `chat_service.rs` – the in-app chat flow shared by desktop and web, including the MCP tool-call loop.
-  - `mcp.rs` – MCP client (stdio + Streamable HTTP). Config is Claude Desktop `mcpServers` JSON in `settings.mcp_servers`; the manager lives in `ModelRuntime::mcp` and reconnects when the config changes. Tools are admin-only and local-model-only. `skills.rs` – `SKILL.md` parsing; skills live in the `skills` table and Chat adds the chosen ones to the system prompt. Both are managed on the Tools page (`src/pages/Tools.tsx`).
+  - `inference.rs` – talks to the model process (streaming and non-streaming). `chat_service.rs` – the in-app chat flow shared by desktop and web.
+  - `skills.rs` – `SKILL.md` parsing; skills live in the `skills` table and Chat adds the chosen ones to the system prompt. Managed on the Skills page (`src/pages/Skills.tsx`).
+  - No MCP: LLMeter is a token meter, API-key manager and gateway. Tool use belongs to the client (e.g. Claude Code); the gateway only forwards `tools` / `tool_calls` unchanged.
   - `db.rs` – SQLite. `mlx_env.rs` + `python/` – app-managed MLX venv.
 - `src-tauri/build.rs` embeds `dist/` into the binary so the server can serve the web UI.
 
