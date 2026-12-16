@@ -1059,7 +1059,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                     <span className="chatAttachmentPillName" title={attachment.name}>
                       {attachment.name}
                     </span>
-                    <button type="button" className="chatAttachmentPillRemove" onClick={() => removeAttachment(attachment.id)} title="Remove">×</button>
+                    <button type="button" className="chatAttachmentPillRemove" onClick={() => removeAttachment(attachment.id)} title="Remove" aria-label={`Remove ${attachment.name}`}>×</button>
                   </span>
                 ))}
               </div>
