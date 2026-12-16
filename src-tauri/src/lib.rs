@@ -386,6 +386,39 @@ struct DownloadProgressPayload {
     status: String,
 }
 
+/// A multi-GB download arrives as roughly a million small network chunks. Emitting one
+/// IPC event (and one React re-render) per chunk floods the webview until the app hangs,
+/// so progress is reported at most a few times per second.
+struct ProgressThrottle {
+    last: Option<std::time::Instant>,
+}
+
+impl ProgressThrottle {
+    const INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+    fn new() -> Self {
+        Self { last: None }
+    }
+
+    fn ready(&mut self) -> bool {
+        let now = std::time::Instant::now();
+        match self.last {
+            Some(last) if now.duration_since(last) < Self::INTERVAL => false,
+            _ => {
+                self.last = Some(now);
+                true
+            }
+        }
+    }
+}
+
+/// Buffer disk writes so each network chunk does not become its own write syscall.
+const DOWNLOAD_BUFFER_BYTES: usize = 8 * 1024 * 1024;
+
+fn create_download_file(path: &Path) -> std::io::Result<std::io::BufWriter<fs::File>> {
+    Ok(std::io::BufWriter::with_capacity(DOWNLOAD_BUFFER_BYTES, fs::File::create(path)?))
+}
+
 fn legacy_user_session_dir(state: &AppState, user_id: i64) -> PathBuf {
     state.session_store_dir.join(format!("user_{user_id}"))
 }
@@ -771,8 +804,9 @@ async fn download_model(
         };
     let _ = emit_progress("downloading", downloaded_bytes, total_bytes);
 
-    let mut file = fs::File::create(&partial)
+    let mut file = create_download_file(&partial)
         .map_err(|err| format!("Unable to create download file: {err}"))?;
+    let mut throttle = ProgressThrottle::new();
     while let Some(chunk) = response
         .chunk()
         .await
@@ -788,7 +822,9 @@ async fn download_model(
         file.write_all(&chunk)
             .map_err(|err| format!("Unable to write model download: {err}"))?;
         downloaded_bytes += chunk.len() as u64;
-        let _ = emit_progress("downloading", downloaded_bytes, total_bytes);
+        if throttle.ready() {
+            let _ = emit_progress("downloading", downloaded_bytes, total_bytes);
+        }
     }
     file.flush()
         .map_err(|err| format!("Unable to finalize model download: {err}"))?;
@@ -838,7 +874,9 @@ async fn download_model(
                     let mmproj_total = mmproj_resp.content_length();
                     let _ = emit_mmproj("downloading", 0, mmproj_total);
                     match fs::File::create(&mmproj_partial) {
-                        Ok(mut f) => {
+                        Ok(f) => {
+                            let mut f = std::io::BufWriter::with_capacity(DOWNLOAD_BUFFER_BYTES, f);
+                            let mut throttle = ProgressThrottle::new();
                             let mut dl: u64 = 0;
                             let mut ok = true;
                             while let Ok(Some(chunk)) = mmproj_resp.chunk().await {
@@ -847,8 +885,11 @@ async fn download_model(
                                     break;
                                 }
                                 dl += chunk.len() as u64;
-                                let _ = emit_mmproj("downloading", dl, mmproj_total);
+                                if throttle.ready() {
+                                    let _ = emit_mmproj("downloading", dl, mmproj_total);
+                                }
                             }
+                            ok = ok && f.flush().is_ok();
                             drop(f);
                             if ok && fs::rename(&mmproj_partial, &mmproj_dest).is_ok() {
                                 let _ = emit_mmproj("done", dl, mmproj_total);
@@ -1008,8 +1049,9 @@ async fn download_hf_snapshot(
         };
         emit_progress("downloading", downloaded_bytes, total_bytes);
         let partial = destination.with_extension("download.part");
-        let mut file = fs::File::create(&partial)
+        let mut file = create_download_file(&partial)
             .map_err(|err| format!("Unable to create download file: {err}"))?;
+        let mut throttle = ProgressThrottle::new();
         while let Some(chunk) = response
             .chunk()
             .await
@@ -1024,7 +1066,9 @@ async fn download_hf_snapshot(
             file.write_all(&chunk)
                 .map_err(|err| format!("Unable to write Hugging Face file: {err}"))?;
             downloaded_bytes += chunk.len() as u64;
-            emit_progress("downloading", downloaded_bytes, total_bytes);
+            if throttle.ready() {
+                emit_progress("downloading", downloaded_bytes, total_bytes);
+            }
         }
         file.flush()
             .map_err(|err| format!("Unable to finalize Hugging Face file: {err}"))?;
