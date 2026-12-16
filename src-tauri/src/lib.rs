@@ -8,6 +8,7 @@ mod model_runtime;
 mod mlx_env;
 mod runtime_backend;
 mod server;
+mod skills;
 mod types;
 
 use crate::db::Db;
@@ -1588,6 +1589,28 @@ async fn chat(
 }
 
 #[tauri::command]
+fn list_skills(state: State<'_, AppState>) -> Result<Vec<crate::skills::SkillRecord>, String> {
+    state.db.list_skills()
+}
+
+#[tauri::command]
+fn save_skill(
+    state: State<'_, AppState>,
+    id: Option<i64>,
+    content: String,
+    requester_role: String,
+) -> Result<crate::skills::SkillRecord, String> {
+    require_admin(&requester_role)?;
+    state.db.save_skill(id, &content)
+}
+
+#[tauri::command]
+fn delete_skill(state: State<'_, AppState>, id: i64, requester_role: String) -> Result<(), String> {
+    require_admin(&requester_role)?;
+    state.db.delete_skill(id)
+}
+
+#[tauri::command]
 #[tracing::instrument(skip_all, fields(requester_user_id, scope = ?scope))]
 fn dashboard(
     state: State<'_, AppState>,
@@ -1767,6 +1790,9 @@ pub fn run() {
             get_system_memory,
             cancel_download,
             cancel_chat,
+            list_skills,
+            save_skill,
+            delete_skill,
             get_cli_binary_path
         ])
         .on_window_event(|window, event| {

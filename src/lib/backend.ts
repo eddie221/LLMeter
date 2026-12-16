@@ -145,6 +145,7 @@ const webCommands: Record<string, (a: Args) => Promise<unknown>> = {
   delete_chat_session: a => post('/web/chat/sessions/delete', { group_id: a?.groupId, session_id: a?.sessionId }),
   chat: webChat,
   cancel_chat: a => post('/web/chat/cancel', { request_id: a?.requestId }),
+  list_skills: async () => (await get('/web/skills')).skills,
 
   dashboard: a => get(`/web/dashboard${query({
     scope: a?.scope, start_ts: a?.startTs, end_ts: a?.endTs, filter_user_id: a?.filterUserId, filter_model: a?.filterModel,

@@ -24,6 +24,11 @@
 11. Confirm Admin is hidden for non-admin users after role changes.
 12. Confirm invalid API keys return `401`.
 
+## Skills Acceptance
+
+1. On the Skills page (desktop, admin), create a skill from the template, edit it, and delete one. Invalid front matter shows an error; duplicate names are refused.
+2. In Chat, open **Skills**, tick a skill, send a message: the model follows it and the answer's stats show "Skills: name". The web UI lists skills read-only.
+
 ## Current Known Gaps
 
 - Password storage uses salted SHA-256 for v1 scaffolding; replace with a reviewed password KDF before production release.

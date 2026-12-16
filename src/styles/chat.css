@@ -948,6 +948,36 @@
   border-color: rgba(234,179,8,0.38);
   color: #fde047;
 }
+.chatToggleSkills.active {
+  background: rgba(168,85,247,0.14);
+  border-color: rgba(168,85,247,0.42);
+  color: #d8b4fe;
+}
+.chatSkillItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.chatSkillName {
+  font-weight: 700;
+}
+.chatSkillDesc {
+  color: var(--muted);
+  display: -webkit-box;
+  font-size: 12px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.chatComposerToggle:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+.chatComposerToggle:disabled:hover {
+  background: rgba(255,255,255,0.05);
+  color: rgba(148,163,184,0.8);
+}
 
 .chatContextCount {
   font-size: 11px;

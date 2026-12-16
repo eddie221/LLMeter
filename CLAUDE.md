@@ -34,6 +34,8 @@ Rust unit tests live in `#[cfg(test)] mod tests` at the bottom of `model_runtime
   - `server.rs` – axum API: `/v1/*` and `/api/v1/*` (public API), `/web/*` (browser UI), and the embedded web UI as fallback.
   - `model_runtime.rs` – loads/ejects model processes, per-model request queue. `runtime_backend.rs` – builds the llama-server / mlx-lm command lines.
   - `inference.rs` – talks to the model process (streaming and non-streaming). `chat_service.rs` – the in-app chat flow shared by desktop and web.
+  - `skills.rs` – `SKILL.md` parsing; skills live in the `skills` table and Chat adds the chosen ones to the system prompt. Managed on the Skills page (`src/pages/Skills.tsx`).
+  - No MCP: LLMeter is a token meter, API-key manager and gateway. Tool use belongs to the client (e.g. Claude Code); the gateway only forwards `tools` / `tool_calls` unchanged.
   - `db.rs` – SQLite. `mlx_env.rs` + `python/` – app-managed MLX venv.
   - `llama_bundle.rs` – resolves the llama-server binary: Settings override, then the bundled copy (`resources/llama/*.tar.gz`, extracted on first use), then system paths.
 - `src-tauri/src/main.rs`: `--daemon-worker` runs the headless server; any other argument runs the Rust admin CLI; no arguments opens the GUI.

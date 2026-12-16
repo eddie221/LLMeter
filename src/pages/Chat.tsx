@@ -19,6 +19,7 @@ import type {
   InferenceParams,
   LoadedModelStatus,
   SettingsRecord,
+  SkillRecord,
   UserAccount,
 } from '../types';
 import { ANTHROPIC_MODELS, MAX_CHAT_ATTACHMENT_BYTES } from '../constants';
@@ -30,7 +31,7 @@ import { useIsCompact } from '../hooks/useIsCompact';
 import { formatBytes, downloadTextFile } from '../lib/format';
 
 export type ChatMsgAttachment = { name: string; mime: string; size: number; kind: 'text' | 'image' | 'binary'; content: string };
-export type ChatMsgMeta = { model?: string; output_tokens?: number; input_tokens?: number; time_ms?: number; finish_reason?: string };
+export type ChatMsgMeta = { model?: string; output_tokens?: number; input_tokens?: number; time_ms?: number; finish_reason?: string; skills?: string[] };
 export type ChatMsg = { role: 'user' | 'assistant' | 'system'; content: string; attachments?: ChatMsgAttachment[]; timestamp?: number; meta?: ChatMsgMeta };
 export type ChatSession = { id: string; title: string; model: string; systemPrompt: string; messages: ChatMsg[]; createdAt: number; updatedAt: number };
 export type ChatAttachment = { id: string; name: string; mime: string; size: number; kind: 'text' | 'image' | 'binary'; content: string };
@@ -223,6 +224,16 @@ export function attachmentIconClass(file: { name?: string; mime?: string; kind?:
   return 'file-earmark';
 }
 
+const SKILLS_STORAGE = 'llmeter.chat.skills';
+
+/** The system-prompt section that carries the skills turned on for a chat. */
+function skillsPrompt(skills: SkillRecord[]): string {
+  if (skills.length === 0) return '';
+  return [
+    'You have the following skills. Follow a skill\'s instructions whenever the request matches its description.',
+    ...skills.map(skill => `<skill name="${skill.name}" description="${skill.description.replace(/"/g, "'")}">\n${skill.instructions}\n</skill>`),
+  ].join('\n\n');
+}
 export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAccount; requestedModel?: string }) {
   const isAdmin = currentUser.role === 'admin';
   const loadedStatus = useAsyncData<LoadedModelStatus[]>(() => invoke('loaded_model_status'), []);
@@ -269,6 +280,16 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
   useEffect(() => { if (requestedModel) setSelectedModel(requestedModel); }, [requestedModel]);
   const [inferParams, setInferParams] = useState<InferenceParams>({});
   const [thinkEnabled, setThinkEnabled] = useState(false);
+  const skillList = useAsyncData<SkillRecord[]>(() => invoke('list_skills'), []);
+  const [selectedSkills, setSelectedSkills] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem(SKILLS_STORAGE) ?? '[]'); } catch { return []; }
+  });
+  const toggleSkill = (name: string) => setSelectedSkills(prev => {
+    const next = prev.includes(name) ? prev.filter(n => n !== name) : [...prev, name];
+    try { localStorage.setItem(SKILLS_STORAGE, JSON.stringify(next)); } catch { /* storage unavailable */ }
+    return next;
+  });
+  const activeSkills = (skillList.data ?? []).filter(skill => selectedSkills.includes(skill.name));
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -744,8 +765,10 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
       })),
       { role: 'user', content: chatPromptContent(input, attachmentsAtSend) },
     ]);
-    const fullMessages: ChatRequestMessage[] = systemPrompt.trim()
-      ? [{ role: 'system', content: systemPrompt.trim() }, ...requestHistory]
+    const skillsAtSend = activeSkills;
+    const systemText = [systemPrompt.trim(), skillsPrompt(skillsAtSend)].filter(Boolean).join('\n\n');
+    const fullMessages: ChatRequestMessage[] = systemText
+      ? [{ role: 'system', content: systemText }, ...requestHistory]
       : requestHistory;
     const requestId = `chat-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     activeRequestIdRef.current = requestId;
@@ -759,7 +782,14 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
         role: 'assistant',
         content: raw.text,
         timestamp: Date.now(),
-        meta: { model: modelAtSend, output_tokens: raw.output_tokens, input_tokens: raw.input_tokens, time_ms: raw.time_ms, finish_reason: raw.finish_reason },
+        meta: {
+          model: modelAtSend,
+          output_tokens: raw.output_tokens,
+          input_tokens: raw.input_tokens,
+          time_ms: raw.time_ms,
+          finish_reason: raw.finish_reason,
+          skills: skillsAtSend.length ? skillsAtSend.map(skill => skill.name) : undefined,
+        },
       };
       setSessions(prev => prev.map(session => {
         if (session.id !== sessionId) return session;
@@ -987,6 +1017,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                           {msg.meta.output_tokens ? <span>· {msg.meta.output_tokens} tokens</span> : null}
                           {msg.meta.time_ms ? <span>· {(msg.meta.time_ms / 1000).toFixed(2)}s</span> : null}
                           {msg.meta.finish_reason ? <span>· Stop: {msg.meta.finish_reason}</span> : null}
+                          {msg.meta.skills?.length ? <span>· Skills: {msg.meta.skills.join(', ')}</span> : null}
                         </div>
                       )}
                       <div className="appChatMsgActions">
@@ -1049,9 +1080,35 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                 <button type="button" className="chatComposerIconBtn" title="Attach file" onClick={() => fileInputRef.current?.click()} disabled={loading}>
                   <Bi name="paperclip" />
                 </button>
-                <button type="button" className="chatComposerIconBtn" title="Tools (coming soon)" disabled>
-                  <Bi name="wrench" />
-                </button>
+                <Menu position="top-start" shadow="xl" width={300} closeOnItemClick={false} onOpen={() => void skillList.reload()} classNames={{ dropdown: "chatSessionMenu" }}>
+                  <Menu.Target>
+                    <button
+                      type="button"
+                      className={`chatComposerToggle chatToggleSkills${activeSkills.length ? ' active' : ''}`}
+                      title={(skillList.data ?? []).length ? 'Choose skills to add to the system prompt' : 'No skills yet. Add them on the Skills page.'}
+                      disabled={loading}
+                    >
+                      <Bi name="journal-text" />
+                      Skills{activeSkills.length ? ` · ${activeSkills.length}` : ''}
+                    </button>
+                  </Menu.Target>
+                  <Menu.Dropdown>
+                    {(skillList.data ?? []).length === 0
+                      ? <Menu.Label>No skills yet. Add them on the Skills page.</Menu.Label>
+                      : (skillList.data ?? []).map(skill => (
+                        <Menu.Item
+                          key={skill.id}
+                          leftSection={<Bi name={selectedSkills.includes(skill.name) ? 'check-square-fill' : 'square'} />}
+                          onClick={() => toggleSkill(skill.name)}
+                        >
+                          <div className="chatSkillItem">
+                            <span className="chatSkillName">{skill.name}</span>
+                            <span className="chatSkillDesc">{skill.description}</span>
+                          </div>
+                        </Menu.Item>
+                      ))}
+                  </Menu.Dropdown>
+                </Menu>
                 {thinkingCapable && (
                   <button type="button" className={`chatComposerToggle chatToggleThink${thinkEnabled ? ' active' : ''}`} onClick={() => setThinkEnabled(v => !v)}>
                     <Bi name="lightbulb" />
