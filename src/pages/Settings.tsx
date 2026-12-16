@@ -180,12 +180,12 @@ export function ApplicationSettingsPage({ currentUser }: { currentUser: UserAcco
               <Group gap="xs" wrap="nowrap" className="storagePathValue">
                 <TextInput readOnly value={row.value} className="mono" />
                 <Tooltip label="Copy path" withArrow>
-                  <ActionIcon variant="light" size="lg" onClick={() => copyPath(row.label, row.value)}>
+                  <ActionIcon variant="light" size="lg" aria-label={`Copy ${row.label} path`} onClick={() => copyPath(row.label, row.value)}>
                     <Bi name={copied === row.label ? 'check-lg' : 'clipboard'} />
                   </ActionIcon>
                 </Tooltip>
                 <Tooltip label="Reveal in Finder" withArrow>
-                  <ActionIcon variant="default" size="lg" onClick={() => openInFinder(row.value)}>
+                  <ActionIcon variant="default" size="lg" aria-label={`Reveal ${row.label} in Finder`} onClick={() => openInFinder(row.value)}>
                     <Bi name="folder2-open" />
                   </ActionIcon>
                 </Tooltip>

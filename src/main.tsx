@@ -121,16 +121,16 @@ function Shell({ currentUser, page, setPage, onLogout, onUpdateUser }: { current
     <div className="appRoot">
       {isCompact && (
         <header className="mobileTopbar">
-          <button className="navCollapseBtn" onClick={() => setDrawerOpen(true)} aria-label="Open menu"><i className="bi bi-list" /></button>
+          <button className="navCollapseBtn" onClick={() => setDrawerOpen(true)} aria-label="Open menu" aria-expanded={drawerOpen}><i className="bi bi-list" /></button>
           <span className="navBrandText">LLMeter</span>
-          <span className={dotClass} title={isRunning ? 'Running' : 'Stopped'} />
+          <span className={dotClass} role="img" aria-label={isRunning ? 'Server running' : 'Server stopped'} title={isRunning ? 'Running' : 'Stopped'} />
         </header>
       )}
-      {isCompact && drawerOpen && <div className="navBackdrop" onClick={() => setDrawerOpen(false)} />}
-      <nav className={['navSidebar', collapsed && !isCompact ? 'collapsed' : '', isCompact ? 'drawer' : '', drawerOpen ? 'open' : ''].filter(Boolean).join(' ')}>
+      {isCompact && drawerOpen && <div className="navBackdrop" aria-hidden="true" onClick={() => setDrawerOpen(false)} />}
+      <nav aria-label="Main" className={['navSidebar', collapsed && !isCompact ? 'collapsed' : '', isCompact ? 'drawer' : '', drawerOpen ? 'open' : ''].filter(Boolean).join(' ')}>
         <div className="navSidebarTop">
           <span className="navBrandText">LLMeter</span>
-          <button className="navCollapseBtn" onClick={() => (isCompact ? setDrawerOpen(false) : setCollapsed(c => !c))} aria-label={isCompact ? 'Close menu' : undefined} title={isCompact ? 'Close menu' : collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
+          <button className="navCollapseBtn" onClick={() => (isCompact ? setDrawerOpen(false) : setCollapsed(c => !c))} aria-label={isCompact ? 'Close menu' : collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={isCompact ? drawerOpen : !collapsed} title={isCompact ? 'Close menu' : collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
             <i className={`bi ${isCompact ? 'bi-x-lg' : collapsed ? 'bi-layout-sidebar' : 'bi-layout-sidebar-reverse'}`} />
           </button>
         </div>
@@ -138,7 +138,7 @@ function Shell({ currentUser, page, setPage, onLogout, onUpdateUser }: { current
           {mainNavPages.map((key) => {
             const label = pageLabels.find(([k]) => k === key)?.[1] ?? key;
             return (
-              <button key={key} className={page === key ? 'navItem active' : 'navItem'} onClick={() => goTo(key)} title={collapsed ? label : undefined}>
+              <button key={key} className={page === key ? 'navItem active' : 'navItem'} aria-current={page === key ? 'page' : undefined} aria-label={label} onClick={() => goTo(key)} title={collapsed ? label : undefined}>
                 <i className={`bi ${navPageIcons[key]}`} />
                 <span className="navItemLabel">{label}</span>
               </button>
@@ -151,23 +151,23 @@ function Shell({ currentUser, page, setPage, onLogout, onUpdateUser }: { current
             <Text size="xs" c={isRunning ? 'green' : 'red'}>{isRunning ? 'Running' : 'Stopped'}</Text>
           </div>
           {showAdminPages && (
-            <button className={page === 'settings' ? 'navItem active' : 'navItem'} onClick={() => goTo('settings')} title={collapsed ? 'Settings' : undefined}>
+            <button className={page === 'settings' ? 'navItem active' : 'navItem'} aria-current={page === 'settings' ? 'page' : undefined} aria-label="Settings" onClick={() => goTo('settings')} title={collapsed ? 'Settings' : undefined}>
               <i className="bi bi-gear" />
               <span className="navItemLabel">Settings</span>
             </button>
           )}
-          <button className={page === 'profile' ? 'navItem active' : 'navItem'} onClick={() => goTo('profile')} title={collapsed ? currentUser.display_name : undefined}>
+          <button className={page === 'profile' ? 'navItem active' : 'navItem'} aria-current={page === 'profile' ? 'page' : undefined} aria-label={`Profile: ${currentUser.display_name}`} onClick={() => goTo('profile')} title={collapsed ? currentUser.display_name : undefined}>
             <i className="bi bi-person-circle" />
             <span className="navItemLabel" style={{ overflow: 'hidden', textOverflow: 'ellipsis', flex: 1 }}>{currentUser.display_name}</span>
             {currentUser.role === 'admin' && <Badge size="xs" color="orange" variant="light" style={{ flexShrink: 0 }}>Admin</Badge>}
           </button>
-          <button className="navItem" onClick={onLogout} title={collapsed ? 'Log out' : undefined}>
+          <button className="navItem" aria-label="Log out" onClick={onLogout} title={collapsed ? 'Log out' : undefined}>
             <i className="bi bi-box-arrow-right" />
             <span className="navItemLabel">Log out</span>
           </button>
         </div>
       </nav>
-      <div className="appMain">
+      <main className="appMain">
         {/* Chat stays mounted so its state persists when switching tabs */}
         <div className={page === 'chat' ? 'fullPageWrapper' : 'fullPageWrapper hidden'}>
           <ChatPage currentUser={currentUser} requestedModel={chatModel} />
@@ -188,7 +188,7 @@ function Shell({ currentUser, page, setPage, onLogout, onUpdateUser }: { current
             <PageView page={page} currentUser={currentUser} setPage={setPage} onUpdateUser={onUpdateUser} serverStatus={serverStatus.data} setServerStatus={serverStatus.setData} reloadServerStatus={serverStatus.reload} />
           </Container>
         )}
-      </div>
+      </main>
     </div>
   );
 }

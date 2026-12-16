@@ -258,7 +258,7 @@ function BinaryPathCard() {
             <Group gap="xs" wrap="nowrap">
               <Code style={{ flex: 1, wordBreak: 'break-all' }}>{binaryPath}</Code>
               <Tooltip label={copied ? 'Copied!' : 'Copy path'} withArrow>
-                <ActionIcon variant="light" size="lg" onClick={() => copy(binaryPath)}>
+                <ActionIcon variant="light" size="lg" aria-label="Copy path" onClick={() => copy(binaryPath)}>
                   <Bi name={copied ? 'check-lg' : 'clipboard'} />
                 </ActionIcon>
               </Tooltip>

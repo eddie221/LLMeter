@@ -905,8 +905,8 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                             <Group gap="xs" style={{ minWidth: 0, flex: 1, overflow: 'hidden' }}>
                               <Badge variant="default" radius="sm" size="sm" style={{ flexShrink: 0 }}>{loadedModel.format.toUpperCase()}</Badge>
                               <Text className="mono" c="teal" fw={600} size="sm" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{loadedModel.name}</Text>
-                              <ActionIcon variant="subtle" size="sm" title="Open in Chat" style={{ flexShrink: 0 }} onClick={(e) => { e.stopPropagation(); onOpenInChat?.(loadedModel.name); setPage?.('chat'); }}><Bi name="eye" /></ActionIcon>
-                              <ActionIcon variant="subtle" size="sm" title="Copy model name" style={{ flexShrink: 0 }} onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(loadedModel.name); }}><Bi name="copy" /></ActionIcon>
+                              <ActionIcon variant="subtle" size="sm" title="Open in Chat" aria-label="Open in Chat" style={{ flexShrink: 0 }} onClick={(e) => { e.stopPropagation(); onOpenInChat?.(loadedModel.name); setPage?.('chat'); }}><Bi name="eye" /></ActionIcon>
+                              <ActionIcon variant="subtle" size="sm" title="Copy model name" aria-label="Copy model name" style={{ flexShrink: 0 }} onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(loadedModel.name); }}><Bi name="copy" /></ActionIcon>
                               <Menu withinPortal position="bottom-start">
                                 <Menu.Target>
                                   <Button size="xs" variant="default" style={{ flexShrink: 0 }} rightSection={<Bi name="chevron-down" />} onClick={e => e.stopPropagation()}>
@@ -1175,7 +1175,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
             value={loadModelSearch}
             onChange={e => setLoadModelSearch(e.currentTarget.value)}
             autoFocus
-            rightSection={loadModelSearch ? <ActionIcon variant="subtle" size="sm" onClick={() => setLoadModelSearch('')}><Bi name="x-lg" /></ActionIcon> : null}
+            rightSection={loadModelSearch ? <ActionIcon variant="subtle" size="sm" aria-label="Clear search" onClick={() => setLoadModelSearch('')}><Bi name="x-lg" /></ActionIcon> : null}
           />
           {loadableModels.length === 0 ? (
             <EmptyState title="No models available" description="Go to the Models tab to import or download models." compact />
@@ -1322,7 +1322,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                             <Text className="hfDetailAuthor">{selectedHfModelIdValue.split('/')[0] ?? 'Hugging Face'}</Text>
                             <button type="button" className="hfDetailTitle" onClick={() => openHuggingFaceModel(selectedHfModelIdValue)}>{hfShortModelName(selectedHfModelIdValue)}</button>
                           </div>
-                          <ActionIcon variant="subtle" title="Copy model id" onClick={() => navigator.clipboard.writeText(selectedHfModelIdValue)}><Bi name="copy" /></ActionIcon>
+                          <ActionIcon variant="subtle" title="Copy model id" aria-label="Copy model id" onClick={() => navigator.clipboard.writeText(selectedHfModelIdValue)}><Bi name="copy" /></ActionIcon>
                         </Group>
                         <Badge color={huggingFaceLicense(selectedHfModel) === 'Unknown' ? 'gray' : 'blue'} variant="light">{huggingFaceLicense(selectedHfModel)}</Badge>
                       </div>
@@ -1514,7 +1514,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
           <div className="downloadsPanelHeader">
             <Text fw={700} size="sm">Downloads</Text>
             <Group gap="xs">
-              <ActionIcon variant="subtle" size="sm" title="Close" onClick={() => setDownloadsOpen(false)}><Bi name="x-lg" /></ActionIcon>
+              <ActionIcon variant="subtle" size="sm" title="Close" aria-label="Close" onClick={() => setDownloadsOpen(false)}><Bi name="x-lg" /></ActionIcon>
             </Group>
           </div>
           {/* Filter */}
@@ -1524,7 +1524,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
               placeholder="Filter downloads..."
               value={downloadsFilter}
               onChange={e => setDownloadsFilter(e.currentTarget.value)}
-              rightSection={downloadsFilter ? <ActionIcon variant="subtle" size="xs" onClick={() => setDownloadsFilter('')}><Bi name="x" /></ActionIcon> : null}
+              rightSection={downloadsFilter ? <ActionIcon variant="subtle" size="sm" aria-label="Clear filter" onClick={() => setDownloadsFilter('')}><Bi name="x" /></ActionIcon> : null}
             />
           </div>
           {/* List */}

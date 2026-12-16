@@ -8,7 +8,7 @@
   --line-soft: #222222;
   --line-strong: #353535;
   --text: #e8e8e8;
-  --muted: #6b6b6b;
+  --muted: #8f8f8f;
   --text-soft: #b4b8c0;
   --blue: #3b82f6;
   --blue-dim: rgba(59, 130, 246, 0.12);
@@ -43,4 +43,30 @@ button .bi,
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   word-break: break-all;
+}
+
+/* Mantine's dark "dimmed" text is just under 4.5:1 on our panels; lift it to meet WCAG 2.2 AA. */
+:root[data-mantine-color-scheme='dark'] {
+  --mantine-color-dimmed: #9a9a9a;
+  --mantine-color-placeholder: #8a8a8a;
+}
+
+/* Visible keyboard focus everywhere (WCAG 2.4.7 / 2.4.13). Mouse clicks keep the clean look. */
+:where(button, a, [role='button'], [tabindex]):focus-visible,
+.mantine-ActionIcon-root:focus-visible,
+.mantine-Button-root:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+/* Respect the system "Reduce motion" setting (WCAG 2.3.3, Apple HIG Motion). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
 }

@@ -57,6 +57,7 @@ Rust unit tests live in `#[cfg(test)] mod tests` at the bottom of `model_runtime
 - To make a table stack into cards on phones, add `className="stackTable"` and a `data-label="Column name"` on every `Table.Td` (empty label = full-width action cell), and use `minWidth={isPhone ? 0 : N}` on `Table.ScrollContainer`.
 - Every table gets search and paging: `const table = useTableState(rows, (row) => 'text to search')` (`src/hooks/useTableState.ts`), then `<TableControls {...table.controls} />` above the table, render `table.rows`, and show `<NoMatches search={table.search} />` when `table.noMatches`. Tables searched on the server (Logs) pass no search function and keep their own search box.
 - Dark theme only; colors come from the CSS variables in `src/styles/base.css`.
+- Accessibility (WCAG 2.2 AA + Apple HIG): text must keep at least 4.5:1 contrast against its panel (use `--muted`/`dimmed`, not darker greys or low-alpha white), no font size below 12px, click targets at least 24px, never remove focus outlines without a `:focus-visible` replacement, and every icon-only button (`ActionIcon`, bare `<button>` with an icon) needs an `aria-label`. Global focus and reduced-motion rules live in `base.css`.
 
 ## Testing and verifying changes
 
