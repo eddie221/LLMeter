@@ -69,6 +69,42 @@ pub struct ModelRecord {
     pub pooling_type: Option<String>,
 }
 
+/// One request in a model's queue, as shown on the Queue page.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueueTask {
+    pub id: u64,
+    pub model: String,
+    /// "queued" or "running".
+    pub state: String,
+    /// 1-based place in the model's waiting line; None while running.
+    pub position: Option<usize>,
+    pub user_id: i64,
+    /// Filled in for admins viewing everyone's requests.
+    pub username: Option<String>,
+    pub source: String,
+    pub endpoint: String,
+    pub enqueued_at: i64,
+    pub started_at: Option<i64>,
+}
+
+/// How busy a model with requests in flight is, without saying whose requests they are.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueueModelSummary {
+    pub model: String,
+    pub running: usize,
+    pub queued: usize,
+    /// How many requests the model runs at once.
+    pub slots: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueueSnapshot {
+    pub tasks: Vec<QueueTask>,
+    pub models: Vec<QueueModelSummary>,
+    /// Server time, so the page can show waiting times without trusting the client clock.
+    pub now: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoadedModelStatus {
     pub loaded: bool,

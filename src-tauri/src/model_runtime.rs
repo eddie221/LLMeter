@@ -1,6 +1,6 @@
 use crate::db::Db;
 use crate::runtime_backend::{launch_command, RuntimeBackend};
-use crate::types::{LoadedModelStatus, ModelLoadSettings, ModelRecord};
+use crate::types::{LoadedModelStatus, ModelLoadSettings, ModelRecord, QueueModelSummary, QueueSnapshot, QueueTask};
 use std::collections::HashMap;
 use std::net::TcpListener as StdTcpListener;
 use std::process::Stdio;
@@ -12,12 +12,74 @@ use tokio::time::{sleep, Duration};
 
 const MAX_LOG_LINES: usize = 500;
 
+/// Who a queued request belongs to, so users can see where their own requests are.
+#[derive(Debug, Clone)]
+pub struct TaskOwner {
+    /// 0 when the API does not require a key (anonymous requests).
+    pub user_id: i64,
+    /// "desktop", "web", or the API key prefix the request used.
+    pub source: String,
+    /// The route or flow that made the request, e.g. "/v1/chat/completions".
+    pub endpoint: String,
+}
+
+impl TaskOwner {
+    pub fn new(user_id: i64, source: impl Into<String>, endpoint: impl Into<String>) -> Self {
+        Self { user_id, source: source.into(), endpoint: endpoint.into() }
+    }
+}
+
+/// The queue as `user_id` may see it. Only admins get everyone's requests, and only when
+/// they ask for `scope = "all"`; then each request is labelled with its user.
+pub async fn queue_status(db: &Db, runtime: &ModelRuntime, user_id: i64, role: &str, scope: Option<&str>) -> QueueSnapshot {
+    let include_all = role == "admin" && scope == Some("all");
+    let mut snapshot = runtime.queue_snapshot(user_id, include_all).await;
+    if include_all {
+        let users = db.list_users().unwrap_or_default();
+        for task in &mut snapshot.tasks {
+            task.username = users.iter().find(|u| u.id == task.user_id).map(|u| u.display_name.clone());
+        }
+    }
+    snapshot
+}
+
+#[derive(Debug, Clone)]
+struct TaskEntry {
+    id: u64,
+    owner: TaskOwner,
+    model: String,
+    running: bool,
+    enqueued_at: i64,
+    started_at: Option<i64>,
+}
+
+/// Requests waiting for or holding a model slot, in arrival order. Tokio's semaphore hands
+/// out permits first come first served, so the order here is the order they will run in.
+#[derive(Default)]
+struct TaskRegistry {
+    next_id: u64,
+    entries: Vec<TaskEntry>,
+}
+
+/// Removes a task from the registry when the request finishes or is dropped while queued.
+struct TaskGuard {
+    tasks: Arc<std::sync::Mutex<TaskRegistry>>,
+    id: u64,
+}
+
+impl Drop for TaskGuard {
+    fn drop(&mut self) {
+        self.tasks.lock().unwrap().entries.retain(|task| task.id != self.id);
+    }
+}
+
 /// Holds a model's request slot and its `active` count. Dropping it (including when the
 /// request future is cancelled) frees the slot and starts the idle-eject clock.
 pub struct RequestSlot {
     runtime: ModelRuntime,
     runtime_name: String,
     _permit: OwnedSemaphorePermit,
+    _task: TaskGuard,
 }
 
 impl Drop for RequestSlot {
@@ -38,6 +100,7 @@ pub struct ModelRuntime {
     chat_cancels: Arc<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
     last_used: Arc<Mutex<HashMap<String, std::time::Instant>>>,
     logs: Arc<Mutex<Vec<String>>>,
+    tasks: Arc<std::sync::Mutex<TaskRegistry>>,
     pub client: reqwest::Client,
 }
 
@@ -51,6 +114,7 @@ impl Default for ModelRuntime {
             chat_cancels: Arc::new(std::sync::Mutex::new(HashMap::new())),
             last_used: Arc::new(Mutex::new(HashMap::new())),
             logs: Arc::new(Mutex::new(Vec::new())),
+            tasks: Arc::new(std::sync::Mutex::new(TaskRegistry::default())),
             client: reqwest::Client::new(),
         }
     }
@@ -200,7 +264,7 @@ impl ModelRuntime {
 
     /// Waits for a free request slot on `runtime_name`. The model counts as busy from the
     /// moment the request queues, so it cannot be auto-ejected while requests are waiting.
-    pub async fn acquire_slot(&self, runtime_name: &str) -> RequestSlot {
+    pub async fn acquire_slot(&self, runtime_name: &str, owner: &TaskOwner) -> RequestSlot {
         // The gate is sized when the model loads (see `load_model_inner`); a model that is
         // not loaded falls back to one at a time and fails later at `endpoint_for`.
         let gate = self
@@ -211,6 +275,7 @@ impl ModelRuntime {
             .or_insert_with(|| Arc::new(Semaphore::new(1)))
             .clone();
         self.increment_active(runtime_name).await;
+        let task = self.register_task(runtime_name, owner);
         let permit = match gate.clone().try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => {
@@ -222,7 +287,76 @@ impl ModelRuntime {
                 permit
             }
         };
-        RequestSlot { runtime: self.clone(), runtime_name: runtime_name.to_string(), _permit: permit }
+        self.mark_task_running(task.id);
+        RequestSlot { runtime: self.clone(), runtime_name: runtime_name.to_string(), _permit: permit, _task: task }
+    }
+
+    fn register_task(&self, runtime_name: &str, owner: &TaskOwner) -> TaskGuard {
+        let mut tasks = self.tasks.lock().unwrap();
+        tasks.next_id += 1;
+        let id = tasks.next_id;
+        tasks.entries.push(TaskEntry {
+            id,
+            owner: owner.clone(),
+            model: runtime_name.to_string(),
+            running: false,
+            enqueued_at: crate::auth::now_ts(),
+            started_at: None,
+        });
+        TaskGuard { tasks: self.tasks.clone(), id }
+    }
+
+    fn mark_task_running(&self, id: u64) {
+        if let Some(task) = self.tasks.lock().unwrap().entries.iter_mut().find(|t| t.id == id) {
+            task.running = true;
+            task.started_at = Some(crate::auth::now_ts());
+        }
+    }
+
+    /// The request queue as `user_id` may see it: their own requests (everyone's when
+    /// `include_all` is set, for admins), plus per-model counts so a user can tell how busy a
+    /// model is without seeing whose requests are ahead of them.
+    pub async fn queue_snapshot(&self, user_id: i64, include_all: bool) -> QueueSnapshot {
+        let entries = self.tasks.lock().unwrap().entries.clone();
+        let mut models: Vec<QueueModelSummary> = Vec::new();
+        let mut tasks = Vec::new();
+        for entry in &entries {
+            let index = match models.iter().position(|m| m.model == entry.model) {
+                Some(index) => index,
+                None => {
+                    models.push(QueueModelSummary { model: entry.model.clone(), running: 0, queued: 0, slots: 0 });
+                    models.len() - 1
+                }
+            };
+            let summary = &mut models[index];
+            let position = if entry.running {
+                summary.running += 1;
+                None
+            } else {
+                summary.queued += 1;
+                Some(summary.queued)
+            };
+            if include_all || entry.owner.user_id == user_id {
+                tasks.push(QueueTask {
+                    id: entry.id,
+                    model: entry.model.clone(),
+                    state: if entry.running { "running" } else { "queued" }.into(),
+                    position,
+                    user_id: entry.owner.user_id,
+                    username: None,
+                    source: entry.owner.source.clone(),
+                    endpoint: entry.owner.endpoint.clone(),
+                    enqueued_at: entry.enqueued_at,
+                    started_at: entry.started_at,
+                });
+            }
+        }
+        let gates = self.gates.lock().await;
+        for summary in &mut models {
+            let free = gates.get(&summary.model).map(|gate| gate.available_permits()).unwrap_or(0);
+            summary.slots = summary.running + free;
+        }
+        QueueSnapshot { tasks, models, now: crate::auth::now_ts() }
     }
 
     pub fn register_chat(&self, request_id: &str) -> Arc<tokio::sync::Notify> {
@@ -600,9 +734,11 @@ mod tests {
     #[tokio::test]
     async fn requests_for_one_model_run_one_at_a_time_in_order() {
         let runtime = ModelRuntime::new();
-        let first = runtime.acquire_slot("m").await;
+        let owner = TaskOwner::new(1, "test", "test");
+        let first = runtime.acquire_slot("m", &owner).await;
         let rt = runtime.clone();
-        let second = tokio::spawn(async move { rt.acquire_slot("m").await });
+        let o = owner.clone();
+        let second = tokio::spawn(async move { rt.acquire_slot("m", &o).await });
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(!second.is_finished(), "second request must wait for the first");
         assert_eq!(runtime.active.lock().await.get("m").copied(), Some(2));
@@ -614,9 +750,10 @@ mod tests {
         assert!(runtime.active.lock().await.get("m").is_none());
 
         // A queued request that is cancelled gives back its busy count.
-        let held = runtime.acquire_slot("m").await;
+        let held = runtime.acquire_slot("m", &owner).await;
         let rt = runtime.clone();
-        let queued = tokio::spawn(async move { rt.acquire_slot("m").await });
+        let o = owner.clone();
+        let queued = tokio::spawn(async move { rt.acquire_slot("m", &o).await });
         tokio::time::sleep(Duration::from_millis(50)).await;
         queued.abort();
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -695,7 +832,7 @@ HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port')+1])), Handler).se
             let request: ChatCompletionRequest = serde_json::from_value(serde_json::json!({
                 "model":model.name,"messages":[{"role":"user","content":"hello"}]
             })).unwrap();
-            let result = run_chat(&db, &runtime, request).await.unwrap();
+            let result = run_chat(&db, &runtime, request, &TaskOwner::new(1, "test", "test")).await.unwrap();
             assert_eq!(result.output_text, expected);
             assert_eq!(result.response.model, model.name);
         }
@@ -717,5 +854,48 @@ HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port')+1])), Handler).se
         db.delete_model(mlx.id).unwrap();
         assert!(snapshot.join("model.safetensors").is_file());
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn queue_snapshot_shows_own_requests_with_their_position() {
+        let runtime = ModelRuntime::new();
+        let alice = TaskOwner::new(1, "web", "/app/chat");
+        let bob = TaskOwner::new(2, "llm_abc", "/v1/chat/completions");
+        let running = runtime.acquire_slot("m", &bob).await;
+        let (rt, o) = (runtime.clone(), bob.clone());
+        let bob_queued = tokio::spawn(async move { rt.acquire_slot("m", &o).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let (rt, o) = (runtime.clone(), alice.clone());
+        let alice_queued = tokio::spawn(async move { rt.acquire_slot("m", &o).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // Alice sees only her own request, second in line, plus the model's totals.
+        let snap = runtime.queue_snapshot(1, false).await;
+        assert_eq!(snap.tasks.len(), 1);
+        assert_eq!(snap.tasks[0].state, "queued");
+        assert_eq!(snap.tasks[0].position, Some(2));
+        assert_eq!(snap.models.len(), 1);
+        assert_eq!((snap.models[0].running, snap.models[0].queued, snap.models[0].slots), (1, 2, 1));
+
+        // An admin view includes everyone.
+        assert_eq!(runtime.queue_snapshot(99, true).await.tasks.len(), 3);
+
+        // When the running request finishes, the queue moves up.
+        drop(running);
+        let bob_slot = tokio::time::timeout(Duration::from_secs(2), bob_queued).await.unwrap().unwrap();
+        let snap = runtime.queue_snapshot(1, false).await;
+        assert_eq!(snap.tasks[0].position, Some(1));
+
+        // A request dropped while queued leaves the queue.
+        alice_queued.abort();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(runtime.queue_snapshot(1, false).await.tasks.is_empty());
+        drop(bob_slot);
+        assert!(runtime.queue_snapshot(2, false).await.models.is_empty());
     }
 }

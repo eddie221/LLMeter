@@ -20,3 +20,4 @@
 - Added admin-only model Load/Eject controls on the Models page.
 - Added a multi-model runtime that starts one private `llama-server` process per loaded GGUF model and keeps each model resident in RAM until ejected.
 - Routed chat completions through the public LLMeter port by model name, then internally proxies to the matching private `llama-server` process.
+- Added a Queue page (desktop and web) where each user sees their own requests waiting for or running on a model, with their place in line and how busy each model is. Admins can switch to all users. Backed by `queue_status` / `GET /web/queue`.

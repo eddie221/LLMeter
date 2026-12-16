@@ -4,7 +4,7 @@
 use crate::auth::{now_ts, token_estimate};
 use crate::db::Db;
 use crate::inference::{ChatCompletionRequest, ChatMessage};
-use crate::model_runtime::ModelRuntime;
+use crate::model_runtime::{ModelRuntime, TaskOwner};
 use crate::types::{InferenceParams, RequestLogRecord};
 
 pub struct AppChatRequest {
@@ -75,6 +75,7 @@ pub async fn run_app_chat(
         });
     };
 
+    let owner = TaskOwner::new(user_id, source, "/app/chat");
     let cancel = request_id.as_ref().map(|id| runtime.register_chat(id));
     // Text streamed so far, kept outside the request future so a stop can still return it.
     let partial = std::sync::Mutex::new(String::new());
@@ -85,10 +86,10 @@ pub async fn run_app_chat(
     // Dropping the in-flight future closes the connection, which stops generation.
     let outcome = match &cancel {
         Some(notify) => tokio::select! {
-            res = crate::inference::run_chat_streaming(db, runtime, request, Some(&forward)) => Some(res),
+            res = crate::inference::run_chat_streaming(db, runtime, request, &owner, Some(&forward)) => Some(res),
             _ = notify.notified() => None,
         },
-        None => Some(crate::inference::run_chat_streaming(db, runtime, request, Some(&forward)).await),
+        None => Some(crate::inference::run_chat_streaming(db, runtime, request, &owner, Some(&forward)).await),
     };
     if let Some(id) = &request_id {
         runtime.finish_chat(id);
