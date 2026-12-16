@@ -14,9 +14,9 @@ import {
 import { useState } from 'react';
 
 import type { ApiKeyRecord, CreatedApiKey, UserAccount } from '../types';
-import { ErrorCard, Header, TableControls } from '../components/common';
+import { ErrorCard, Header, NoMatches, TableControls } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
-import { paginateRows } from '../lib/pagination';
+import { useTableState } from '../hooks/useTableState';
 import { PasswordRules } from './Auth';
 
 export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAccount; onUpdateUser: (u: UserAccount) => void }) {
@@ -29,10 +29,8 @@ export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAc
   const [createdKey, setCreatedKey] = useState<string | null>(null);
   const [keyModalOpen, setKeyModalOpen] = useState(false);
   const [keyDescription, setKeyDescription] = useState('');
-  const [profileKeysShown, setProfileKeysShown] = useState('25');
-  const [profileKeysPage, setProfileKeysPage] = useState(0);
-  const profileKeysPageData = paginateRows(keys.data ?? [], profileKeysPage, profileKeysShown);
-  const visibleProfileKeys = profileKeysPageData.rows;
+  const profileKeysTable = useTableState(keys.data, (key) => `${key.label} ${key.key_prefix}`);
+  const visibleProfileKeys = profileKeysTable.rows;
 
   const saveProfile = async () => {
     setSaveError(null);
@@ -90,7 +88,7 @@ export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAc
       <Card withBorder>
         <Group justify="space-between">
           <Title order={3}>Personal API keys</Title>
-          <TableControls shown={profileKeysShown} onShownChange={(value) => { setProfileKeysShown(value); setProfileKeysPage(0); }} page={profileKeysPageData.page} totalPages={profileKeysPageData.totalPages} onPageChange={setProfileKeysPage}>
+          <TableControls {...profileKeysTable.controls} searchPlaceholder="Label or prefix…">
             <Button onClick={() => setKeyModalOpen(true)}>Create key</Button>
           </TableControls>
         </Group>
@@ -98,6 +96,7 @@ export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAc
           <Table.Thead><Table.Tr><Table.Th>Label</Table.Th><Table.Th>Prefix</Table.Th><Table.Th /></Table.Tr></Table.Thead>
           <Table.Tbody>{visibleProfileKeys.map((key) => <Table.Tr key={key.id}><Table.Td data-label="Label">{key.label}</Table.Td><Table.Td data-label="Prefix">{key.key_prefix}</Table.Td><Table.Td data-label=""><Button size="xs" color="red" variant="light" onClick={() => void deleteApiKey(key)}>Delete</Button></Table.Td></Table.Tr>)}</Table.Tbody>
         </Table>
+        {profileKeysTable.noMatches ? <NoMatches search={profileKeysTable.search} /> : null}
       </Card>
       <Modal opened={keyModalOpen} onClose={() => setKeyModalOpen(false)} title="Create API key" centered>
         <Stack>

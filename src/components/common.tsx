@@ -1,4 +1,4 @@
-import { Button, Card, CloseButton, Group, Portal, Select, Stack, Text, Title } from '@mantine/core';
+import { Button, Card, CloseButton, Group, Portal, Select, Stack, Text, TextInput, Title } from '@mantine/core';
 import { useEffect } from 'react';
 import type React from 'react';
 import { shownNumberOptions } from '../constants';
@@ -13,14 +13,49 @@ function TablePager({ page, totalPages, onPageChange }: { page: number; totalPag
   );
 }
 
-export function TableControls({ shown, onShownChange, page, totalPages, onPageChange, children }: { shown: string; onShownChange: (value: string) => void; page: number; totalPages: number; onPageChange: (page: number) => void; children?: React.ReactNode }) {
+type TableControlsProps = {
+  shown: string;
+  onShownChange: (value: string) => void;
+  page: number;
+  totalPages: number;
+  onPageChange: (page: number) => void;
+  /** Pass with onSearchChange to show a search box. */
+  search?: string;
+  onSearchChange?: (value: string) => void;
+  searchPlaceholder?: string;
+  /** Row counts; when both are given and differ, "x of y" is shown next to the pager. */
+  total?: number;
+  matched?: number;
+  children?: React.ReactNode;
+};
+
+export function TableControls({ shown, onShownChange, page, totalPages, onPageChange, search, onSearchChange, searchPlaceholder = 'Search', total, matched, children }: TableControlsProps) {
+  const filtered = total !== undefined && matched !== undefined && matched !== total;
   return (
     <Group align="end" gap="sm" className="tableControls">
       {children}
+      {onSearchChange ? (
+        <TextInput
+          label="Search"
+          size="xs"
+          w={200}
+          className="tableSearch"
+          placeholder={searchPlaceholder}
+          value={search ?? ''}
+          onChange={(event) => onSearchChange(event.currentTarget.value)}
+          rightSection={search ? <CloseButton size="sm" aria-label="Clear search" onClick={() => onSearchChange('')} /> : null}
+        />
+      ) : null}
       <Select label="Rows" size="xs" w={96} data={shownNumberOptions} value={shown} onChange={(value) => onShownChange(value ?? '25')} />
+      {filtered ? <Text size="xs" c="dimmed" className="tableMatchCount">{matched} of {total}</Text> : null}
       <TablePager page={page} totalPages={totalPages} onPageChange={onPageChange} />
     </Group>
   );
+}
+
+/** Shown under a table when a search matches nothing. */
+export function NoMatches({ search }: { search: string }) {
+  return <Text size="sm" c="dimmed" ta="center" py="md">No rows match “{search.trim()}”.</Text>;
 }
 
 export function Header({ title, subtitle, onRefresh }: { title: string; subtitle: string; onRefresh?: () => void }) {

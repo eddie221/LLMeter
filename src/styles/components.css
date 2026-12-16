@@ -331,3 +331,10 @@
 .queueModelRow:last-child {
   border-bottom: none;
 }
+
+.tableMatchCount {
+  height: 30px;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+}

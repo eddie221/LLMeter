@@ -24,7 +24,8 @@ import type {
   UserAccount,
 } from '../types';
 import { modelChartColors } from '../constants';
-import { Header, ErrorCard } from '../components/common';
+import { Header, ErrorCard, NoMatches, TableControls } from '../components/common';
+import { useTableState } from '../hooks/useTableState';
 import { InferenceParamsPanel } from '../components/InferenceParams';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
@@ -443,6 +444,7 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
     }),
     [currentUser.id, currentUser.role, scope, startTs, endTs, filterUserId, filterModel],
   );
+  const modelBreakdownTable = useTableState(data?.model_usage, (item) => item.model, '10');
   const displayDailyUsage = useMemo(
     () => fillDailyUsageRange(data?.daily_usage ?? [], startTs, endTs),
     [data?.daily_usage, startTs, endTs],
@@ -569,6 +571,6 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
           : <TrendAreaChart points={displayDailyUsage} metric={chartTab} tone={chartTab === 'requests' ? 'green' : chartTab === 'input_tokens' ? 'purple' : chartTab === 'output_tokens' ? 'orange' : 'blue'} />}
       </div>
     </Card>
-    <Card withBorder><Title order={3}>Model breakdown</Title><Table.ScrollContainer minWidth={isPhone ? 0 : 760}><Table mt="md" className="stackTable"><Table.Thead><Table.Tr><Table.Th>Model</Table.Th><Table.Th>Provider</Table.Th><Table.Th>Requests</Table.Th><Table.Th>Input</Table.Th><Table.Th>Output</Table.Th><Table.Th>Total</Table.Th></Table.Tr></Table.Thead><Table.Tbody>{(data?.model_usage ?? []).map((item) => <Table.Tr key={item.model}><Table.Td data-label="Model">{item.model}</Table.Td><Table.Td data-label="Provider"><Badge color="green" variant="light">Local</Badge></Table.Td><Table.Td data-label="Requests">{item.requests.toLocaleString()}</Table.Td><Table.Td data-label="Input">{item.input_tokens.toLocaleString()}</Table.Td><Table.Td data-label="Output">{item.output_tokens.toLocaleString()}</Table.Td><Table.Td data-label="Total">{(item.input_tokens + item.output_tokens).toLocaleString()}</Table.Td></Table.Tr>)}</Table.Tbody></Table></Table.ScrollContainer></Card>
+    <Card withBorder><Group justify="space-between" align="end"><Title order={3}>Model breakdown</Title><TableControls {...modelBreakdownTable.controls} searchPlaceholder="Model name…" /></Group><Table.ScrollContainer minWidth={isPhone ? 0 : 760}><Table mt="md" className="stackTable"><Table.Thead><Table.Tr><Table.Th>Model</Table.Th><Table.Th>Provider</Table.Th><Table.Th>Requests</Table.Th><Table.Th>Input</Table.Th><Table.Th>Output</Table.Th><Table.Th>Total</Table.Th></Table.Tr></Table.Thead><Table.Tbody>{modelBreakdownTable.rows.map((item) => <Table.Tr key={item.model}><Table.Td data-label="Model">{item.model}</Table.Td><Table.Td data-label="Provider"><Badge color="green" variant="light">Local</Badge></Table.Td><Table.Td data-label="Requests">{item.requests.toLocaleString()}</Table.Td><Table.Td data-label="Input">{item.input_tokens.toLocaleString()}</Table.Td><Table.Td data-label="Output">{item.output_tokens.toLocaleString()}</Table.Td><Table.Td data-label="Total">{(item.input_tokens + item.output_tokens).toLocaleString()}</Table.Td></Table.Tr>)}</Table.Tbody></Table></Table.ScrollContainer>{modelBreakdownTable.noMatches ? <NoMatches search={modelBreakdownTable.search} /> : null}</Card>
   </Stack>;
 }
