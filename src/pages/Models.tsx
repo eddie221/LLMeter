@@ -44,6 +44,7 @@ import type {
 } from '../types';
 import { defaultModelLoadSettings } from '../constants';
 import { Bi } from '../components/Bi';
+import { AccelerationFields, rememberAcceleration, savedAcceleration } from '../components/AccelerationFields';
 import { EmptyState, ErrorCard, Header, LoadSettingsSection, StatusToast, TableControls } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
@@ -327,6 +328,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const [samplingSectionOpen, setSamplingSectionOpen] = useState(true);
   const [embeddingsSectionOpen, setEmbeddingsSectionOpen] = useState(false);
   const [lifetimeSectionOpen, setLifetimeSectionOpen] = useState(false);
+  const [accelerationSectionOpen, setAccelerationSectionOpen] = useState(false);
   const [modelLoading, setModelLoading] = useState(false);
   useEffect(() => {
     const interval = modelLoading ? 500 : 4000;
@@ -634,6 +636,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const contextLengthMax = selectedModel?.context_length_max ?? 131072;
   const isEmbeddingModel = !isMlxModel && (selectedModel?.model_type === 'feature-extraction' || selectedModel?.model_type === 'sentence-similarity');
   const loadControlsDisabled = modelLoading || !selectedModel || (!selectedIsLoaded && !selectedIsLoadable);
+  const draftCandidates = (data ?? []).filter(m => m.format === 'gguf' && m.status === 'ready' && m.id !== selectedModel?.id);
   const setClampedContextLength = (value: number) => setContextLength(Math.min(contextLengthMax, Math.max(512, Number(value) || 4096)));
   const currentLoadSettings = { ...loadSettings };
   const settingsChanged = Boolean(selectedIsLoaded && selectedLoadedStatus && (
@@ -677,11 +680,14 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     setLoadModelOpen(false);
     setLoadModelSearch('');
     try {
+      // Acceleration options belong to the model (e.g. its own draft model), so use the ones
+      // it was last loaded with rather than whatever model is selected in the panel.
+      const settings = { ...currentLoadSettings, ...savedAcceleration(model.id, defaultModelLoadSettings) };
       await invoke('load_model', {
         modelId: model.id,
         contextLength: model.format === 'mlx' ? null : contextLength,
         nThreads: model.format === 'mlx' ? null : (nThreads === '' ? 10 : nThreads),
-        loadSettings: model.format === 'mlx' ? { ...currentLoadSettings, enable_embeddings: false, pooling: null } : currentLoadSettings,
+        loadSettings: model.format === 'mlx' ? { ...settings, enable_embeddings: false, pooling: null } : settings,
         requesterRole: currentUser.role,
       });
       await refresh();
@@ -708,6 +714,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
         loadSettings: currentLoadSettings,
         requesterRole: currentUser.role,
       });
+      rememberAcceleration(selectedModel.id, currentLoadSettings);
       await refresh();
       setSelectedLoadedName(null);
     } catch (err) {
@@ -737,7 +744,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     } else if (selectedModel) {
       setClampedContextLength(selectedModel.format === 'mlx' ? (selectedModel.context_length_max ?? 4096) : 4096);
       setNThreads(10);
-      setLoadSettings({ ...defaultModelLoadSettings, enable_embeddings: isEmbeddingModel, pooling: selectedModel.pooling_type ?? null });
+      setLoadSettings({ ...defaultModelLoadSettings, ...savedAcceleration(selectedModel.id, defaultModelLoadSettings), enable_embeddings: isEmbeddingModel, pooling: selectedModel.pooling_type ?? null });
       setStopStringInput('');
     }
     setMmprojPathInput(selectedModel?.mmproj_path ?? '');
@@ -1015,6 +1022,8 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                             {mmprojectPathInput !== (selectedModel?.mmproj_path ?? '') && (
                               <Button size="xs" loading={savingMmproj} onClick={() => void saveMmproj()}>Save projector path</Button>
                             )}
+                            <Text size="xs" fw={800} c="dimmed" mt="xs" style={{ textTransform: 'uppercase', letterSpacing: '0.08em', fontSize: 10 }}>Acceleration</Text>
+                            <AccelerationFields size="xs" settings={loadSettings} onChange={setLoadSettings} disabled={loadControlsDisabled} isMlx={isMlxModel} draftCandidates={draftCandidates} />
                           </Stack>
                         </Tabs.Panel>
                         {/* Inference */}
@@ -1146,6 +1155,9 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                         {(isEmbeddingModel || loadSettings.enable_embeddings) && (
                           <Select label="Pooling" description="How token vectors are pooled into one embedding (--pooling)" data={[{ value: 'none', label: 'None (per-token)' }, { value: 'mean', label: 'Mean' }, { value: 'cls', label: 'CLS' }, { value: 'last', label: 'Last' }, { value: 'rank', label: 'Rank' }]} value={loadSettings.pooling} placeholder={selectedModel?.pooling_type ? `Model default (${selectedModel.pooling_type})` : 'Model default'} clearable onChange={(v) => setLoadSettings({ ...loadSettings, pooling: v })} disabled={loadControlsDisabled} />
                         )}
+                      </LoadSettingsSection>
+                      <LoadSettingsSection title="Acceleration" open={accelerationSectionOpen} onToggle={() => setAccelerationSectionOpen(!accelerationSectionOpen)}>
+                        <AccelerationFields settings={loadSettings} onChange={setLoadSettings} disabled={loadControlsDisabled} isMlx={isMlxModel} draftCandidates={draftCandidates} />
                       </LoadSettingsSection>
                       <LoadSettingsSection title="Lifetime" open={lifetimeSectionOpen} onToggle={() => setLifetimeSectionOpen(!lifetimeSectionOpen)}>
                         <NumberInput label="Auto-eject after (min)" description="Automatically unload this model after the specified minutes of inactivity. Leave empty to keep loaded indefinitely." min={1} allowDecimal={false} value={loadSettings.lifetime_secs !== null ? Math.round(loadSettings.lifetime_secs / 60) : ''} onChange={(v) => setLoadSettings({ ...loadSettings, lifetime_secs: v !== '' ? Number(v) * 60 : null })} disabled={loadControlsDisabled} />

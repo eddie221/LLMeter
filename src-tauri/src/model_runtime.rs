@@ -11,6 +11,7 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{sleep, Duration};
 
 const MAX_LOG_LINES: usize = 500;
+const CACHE_TTL_TICK_SECS: u64 = 10;
 
 /// Holds a model's request slot and its `active` count. Dropping it (including when the
 /// request future is cancelled) frees the slot and starts the idle-eject clock.
@@ -37,6 +38,8 @@ pub struct ModelRuntime {
     /// In-flight chat requests by request ID, so the user can stop them.
     chat_cancels: Arc<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
     last_used: Arc<Mutex<HashMap<String, std::time::Instant>>>,
+    /// When each model's KV cache was last erased by the cache TTL.
+    cache_cleared: Arc<Mutex<HashMap<String, std::time::Instant>>>,
     logs: Arc<Mutex<Vec<String>>>,
     pub client: reqwest::Client,
 }
@@ -50,6 +53,7 @@ impl Default for ModelRuntime {
             gates: Arc::new(Mutex::new(HashMap::new())),
             chat_cancels: Arc::new(std::sync::Mutex::new(HashMap::new())),
             last_used: Arc::new(Mutex::new(HashMap::new())),
+            cache_cleared: Arc::new(Mutex::new(HashMap::new())),
             logs: Arc::new(Mutex::new(Vec::new())),
             client: reqwest::Client::new(),
         }
@@ -65,6 +69,8 @@ struct LoadedModel {
     load_settings: Option<ModelLoadSettings>,
     child: Child,
     backend: RuntimeBackend,
+    /// Request slots (llama-server `--parallel`), the size of this model's request gate.
+    slots: usize,
 }
 
 /// Undoes `increment_active` if a queued request is dropped before it gets a slot.
@@ -349,8 +355,24 @@ impl ModelRuntime {
             settings.mlx_python_path = crate::mlx_env::ensure(db, self).await?
                 .map(|p| p.to_string_lossy().into_owned());
         }
+        let draft_model_path = match load_settings.as_ref().and_then(|s| s.draft_model_id) {
+            Some(_) if backend == RuntimeBackend::Mlx => None,
+            Some(draft_id) => {
+                let draft = db
+                    .get_model_by_id(draft_id)?
+                    .ok_or_else(|| format!("Draft model id {draft_id} no longer exists. Pick another draft model."))?;
+                if draft.id == model.id {
+                    return Err("The draft model must be a different, smaller model.".into());
+                }
+                if draft.format != "gguf" || !std::path::Path::new(&draft.path).is_file() {
+                    return Err(format!("Draft model '{}' must be an existing GGUF file.", draft.name));
+                }
+                Some(draft.path)
+            }
+            None => None,
+        };
         let port = find_free_port()?;
-        let (executable, args) = launch_command(backend, &model, &settings, port, effective_context_length, n_threads, &load_settings)?;
+        let (executable, args) = launch_command(backend, &model, &settings, port, effective_context_length, n_threads, &load_settings, draft_model_path.as_deref())?;
         let engine = backend.label();
 
         // Record the exact command line for this model load.
@@ -452,6 +474,7 @@ impl ModelRuntime {
                 load_settings,
                 child,
                 backend,
+                slots,
             },
         );
         drop(inner);
@@ -539,7 +562,70 @@ impl ModelRuntime {
         Ok(self.statuses().await)
     }
 
+    /// Erases every slot's KV cache of a llama.cpp model that has been idle for longer than
+    /// its `cache_ttl_secs`. Runs once per idle period: a new request re-arms it.
+    pub fn start_cache_ttl_loop(&self) {
+        let runtime = self.clone();
+        tokio::spawn(async move {
+            loop {
+                sleep(Duration::from_secs(CACHE_TTL_TICK_SECS)).await;
+                runtime.expire_idle_caches().await;
+            }
+        });
+    }
+
+    pub async fn expire_idle_caches(&self) -> Vec<String> {
+        let due: Vec<(String, u16, usize)> = {
+            let inner = self.inner.lock().await;
+            let last_used = self.last_used.lock().await;
+            let cleared = self.cache_cleared.lock().await;
+            let now = std::time::Instant::now();
+            inner
+                .iter()
+                .filter(|(_, loaded)| loaded.backend == RuntimeBackend::LlamaCpp)
+                .filter_map(|(name, loaded)| {
+                    let ttl = loaded.load_settings.as_ref()?.cache_ttl_secs.filter(|t| *t > 0)?;
+                    let used = *last_used.get(name)?;
+                    let idle = now.duration_since(used).as_secs() >= ttl as u64;
+                    let already = cleared.get(name).is_some_and(|at| *at >= used);
+                    (idle && !already).then(|| (name.clone(), loaded.port, loaded.slots))
+                })
+                .collect()
+        };
+        let mut expired = Vec::new();
+        for (name, port, slots) in due {
+            let gate = self.gates.lock().await.get(&name).cloned();
+            let Some(gate) = gate else { continue };
+            // Hold every request slot so no request can start while its cache is erased.
+            // A busy model is skipped and retried on the next tick.
+            let Ok(_all) = gate.clone().try_acquire_many_owned(slots as u32) else { continue };
+            let mut erased = 0i64;
+            for slot in 0..slots {
+                let url = format!("http://127.0.0.1:{port}/slots/{slot}?action=erase");
+                match self.client.post(&url).timeout(Duration::from_secs(10)).send().await {
+                    Ok(resp) if resp.status().is_success() => {
+                        let body: serde_json::Value = resp.json().await.unwrap_or_default();
+                        erased += body["n_erased"].as_i64().unwrap_or(0);
+                    }
+                    Ok(resp) => {
+                        self.push_log(format!("[{name}] Cache TTL: erasing slot {slot} failed ({})", resp.status())).await;
+                    }
+                    Err(err) => {
+                        self.push_log(format!("[{name}] Cache TTL: erasing slot {slot} failed: {err}")).await;
+                    }
+                }
+            }
+            self.cache_cleared.lock().await.insert(name.clone(), std::time::Instant::now());
+            if erased > 0 {
+                self.push_log(format!("[{name}] Cache TTL reached; cleared {erased} cached tokens from {slots} slot(s)")).await;
+            }
+            expired.push(name);
+        }
+        expired
+    }
+
     pub fn start_auto_eject_loop(&self) {
+        self.start_cache_ttl_loop();
         let runtime = self.clone();
         tokio::spawn(async move {
             loop {

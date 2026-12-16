@@ -107,7 +107,38 @@ pub struct ModelLoadSettings {
     pub pooling: Option<String>,
     #[serde(default)]
     pub lifetime_secs: Option<u32>,
+    // --- Acceleration (llama.cpp only; MLX ignores these) ---
+    /// Flash attention: "auto" (llama.cpp default), "on" or "off".
+    #[serde(default)]
+    pub flash_attention: Option<String>,
+    /// `--cache-reuse N`: min chunk size for reusing a cached prompt prefix. `None`/0 = off.
+    #[serde(default = "default_cache_reuse")]
+    pub cache_reuse: Option<u32>,
+    /// KV cache data type for K (`--cache-type-k`), e.g. "q8_0". `None` = f16.
+    #[serde(default)]
+    pub cache_type_k: Option<String>,
+    /// KV cache data type for V (`--cache-type-v`). Quantized V needs flash attention.
+    #[serde(default)]
+    pub cache_type_v: Option<String>,
+    /// Imported GGUF model used as the speculative-decoding draft (`-md`).
+    #[serde(default)]
+    pub draft_model_id: Option<i64>,
+    /// Max tokens the draft model proposes per step.
+    #[serde(default)]
+    pub draft_max: Option<u32>,
+    /// Erase the KV cache of every slot after this many idle seconds. `None` = keep.
+    #[serde(default)]
+    pub cache_ttl_secs: Option<u32>,
+    /// `--cache-ram` MiB for llama.cpp's host-memory prompt cache. `None` = llama.cpp default.
+    #[serde(default)]
+    pub cache_ram_mib: Option<i32>,
 }
+
+fn default_cache_reuse() -> Option<u32> {
+    Some(256)
+}
+
+pub const KV_CACHE_TYPES: &[&str] = &["f16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InferenceParams {
@@ -202,6 +233,12 @@ pub struct RequestLogRecord {
     pub status_code: i64,
     pub error_message: Option<String>,
     pub created_at: i64,
+    /// Prompt tokens served from the KV cache (llama.cpp `timings.cache_n`).
+    #[serde(default)]
+    pub cached_tokens: Option<i64>,
+    /// Generation speed reported by the runtime, or output tokens / wall time.
+    #[serde(default)]
+    pub tokens_per_second: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -79,7 +79,7 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
   const [selected, setSelected] = useState<RequestLogRecord | null>(null);
   const [logsShown, setLogsShown] = useState('25');
   const [logsPage, setLogsPage] = useState(0);
-  const [visibleColumns, setVisibleColumns] = useState<string[]>(['time', 'userId', 'username', 'endpoint', 'model', 'key', 'tokens', 'status', 'details']);
+  const [visibleColumns, setVisibleColumns] = useState<string[]>(['time', 'userId', 'username', 'endpoint', 'model', 'key', 'tokens', 'cached', 'speed', 'status', 'details']);
   const { data, error, reload } = useAsyncData<RequestLogRecord[]>(() => invoke('list_logs', { search, requesterUserId: currentUser.id, requesterRole: currentUser.role }), [search, currentUser.id, currentUser.role]);
   const logsPageData = paginateRows(data ?? [], logsPage, logsShown);
   const visibleLogs = logsPageData.rows;
@@ -92,6 +92,8 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
     { value: 'model', label: 'Model' },
     { value: 'key', label: 'Key' },
     { value: 'tokens', label: 'Tokens' },
+    { value: 'cached', label: 'Cached' },
+    { value: 'speed', label: 'Tokens/s' },
     { value: 'status', label: 'Status' },
     { value: 'details', label: 'Details' },
   ];
@@ -114,7 +116,7 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
       </Stack>
     </Card>
     <Card withBorder>
-      <Table.ScrollContainer minWidth={isPhone ? 0 : 980} type="native" className="logTableScroll">
+      <Table.ScrollContainer minWidth={isPhone ? 0 : 1120} type="native" className="logTableScroll">
         <Table highlightOnHover className="centeredLogTable stackTable">
           <Table.Thead><Table.Tr>
             {hasColumn('time') ? <Table.Th>Time</Table.Th> : null}
@@ -124,6 +126,8 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
             {hasColumn('model') ? <Table.Th>Model</Table.Th> : null}
             {hasColumn('key') ? <Table.Th>Key</Table.Th> : null}
             {hasColumn('tokens') ? <Table.Th>Tokens</Table.Th> : null}
+            {hasColumn('cached') ? <Table.Th>Cached</Table.Th> : null}
+            {hasColumn('speed') ? <Table.Th>Tokens/s</Table.Th> : null}
             {hasColumn('status') ? <Table.Th>Status</Table.Th> : null}
             {hasColumn('details') ? <Table.Th /> : null}
           </Table.Tr></Table.Thead>
@@ -135,6 +139,8 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
             {hasColumn('model') ? <Table.Td data-label="Model">{log.model ?? '-'}</Table.Td> : null}
             {hasColumn('key') ? <Table.Td data-label="Key">{log.api_key_prefix}</Table.Td> : null}
             {hasColumn('tokens') ? <Table.Td data-label="Tokens">{log.input_tokens}/{log.output_tokens}</Table.Td> : null}
+            {hasColumn('cached') ? <Table.Td data-label="Cached">{log.cached_tokens ?? '-'}</Table.Td> : null}
+            {hasColumn('speed') ? <Table.Td data-label="Tokens/s">{log.tokens_per_second != null ? log.tokens_per_second.toFixed(1) : '-'}</Table.Td> : null}
             {hasColumn('status') ? <Table.Td data-label="Status"><Badge color={log.status_code < 400 ? 'green' : 'red'}>{log.status_code}</Badge></Table.Td> : null}
             {hasColumn('details') ? <Table.Td data-label=""><Button size="xs" variant="light" onClick={() => setSelected(log)}>Details</Button></Table.Td> : null}
           </Table.Tr>)}</Table.Tbody>
@@ -153,6 +159,8 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
           <Card withBorder><Text size="xs" c="dimmed" tt="uppercase" fw={800}>Key</Text><Text>{selected.api_key_prefix}</Text></Card>
           <Card withBorder><Text size="xs" c="dimmed" tt="uppercase" fw={800}>Input tokens</Text><Text>{selected.input_tokens.toLocaleString()}</Text></Card>
           <Card withBorder><Text size="xs" c="dimmed" tt="uppercase" fw={800}>Output tokens</Text><Text>{selected.output_tokens.toLocaleString()}</Text></Card>
+          <Card withBorder><Text size="xs" c="dimmed" tt="uppercase" fw={800}>Cached prompt tokens</Text><Text>{selected.cached_tokens != null ? selected.cached_tokens.toLocaleString() : '-'}</Text></Card>
+          <Card withBorder><Text size="xs" c="dimmed" tt="uppercase" fw={800}>Tokens/s</Text><Text>{selected.tokens_per_second != null ? selected.tokens_per_second.toFixed(1) : '-'}</Text></Card>
         </SimpleGrid>
         <PromptBlock key={`in-${selected.id}`} label="Input" text={selected.input_text} />
         <PromptBlock key={`out-${selected.id}`} label="Output" text={selected.output_text} />

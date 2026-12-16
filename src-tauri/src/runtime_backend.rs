@@ -1,4 +1,4 @@
-use crate::types::{ModelLoadSettings, ModelRecord, SettingsRecord};
+use crate::types::{ModelLoadSettings, ModelRecord, SettingsRecord, KV_CACHE_TYPES};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +33,7 @@ pub fn launch_command(
     context_length: Option<u32>,
     n_threads: Option<u32>,
     load_settings: &Option<ModelLoadSettings>,
+    draft_model_path: Option<&str>,
 ) -> Result<(PathBuf, Vec<String>), String> {
     if backend == RuntimeBackend::Mlx {
         if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
@@ -93,10 +94,8 @@ pub fn launch_command(
         settings.concurrency().to_string(),
         "--kv-unified".into(),
         "--cont-batching".into(),
-        // Reuse a shared prompt prefix (e.g. a system prompt) across requests via KV shifting.
-        "--cache-reuse".into(),
-        "256".into(),
     ];
+    acceleration_args(&executable, load_settings.as_ref(), draft_model_path, &mut args)?;
     if let Some(ctx) = context_length {
         args.push("--ctx-size".into());
         args.push(ctx.to_string());
@@ -157,6 +156,83 @@ pub fn launch_command(
     }
 
     Ok((executable, args))
+}
+
+/// Adds the model's "Acceleration" options (prompt-cache reuse, KV cache quantization,
+/// flash attention, speculative decoding) to a llama-server command line. Flags whose
+/// spelling changed between llama.cpp releases are chosen from the binary's `--help`.
+fn acceleration_args(
+    executable: &Path,
+    settings: Option<&ModelLoadSettings>,
+    draft_model_path: Option<&str>,
+    args: &mut Vec<String>,
+) -> Result<(), String> {
+    let mut push = |flag: &str, value: Option<String>| {
+        args.push(flag.into());
+        if let Some(value) = value {
+            args.push(value);
+        }
+    };
+    // Reuse a shared prompt prefix (e.g. a system prompt) across requests via KV shifting.
+    // Without saved settings keep the long-standing default of 256.
+    let cache_reuse = settings.map_or(Some(256), |s| s.cache_reuse);
+    if let Some(n) = cache_reuse.filter(|n| *n > 0) {
+        push("--cache-reuse", Some(n.to_string()));
+    }
+    let Some(settings) = settings else { return Ok(()) };
+
+    let flash = settings.flash_attention.as_deref().unwrap_or("auto");
+    if !matches!(flash, "auto" | "on" | "off") {
+        return Err(format!("Unknown flash attention mode '{flash}'. Use auto, on or off."));
+    }
+    let kv_type = |name: &str, value: &Option<String>| -> Result<Option<String>, String> {
+        match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            None => Ok(None),
+            Some(v) if KV_CACHE_TYPES.contains(&v) => Ok(Some(v.to_string())),
+            Some(v) => Err(format!("Unsupported KV cache type for {name}: '{v}'.")),
+        }
+    };
+    let type_k = kv_type("K", &settings.cache_type_k)?;
+    let type_v = kv_type("V", &settings.cache_type_v)?;
+    if flash == "off" && type_v.as_deref().is_some_and(|v| v != "f16") {
+        return Err("A quantized V cache needs flash attention. Set Flash Attention to Auto or On, or keep the V cache at f16.".into());
+    }
+
+    if flash != "auto" {
+        let help = crate::llama_bundle::help_text(executable);
+        if help.contains("on|off|auto") || help.is_empty() {
+            push("--flash-attn", Some(flash.into()));
+        } else if flash == "on" {
+            // Older llama.cpp builds take -fa as a plain switch (off by default).
+            push("--flash-attn", None);
+        }
+    }
+    if let Some(t) = type_k {
+        push("--cache-type-k", Some(t));
+    }
+    if let Some(t) = type_v {
+        push("--cache-type-v", Some(t));
+    }
+    if let Some(mib) = settings.cache_ram_mib {
+        let help = crate::llama_bundle::help_text(executable);
+        if help.is_empty() || help.contains("--cache-ram") {
+            push("--cache-ram", Some(mib.to_string()));
+        }
+    }
+    if let Some(draft) = draft_model_path {
+        let help = crate::llama_bundle::help_text(executable);
+        push("--model-draft", Some(draft.to_string()));
+        // Newer llama.cpp picks the speculative type explicitly; a plain small model of the
+        // same family is "draft-simple".
+        if help.contains("--spec-type") && help.contains("draft-simple") {
+            push("--spec-type", Some("draft-simple".into()));
+        }
+        if let Some(n) = settings.draft_max.filter(|n| *n > 0) {
+            let flag = if help.contains("--spec-draft-n-max") { "--spec-draft-n-max" } else { "--draft-max" };
+            push(flag, Some(n.to_string()));
+        }
+    }
+    Ok(())
 }
 
 /// Validate a local model snapshot, including all indexed weight shards.
@@ -329,6 +405,14 @@ mod tests {
             enable_embeddings: false,
             pooling: None,
             lifetime_secs: None,
+            flash_attention: None,
+            cache_reuse: Some(256),
+            cache_type_k: None,
+            cache_type_v: None,
+            draft_model_id: None,
+            draft_max: None,
+            cache_ttl_secs: None,
+            cache_ram_mib: None,
         };
         let result = prepare_payload(
             RuntimeBackend::Mlx,
@@ -383,5 +467,73 @@ mod tests {
             .unwrap_err()
             .contains("missing.safetensors"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn accel(settings: &ModelLoadSettings, help: &str, draft: Option<&str>) -> Result<Vec<String>, String> {
+        let dir = std::env::temp_dir().join(crate::auth::generate_secret("llmeter-accel"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("llama-server");
+        std::fs::write(&exe, format!("#!/bin/sh\ncat <<'HELP'\n{help}\nHELP\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut args = Vec::new();
+        let result = acceleration_args(&exe, Some(settings), draft, &mut args).map(|_| args);
+        std::fs::remove_dir_all(dir).unwrap();
+        result
+    }
+
+    fn base_settings() -> ModelLoadSettings {
+        serde_json::from_value(json!({
+            "temperature": 0.8, "limit_response_length": false, "max_tokens": null,
+            "context_overflow": "truncate_middle", "stop_strings": [], "top_k": 40,
+            "repeat_penalty_enabled": false, "repeat_penalty": null,
+            "presence_penalty_enabled": false, "presence_penalty": null,
+            "top_p_enabled": false, "top_p": null, "min_p_enabled": false, "min_p": null
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn old_saved_settings_keep_cache_reuse_256() {
+        let settings = base_settings();
+        assert_eq!(settings.cache_reuse, Some(256));
+        let mut args = Vec::new();
+        acceleration_args(Path::new("/nonexistent"), None, None, &mut args).unwrap();
+        assert_eq!(args, ["--cache-reuse", "256"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn acceleration_flags_follow_the_llama_server_version() {
+        let mut s = base_settings();
+        s.flash_attention = Some("on".into());
+        s.cache_type_k = Some("q8_0".into());
+        s.cache_type_v = Some("q8_0".into());
+        s.cache_reuse = None;
+        s.draft_max = Some(16);
+        s.cache_ram_mib = Some(0);
+        let new_help = "-fa, --flash-attn [on|off|auto]\n--cache-ram N\n--spec-draft-n-max N\n--spec-type none,draft-simple";
+        let args = accel(&s, new_help, Some("/m/draft.gguf")).unwrap();
+        assert_eq!(args.join(" "), "--flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --cache-ram 0 --model-draft /m/draft.gguf --spec-type draft-simple --spec-draft-n-max 16");
+
+        // Older builds: -fa is a switch, --draft-max, no --cache-ram / --spec-type.
+        let old_help = "-fa, --flash-attn  enable Flash Attention\n--draft-max N";
+        let args = accel(&s, old_help, Some("/m/draft.gguf")).unwrap();
+        assert_eq!(args.join(" "), "--flash-attn --cache-type-k q8_0 --cache-type-v q8_0 --model-draft /m/draft.gguf --draft-max 16");
+    }
+
+    #[test]
+    fn quantized_v_cache_without_flash_attention_is_rejected() {
+        let mut s = base_settings();
+        s.flash_attention = Some("off".into());
+        s.cache_type_v = Some("q4_0".into());
+        let mut args = Vec::new();
+        assert!(acceleration_args(Path::new("/nonexistent"), Some(&s), None, &mut args).is_err());
+        s.cache_type_v = Some("bogus".into());
+        s.flash_attention = None;
+        assert!(acceleration_args(Path::new("/nonexistent"), Some(&s), None, &mut args).is_err());
     }
 }

@@ -200,6 +200,13 @@ llmeter model status              Show currently loaded models
 | `--min-p <f>` | Min-p sampling (e.g. `0.05`) |
 | `--repeat-penalty <f>` | Repetition penalty (e.g. `1.1`) |
 | `--max-tokens <n>` | Maximum response tokens |
+| `--flash-attn <s>` | Flash attention: `auto`, `on` or `off` |
+| `--cache-reuse <n>` | Min chunk to reuse a cached prompt prefix (`0` = off, default `256`) |
+| `--cache-type-k <t>` / `--cache-type-v <t>` | KV cache type: `f16`, `q8_0`, `q5_1`, `q5_0`, `q4_1`, `q4_0` (quantized V needs flash attention) |
+| `--draft <name\|id>` | Draft model for speculative decoding (a smaller GGUF of the same family) |
+| `--draft-max <n>` | Max draft tokens per step (default `16`) |
+| `--cache-ttl <n>` | Clear the model's KV cache after `<n>` idle minutes |
+| `--cache-ram <MiB>` | llama.cpp host prompt-cache size (`0` = off, `-1` = no limit) |
 
 ---
 

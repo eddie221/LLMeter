@@ -56,7 +56,7 @@ pub async fn run_app_chat(
         ))
         .await;
 
-    let log = |output_text: String, input_tokens: i64, output_tokens: i64, status_code: i64, error: Option<String>| {
+    let log = |output_text: String, input_tokens: i64, output_tokens: i64, status_code: i64, error: Option<String>, metrics: (Option<i64>, Option<f64>)| {
         let _ = db.add_log(&RequestLogRecord {
             id: 0,
             user_id,
@@ -72,6 +72,8 @@ pub async fn run_app_chat(
             status_code,
             error_message: error,
             created_at: now_ts(),
+            cached_tokens: metrics.0,
+            tokens_per_second: metrics.1,
         });
     };
 
@@ -103,7 +105,7 @@ pub async fn run_app_chat(
         }
         let output_tokens = token_estimate(&text);
         let input_tokens = token_estimate(&input_text);
-        log(text.clone(), input_tokens, output_tokens, 200, None);
+        log(text.clone(), input_tokens, output_tokens, 200, None, (None, None));
         return Ok(serde_json::json!({
             "text": text,
             "output_tokens": output_tokens,
@@ -116,7 +118,7 @@ pub async fn run_app_chat(
         Ok(result) => result,
         Err(err) => {
             runtime.push_log(format!("< 400 ERROR  {}", crate::truncate_log(&err, 160))).await;
-            log(String::new(), token_estimate(&input_text), 0, 400, Some(err.clone()));
+            log(String::new(), token_estimate(&input_text), 0, 400, Some(err.clone()), (None, None));
             return Err(err);
         }
     };
@@ -127,21 +129,24 @@ pub async fn run_app_chat(
         .and_then(|c| c.finish_reason.clone());
     runtime
         .push_log(format!(
-            "< 200 OK  in={} out={} total={}  {}ms  {:.1} tok/s",
+            "< 200 OK  in={} out={} total={} cached={}  {}ms  {:.1} tok/s",
             result.input_tokens,
             result.output_tokens,
             result.input_tokens + result.output_tokens,
+            result.cached_tokens.map_or_else(|| "-".to_string(), |n| n.to_string()),
             result.time_ms,
-            if result.time_ms > 0 { result.output_tokens as f64 * 1000.0 / result.time_ms as f64 } else { 0.0 }
+            result.speed()
         ))
         .await;
-    log(result.output_text.clone(), result.input_tokens, result.output_tokens, 200, None);
+    log(result.output_text.clone(), result.input_tokens, result.output_tokens, 200, None, (result.cached_tokens, result.tokens_per_second));
     tracing::info!(output_tokens = result.output_tokens, time_ms = result.time_ms, "chat completed");
     Ok(serde_json::json!({
         "text": result.output_text,
         "output_tokens": result.output_tokens,
         "input_tokens": result.input_tokens,
         "time_ms": result.time_ms,
+        "cached_tokens": result.cached_tokens,
+        "tokens_per_second": result.tokens_per_second,
         "finish_reason": finish_reason,
     }))
 }
