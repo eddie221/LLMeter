@@ -48,6 +48,7 @@ button .bi,
 /* Mantine's dark "dimmed" text is just under 4.5:1 on our panels; lift it to meet WCAG 2.2 AA. */
 :root[data-mantine-color-scheme='dark'] {
   --mantine-color-dimmed: #9a9a9a;
+  --mantine-color-placeholder: #8a8a8a;
 }
 
 /* Visible keyboard focus everywhere (WCAG 2.4.7 / 2.4.13). Mouse clicks keep the clean look. */
