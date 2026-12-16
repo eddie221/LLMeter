@@ -22,7 +22,6 @@ import {
   Tabs,
   Text,
   TextInput,
-  Textarea,
   Title,
   Tooltip,
 } from '@mantine/core';
@@ -316,7 +315,6 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const [hfFormatFilter, setHfFormatFilter] = useState<HfFormatFilter>('all');
   const [hfSort, setHfSort] = useState<string>('downloads');
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [mcpOpen, setMcpOpen] = useState(false);
   const [selectedModelId, setSelectedModelId] = useState<number | null>(null);
   const [selectedLoadedName, setSelectedLoadedName] = useState<string | null>(null);
   const [contextLength, setContextLength] = useState<number>(4096);
@@ -642,7 +640,6 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     JSON.stringify(currentLoadSettings) !== JSON.stringify(selectedLoadedStatus.load_settings ?? defaultModelLoadSettings)
   ));
   const runtimeError = loadedStatuses.find(s => s.error)?.error ?? null;
-  const mcpConfig = JSON.stringify({ mcpServers: { llmeter: { url: `http://${host}:${port}/sse` } } }, null, 2);
   const filteredHfModels = React.useMemo(() => hfModels.filter(model => {
     if (hfFormatFilter === 'gguf') return huggingFaceGgufFiles(model).length > 0;
     if (hfFormatFilter === 'mlx') return model.tags?.includes('mlx') ?? false;
@@ -1496,15 +1493,6 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
             <Button variant="default" disabled={deletingModelId !== null} onClick={() => setModelToDelete(null)}>Cancel</Button>
             <Button color="red" variant="light" loading={deletingModelId !== null} onClick={() => void confirmDeleteModel()}>Delete model</Button>
           </Group>
-        </Stack>
-      </Modal>
-
-      {/* ── mcp.json modal ── */}
-      <Modal opened={mcpOpen} onClose={() => setMcpOpen(false)} title="mcp.json" size="md">
-        <Stack>
-          <Text c="dimmed" size="sm">Add this to your Claude Desktop mcp.json to connect to the local server.</Text>
-          <Textarea readOnly value={mcpConfig} autosize minRows={6} className="mono" />
-          <Button onClick={() => navigator.clipboard.writeText(mcpConfig)}>Copy to clipboard</Button>
         </Stack>
       </Modal>
 
