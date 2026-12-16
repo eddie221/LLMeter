@@ -340,6 +340,8 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                     anthropic_api_key: s.anthropic_api_key,
                     inference_defaults: s.inference_defaults,
                     max_concurrency: s.max_concurrency,
+                    max_queue_length: s.max_queue_length,
+                    queue_timeout_secs: s.queue_timeout_secs,
                 })?;
             }
 
