@@ -22,5 +22,6 @@
 - Routed chat completions through the public LLMeter port by model name, then internally proxies to the matching private `llama-server` process.
 - Added a Queue page (desktop and web) where each user sees their own requests waiting for or running on a model, with their place in line and how busy each model is. Admins can switch to all users. Backed by `queue_status` / `GET /web/queue`.
 - Added token-by-token streaming (`"stream": true`) to the public `POST /v1/chat/completions` and `POST /v1/messages` endpoints, including tool calls; a client disconnect stops generation.
+- Changed the UI to meet WCAG 2.2 AA and Apple HIG basics: text contrast of at least 4.5:1, no text smaller than 12px, a visible keyboard focus ring, the system Reduce Motion setting honored, accessible names on icon-only buttons and sidebar items, and 24px minimum click targets.
 - Changed password storage to Argon2id; existing SHA-256 password hashes are upgraded automatically at the next sign-in.
 - Added per-model queue limits (Settings → Runtime): a full queue answers 429 and a request that waits too long answers 503.
