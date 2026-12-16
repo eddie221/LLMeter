@@ -123,6 +123,8 @@ impl Db {
         let _ = conn.execute_batch("ALTER TABLE models ADD COLUMN mmproj_path TEXT;");
         let _ = conn.execute_batch("ALTER TABLE models ADD COLUMN pooling_type TEXT;");
         let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN inference_defaults TEXT;");
+        let _ = conn.execute_batch("ALTER TABLE request_logs ADD COLUMN cached_tokens INTEGER;");
+        let _ = conn.execute_batch("ALTER TABLE request_logs ADD COLUMN tokens_per_second REAL;");
         let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN mlx_python_path TEXT;");
         let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN max_concurrency INTEGER;");
         let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN max_queue_length INTEGER;");
@@ -953,9 +955,9 @@ impl Db {
     pub fn add_log(&self, log: &RequestLogRecord) -> Result<(), String> {
         self.connect()?
             .execute(
-                "INSERT INTO request_logs (user_id, api_key_prefix, endpoint, model, input_text, output_text, input_tokens, output_tokens, status_code, error_message, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![log.user_id, log.api_key_prefix, log.endpoint, log.model, log.input_text, log.output_text, log.input_tokens, log.output_tokens, log.status_code, log.error_message, log.created_at],
+                "INSERT INTO request_logs (user_id, api_key_prefix, endpoint, model, input_text, output_text, input_tokens, output_tokens, status_code, error_message, created_at, cached_tokens, tokens_per_second)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![log.user_id, log.api_key_prefix, log.endpoint, log.model, log.input_text, log.output_text, log.input_tokens, log.output_tokens, log.status_code, log.error_message, log.created_at, log.cached_tokens, log.tokens_per_second],
             )
             .map_err(|err| err.to_string())?;
         Ok(())
@@ -972,7 +974,7 @@ impl Db {
         let admin = requester_role == "admin";
         let conn = self.connect()?;
         let mut stmt = conn.prepare(
-            "SELECT request_logs.id, request_logs.user_id, users.username, users.display_name, api_key_prefix, endpoint, model, input_text, output_text, input_tokens, output_tokens, status_code, error_message, request_logs.created_at
+            "SELECT request_logs.id, request_logs.user_id, users.username, users.display_name, api_key_prefix, endpoint, model, input_text, output_text, input_tokens, output_tokens, status_code, error_message, request_logs.created_at, request_logs.cached_tokens, request_logs.tokens_per_second
              FROM request_logs
              LEFT JOIN users ON users.id = request_logs.user_id
              WHERE (?1 = 1 OR request_logs.user_id = ?2)
@@ -1345,6 +1347,8 @@ fn log_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestLogRecord> {
         status_code: row.get(11)?,
         error_message: row.get(12)?,
         created_at: row.get(13)?,
+        cached_tokens: row.get(14).unwrap_or(None),
+        tokens_per_second: row.get(15).unwrap_or(None),
     })
 }
 

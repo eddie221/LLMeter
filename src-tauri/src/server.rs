@@ -1174,6 +1174,8 @@ async fn chat_completions(
                 status_code: 400,
                 error_message: Some(message.clone()),
                 created_at: now_ts(),
+                cached_tokens: None,
+                tokens_per_second: None,
             });
             return api_error(StatusCode::BAD_REQUEST, &message);
         }
@@ -1212,12 +1214,13 @@ async fn chat_completions(
             state
                 .runtime
                 .push_log(format!(
-                    "< 200 OK  in={} out={} total={}  {}ms  {:.1} tok/s",
+                    "< 200 OK  in={} out={} total={} cached={}  {}ms  {:.1} tok/s",
                     result.input_tokens,
                     result.output_tokens,
                     result.input_tokens + result.output_tokens,
+                    result.cached_tokens.map_or_else(|| "-".to_string(), |n| n.to_string()),
                     result.time_ms,
-                    if result.time_ms > 0 { result.output_tokens as f64 * 1000.0 / result.time_ms as f64 } else { 0.0 }
+                    result.speed()
                 ))
                 .await;
             let _ = state.db.add_log(&RequestLogRecord {
@@ -1235,6 +1238,8 @@ async fn chat_completions(
                 status_code: 200,
                 error_message: None,
                 created_at: now_ts(),
+                cached_tokens: result.cached_tokens,
+                tokens_per_second: result.tokens_per_second,
             });
             Json(result.response).into_response()
         }
@@ -1258,6 +1263,8 @@ async fn chat_completions(
                 status_code: chat_error_status(&err).as_u16() as i64,
                 error_message: Some(err.clone()),
                 created_at: now_ts(),
+                cached_tokens: None,
+                tokens_per_second: None,
             });
             api_error(chat_error_status(&err), &err)
         }
@@ -1333,6 +1340,27 @@ fn log_api_request(
     status_code: i64,
     error_message: Option<String>,
 ) {
+    log_api_request_with_metrics(
+        db, auth, endpoint, model, input_text, output_text, input_tokens, output_tokens,
+        status_code, error_message, (None, None),
+    );
+}
+
+/// `log_api_request` for a finished reply: also records cached prompt tokens and tokens/s.
+#[allow(clippy::too_many_arguments)]
+fn log_api_request_with_metrics(
+    db: &Db,
+    auth: &AuthContext,
+    endpoint: &str,
+    model: &str,
+    input_text: String,
+    output_text: String,
+    input_tokens: i64,
+    output_tokens: i64,
+    status_code: i64,
+    error_message: Option<String>,
+    metrics: (Option<i64>, Option<f64>),
+) {
     let _ = db.add_log(&RequestLogRecord {
         id: 0,
         user_id: auth.user_id,
@@ -1348,17 +1376,20 @@ fn log_api_request(
         status_code,
         error_message,
         created_at: now_ts(),
+        cached_tokens: metrics.0,
+        tokens_per_second: metrics.1,
     });
 }
 
-fn ok_log_line(input_tokens: i64, output_tokens: i64, time_ms: i64) -> String {
+fn ok_log_line(result: &crate::inference::InferenceResult) -> String {
     format!(
-        "< 200 OK  in={} out={} total={}  {}ms  {:.1} tok/s",
-        input_tokens,
-        output_tokens,
-        input_tokens + output_tokens,
-        time_ms,
-        if time_ms > 0 { output_tokens as f64 * 1000.0 / time_ms as f64 } else { 0.0 }
+        "< 200 OK  in={} out={} total={} cached={}  {}ms  {:.1} tok/s",
+        result.input_tokens,
+        result.output_tokens,
+        result.input_tokens + result.output_tokens,
+        result.cached_tokens.map_or_else(|| "-".to_string(), |n| n.to_string()),
+        result.time_ms,
+        result.speed()
     )
 }
 
@@ -1459,11 +1490,12 @@ async fn openai_stream(
                 let _ = tx.send(StreamMsg::Data("data: [DONE]\n\n".into()));
                 state
                     .runtime
-                    .push_log(ok_log_line(result.input_tokens, result.output_tokens, result.time_ms))
+                    .push_log(ok_log_line(&result))
                     .await;
-                log_api_request(
+                log_api_request_with_metrics(
                     &state.db, &auth, ENDPOINT, &model, result.input_text, result.output_text,
                     result.input_tokens, result.output_tokens, 200, None,
+                    (result.cached_tokens, result.tokens_per_second),
                 );
             }
             Some(Err(err)) => {
@@ -1566,6 +1598,8 @@ async fn embeddings(
                 status_code: 400,
                 error_message: Some(message.clone()),
                 created_at: now_ts(),
+                cached_tokens: None,
+                tokens_per_second: None,
             });
             return api_error(StatusCode::BAD_REQUEST, &message);
         }
@@ -1598,6 +1632,8 @@ async fn embeddings(
                 status_code: 400,
                 error_message: Some(err.clone()),
                 created_at: now_ts(),
+                cached_tokens: None,
+                tokens_per_second: None,
             });
             return api_error(StatusCode::BAD_REQUEST, &err);
         }
@@ -1641,6 +1677,8 @@ async fn embeddings(
                 status_code: 500,
                 error_message: Some(msg.clone()),
                 created_at: now_ts(),
+                cached_tokens: None,
+                tokens_per_second: None,
             });
             return api_error(StatusCode::INTERNAL_SERVER_ERROR, &msg);
         }
@@ -1669,6 +1707,8 @@ async fn embeddings(
             status_code: status.as_u16() as i64,
             error_message: Some(err_msg),
             created_at: now_ts(),
+            cached_tokens: None,
+            tokens_per_second: None,
         });
         return (
             StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
@@ -1704,6 +1744,8 @@ async fn embeddings(
         status_code: 200,
         error_message: None,
         created_at: now_ts(),
+        cached_tokens: None,
+        tokens_per_second: None,
     });
     (
         StatusCode::OK,
@@ -1751,6 +1793,8 @@ async fn anthropic_messages(
                 status_code: 400,
                 error_message: Some(message.clone()),
                 created_at: now_ts(),
+                cached_tokens: None,
+                tokens_per_second: None,
             });
             return api_error(StatusCode::BAD_REQUEST, &message);
         }
@@ -1831,12 +1875,13 @@ async fn anthropic_messages(
             state
                 .runtime
                 .push_log(format!(
-                    "< 200 OK  in={} out={} total={}  {}ms  {:.1} tok/s",
+                    "< 200 OK  in={} out={} total={} cached={}  {}ms  {:.1} tok/s",
                     result.input_tokens,
                     result.output_tokens,
                     result.input_tokens + result.output_tokens,
+                    result.cached_tokens.map_or_else(|| "-".to_string(), |n| n.to_string()),
                     result.time_ms,
-                    if result.time_ms > 0 { result.output_tokens as f64 * 1000.0 / result.time_ms as f64 } else { 0.0 }
+                    result.speed()
                 ))
                 .await;
             let _ = state.db.add_log(&RequestLogRecord {
@@ -1854,6 +1899,8 @@ async fn anthropic_messages(
                 status_code: 200,
                 error_message: None,
                 created_at: now_ts(),
+                cached_tokens: result.cached_tokens,
+                tokens_per_second: result.tokens_per_second,
             });
             let tool_blocks = result
                 .response
@@ -1904,6 +1951,8 @@ async fn anthropic_messages(
                 status_code: chat_error_status(&err).as_u16() as i64,
                 error_message: Some(err.clone()),
                 created_at: now_ts(),
+                cached_tokens: None,
+                tokens_per_second: None,
             });
             api_error(chat_error_status(&err), &err)
         }
@@ -2252,11 +2301,12 @@ async fn anthropic_stream(
                 let _ = tx.send(StreamMsg::Data(anthropic_sse(&events)));
                 state
                     .runtime
-                    .push_log(ok_log_line(result.input_tokens, result.output_tokens, result.time_ms))
+                    .push_log(ok_log_line(&result))
                     .await;
-                log_api_request(
+                log_api_request_with_metrics(
                     &state.db, &auth, ENDPOINT, &model, result.input_text, result.output_text,
                     result.input_tokens, result.output_tokens, 200, None,
+                    (result.cached_tokens, result.tokens_per_second),
                 );
             }
             Some(Err(err)) => {
@@ -2330,6 +2380,8 @@ async fn simple_chat(
                 status_code: 400,
                 error_message: Some(message.clone()),
                 created_at: now_ts(),
+                cached_tokens: None,
+                tokens_per_second: None,
             });
             return api_error(StatusCode::BAD_REQUEST, &message);
         }
@@ -2383,12 +2435,13 @@ async fn simple_chat(
             state
                 .runtime
                 .push_log(format!(
-                    "< 200 OK  in={} out={} total={}  {}ms  {:.1} tok/s",
+                    "< 200 OK  in={} out={} total={} cached={}  {}ms  {:.1} tok/s",
                     result.input_tokens,
                     result.output_tokens,
                     result.input_tokens + result.output_tokens,
+                    result.cached_tokens.map_or_else(|| "-".to_string(), |n| n.to_string()),
                     result.time_ms,
-                    if result.time_ms > 0 { result.output_tokens as f64 * 1000.0 / result.time_ms as f64 } else { 0.0 }
+                    result.speed()
                 ))
                 .await;
             let _ = state.db.add_log(&RequestLogRecord {
@@ -2406,6 +2459,8 @@ async fn simple_chat(
                 status_code: 200,
                 error_message: None,
                 created_at: now_ts(),
+                cached_tokens: result.cached_tokens,
+                tokens_per_second: result.tokens_per_second,
             });
             Json(json!({
                 "model": model,
@@ -2438,6 +2493,8 @@ async fn simple_chat(
                 status_code: chat_error_status(&err).as_u16() as i64,
                 error_message: Some(err.clone()),
                 created_at: now_ts(),
+                cached_tokens: None,
+                tokens_per_second: None,
             });
             api_error(chat_error_status(&err), &err)
         }

@@ -183,3 +183,50 @@ fn system_llama_server_candidates() -> Vec<PathBuf> {
     ]);
     candidates
 }
+
+/// `--help` output of a llama-server binary, cached per path. Used to pick flag spellings
+/// that changed between llama.cpp releases. Empty if the binary could not be run.
+pub fn help_text(executable: &std::path::Path) -> String {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Option<std::time::SystemTime>, String)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    // Re-read when the binary is replaced (e.g. the user points Settings at a newer build).
+    let modified = std::fs::metadata(executable).and_then(|m| m.modified()).ok();
+    if let Some((seen, text)) = cache.lock().unwrap().get(executable) {
+        if *seen == modified {
+            return text.clone();
+        }
+    }
+    let text = (|| {
+        let mut child = StdCommand::new(executable)
+            .arg("--help")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .ok()?;
+        // Read pipes on threads so a long help text cannot block the child.
+        let mut stdout = child.stdout.take()?;
+        let mut stderr = child.stderr.take()?;
+        let out = std::thread::spawn(move || { let mut s = String::new(); let _ = std::io::Read::read_to_string(&mut stdout, &mut s); s });
+        let err = std::thread::spawn(move || { let mut s = String::new(); let _ = std::io::Read::read_to_string(&mut stderr, &mut s); s });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+            }
+        }
+        Some(format!("{}{}", out.join().unwrap_or_default(), err.join().unwrap_or_default()))
+    })()
+    .unwrap_or_default();
+    cache.lock().unwrap().insert(executable.to_path_buf(), (modified, text.clone()));
+    text
+}

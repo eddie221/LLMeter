@@ -242,6 +242,8 @@ async fn daemon_main(db_path: PathBuf) -> Result<(), String> {
     let runtime = ModelRuntime::new();
     crate::mlx_env::start_background(db.clone(), runtime.clone());
     let server = ServerManager::new();
+    // Lifetime auto-eject and cache TTL apply to the headless server too.
+    runtime.start_auto_eject_loop();
 
     server
         .ensure_service(db, runtime.clone(), session_store_dir)
@@ -577,6 +579,29 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let enable_embeddings = a.flags.contains_key("embeddings");
             let pooling = a.get("pooling", "P").map(str::to_string);
             let lifetime_secs = a.flag_u32("lifetime").map(|m| m * 60);
+            let flash_attention = a.get("flash-attn", "fa").map(str::to_string);
+            let cache_type_k = a.get("cache-type-k", "ctk").map(str::to_string);
+            let cache_type_v = a.get("cache-type-v", "ctv").map(str::to_string);
+            let cache_reuse = a.flag_u32("cache-reuse");
+            let draft_model_id = match a.get("draft", "md") {
+                Some(name) => Some(match name.parse::<i64>() {
+                    Ok(id) => id,
+                    Err(_) => db.get_model_by_name(name)?
+                        .ok_or_else(|| format!("no draft model found with name '{name}'"))?
+                        .id,
+                }),
+                None => None,
+            };
+            let draft_max = a.flag_u32("draft-max");
+            let cache_ttl_secs = a.flag_u32("cache-ttl").map(|m| m * 60);
+            let cache_ram_mib = a.get("cache-ram", "cram").and_then(|v| v.parse::<i32>().ok());
+            let has_acceleration = flash_attention.is_some()
+                || cache_type_k.is_some()
+                || cache_type_v.is_some()
+                || cache_reuse.is_some()
+                || draft_model_id.is_some()
+                || cache_ttl_secs.is_some()
+                || cache_ram_mib.is_some();
 
             let has_any_setting = temperature.is_some()
                 || top_p.is_some()
@@ -589,7 +614,8 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 || !stop_strings.is_empty()
                 || enable_embeddings
                 || pooling.is_some()
-                || lifetime_secs.is_some();
+                || lifetime_secs.is_some()
+                || has_acceleration;
 
             let load_settings = if has_any_setting {
                 Some(ModelLoadSettings {
@@ -610,6 +636,15 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                     enable_embeddings,
                     pooling,
                     lifetime_secs,
+                    flash_attention,
+                    // 0 turns prompt-prefix reuse off; omitted keeps the default of 256.
+                    cache_reuse: Some(cache_reuse.unwrap_or(256)).filter(|n| *n > 0),
+                    cache_type_k,
+                    cache_type_v,
+                    draft_model_id,
+                    draft_max: draft_max.or(draft_model_id.map(|_| 16)),
+                    cache_ttl_secs,
+                    cache_ram_mib,
                 })
             } else {
                 None
@@ -955,6 +990,14 @@ fn print_help() {
     println!("    --embeddings                 Enable embeddings mode (/v1/embeddings)");
     println!("    --pooling <s>                Pooling: none | mean | cls | last | rank");
     println!("    --lifetime <n>               Auto-eject after <n> minutes of inactivity");
+    println!("    --flash-attn <s>             Flash attention: auto | on | off");
+    println!("    --cache-reuse <n>            Min chunk to reuse a cached prompt prefix (0 = off, default 256)");
+    println!("    --cache-type-k <t>           KV cache type for K: f16 | q8_0 | q5_1 | q5_0 | q4_1 | q4_0");
+    println!("    --cache-type-v <t>           KV cache type for V (quantized V needs flash attention)");
+    println!("    --draft <name|id>            Draft model for speculative decoding (smaller GGUF, same family)");
+    println!("    --draft-max <n>              Max draft tokens per step (default 16)");
+    println!("    --cache-ttl <n>              Clear the KV cache after <n> idle minutes");
+    println!("    --cache-ram <MiB>            llama.cpp host prompt-cache size (0 = off, -1 = no limit)");
     println!("  model unload [--name <n>]    Unload a named model (omit to unload all)");
     println!("  model status                 Show currently loaded models");
     println!("    --detail                     Show inference settings for each loaded model\n");

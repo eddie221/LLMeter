@@ -120,6 +120,10 @@ pub struct ChatCompletionResponse {
     pub model: String,
     pub choices: Vec<ChatChoice>,
     pub usage: Option<ChatUsage>,
+    /// llama.cpp's per-request `timings` (cache_n, predicted_per_second, ...). Read for
+    /// metrics only; not sent back to API clients so the response shape stays OpenAI's.
+    #[serde(default, skip_serializing)]
+    pub timings: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,6 +138,8 @@ pub struct ChatUsage {
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
     pub total_tokens: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens_details: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -144,6 +150,37 @@ pub struct InferenceResult {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub time_ms: i64,
+    /// Prompt tokens reused from the KV cache, when the runtime reports it.
+    pub cached_tokens: Option<i64>,
+    /// Decode speed: the runtime's own figure when reported, else output tokens / wall time.
+    pub tokens_per_second: Option<f64>,
+}
+
+impl InferenceResult {
+    /// Tokens/s for logs: the runtime's figure, else output tokens over wall time.
+    pub fn speed(&self) -> f64 {
+        self.tokens_per_second.unwrap_or_else(|| wall_speed(self.output_tokens, self.time_ms))
+    }
+}
+
+fn wall_speed(output_tokens: i64, time_ms: i64) -> f64 {
+    if time_ms > 0 { output_tokens as f64 * 1000.0 / time_ms as f64 } else { 0.0 }
+}
+
+/// Pull cached prompt tokens and decode speed out of a llama.cpp response.
+pub fn runtime_metrics(response: &ChatCompletionResponse) -> (Option<i64>, Option<f64>) {
+    let timings = response.timings.as_ref();
+    let cached = timings
+        .and_then(|t| t["cache_n"].as_i64())
+        .or_else(|| {
+            response.usage.as_ref()
+                .and_then(|u| u.prompt_tokens_details.as_ref())
+                .and_then(|d| d["cached_tokens"].as_i64())
+        });
+    let speed = timings
+        .and_then(|t| t["predicted_per_second"].as_f64())
+        .filter(|v| v.is_finite() && *v > 0.0);
+    (cached, speed)
 }
 
 #[tracing::instrument(skip_all, fields(model = %request.model, num_messages = request.messages.len()), err)]
@@ -333,8 +370,11 @@ pub async fn run_chat_with(
             prompt_tokens: input_tokens,
             completion_tokens: output_tokens,
             total_tokens: input_tokens + output_tokens,
+            prompt_tokens_details: None,
         });
     }
+    let (cached_tokens, runtime_speed) = runtime_metrics(&parsed);
+    let tokens_per_second = runtime_speed.or_else(|| (time_ms > 0).then(|| wall_speed(output_tokens, time_ms)));
 
     tracing::info!(
         input_tokens,
@@ -349,6 +389,8 @@ pub async fn run_chat_with(
         input_tokens,
         output_tokens,
         time_ms,
+        cached_tokens,
+        tokens_per_second,
     })
 }
 
@@ -365,6 +407,7 @@ async fn read_chat_stream(
     let mut tool_calls: Vec<serde_json::Value> = Vec::new();
     let mut finish_reason: Option<String> = None;
     let mut usage: Option<ChatUsage> = None;
+    let mut timings: Option<serde_json::Value> = None;
     let mut id = String::new();
     'stream: while let Some(chunk) = response
         .chunk()
@@ -413,7 +456,11 @@ async fn read_chat_stream(
                     prompt_tokens: u["prompt_tokens"].as_i64().unwrap_or(0),
                     completion_tokens: u["completion_tokens"].as_i64().unwrap_or(0),
                     total_tokens: u["total_tokens"].as_i64().unwrap_or(0),
+                    prompt_tokens_details: u.get("prompt_tokens_details").filter(|d| d.is_object()).cloned(),
                 });
+            }
+            if let Some(t) = value.get("timings").filter(|t| t.is_object()) {
+                timings = Some(t.clone());
             }
         }
     }
@@ -432,6 +479,7 @@ async fn read_chat_stream(
             finish_reason,
         }],
         usage,
+        timings,
     })
 }
 
@@ -641,7 +689,9 @@ async fn run_anthropic_chat(
             prompt_tokens: input_tokens,
             completion_tokens: output_tokens,
             total_tokens: input_tokens + output_tokens,
+            prompt_tokens_details: None,
         }),
+        timings: None,
     };
 
     tracing::info!(
@@ -657,6 +707,8 @@ async fn run_anthropic_chat(
         input_tokens,
         output_tokens,
         time_ms,
+        cached_tokens: None,
+        tokens_per_second: (time_ms > 0).then(|| wall_speed(output_tokens, time_ms)),
     })
 }
 

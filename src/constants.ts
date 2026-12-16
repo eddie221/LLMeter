@@ -41,6 +41,14 @@ export const defaultModelLoadSettings: ModelLoadSettings = {
   enable_embeddings: false,
   pooling: null,
   lifetime_secs: null,
+  flash_attention: null,
+  cache_reuse: 256,
+  cache_type_k: null,
+  cache_type_v: null,
+  draft_model_id: null,
+  draft_max: null,
+  cache_ttl_secs: null,
+  cache_ram_mib: null,
 };
 
 export const modelChartColors = ['#14b8a6', '#3b82f6', '#f2418f', '#9b5cf6', '#ff8a33', '#61c46d', '#facc15', '#38bdf8', '#fb7185', '#a3e635'];
