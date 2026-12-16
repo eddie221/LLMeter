@@ -3,9 +3,10 @@ import { Badge, Button, Card, Group, SimpleGrid, Stack, Table, Text } from '@man
 import { useEffect, useState } from 'react';
 
 import type { QueueSnapshot, QueueTask, UserAccount } from '../types';
-import { EmptyState, ErrorCard, Header } from '../components/common';
+import { EmptyState, ErrorCard, Header, NoMatches, TableControls } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
+import { useTableState } from '../hooks/useTableState';
 
 const REFRESH_MS = 2000;
 
@@ -42,6 +43,7 @@ export function QueuePage({ currentUser }: { currentUser: UserAccount }) {
   const showAll = isAdmin && scope === 'all';
   const queued = tasks.filter(t => t.state === 'queued');
   const running = tasks.filter(t => t.state === 'running');
+  const tasksTable = useTableState(tasks, (task) => `${task.state} ${task.model} ${task.username ?? ''} ${sourceLabel(task)}`);
   const myModels = showAll ? models : models.filter(m => tasks.some(t => t.model === m.model));
 
   return <Stack>
@@ -80,6 +82,10 @@ export function QueuePage({ currentUser }: { currentUser: UserAccount }) {
       />
     ) : (
       <Card withBorder>
+        <Group justify="space-between" mb="sm">
+          <Text fw={700}>Requests</Text>
+          <TableControls {...tasksTable.controls} searchPlaceholder={showAll ? 'Model, user, source…' : 'Model, source…'} />
+        </Group>
         <Table.ScrollContainer minWidth={isPhone ? 0 : 760}>
           <Table className="stackTable" verticalSpacing="sm">
             <Table.Thead>
@@ -93,7 +99,7 @@ export function QueuePage({ currentUser }: { currentUser: UserAccount }) {
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
-              {tasks.map(task => {
+              {tasksTable.rows.map(task => {
                 const waited = (task.started_at ?? now) - task.enqueued_at;
                 return (
                   <Table.Tr key={task.id}>
@@ -113,6 +119,7 @@ export function QueuePage({ currentUser }: { currentUser: UserAccount }) {
             </Table.Tbody>
           </Table>
         </Table.ScrollContainer>
+        {tasksTable.noMatches ? <NoMatches search={tasksTable.search} /> : null}
       </Card>
     )}
 
