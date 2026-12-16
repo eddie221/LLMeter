@@ -1,6 +1,10 @@
-# LLMeter
+# CLAUDE.md
 
-Desktop app (Tauri 2, Rust + React/TypeScript) that runs local LLMs behind an OpenAI-compatible HTTP server.
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project
+
+LLMeter is a desktop app (Tauri 2, Rust + React/TypeScript) that runs local LLMs behind an OpenAI-compatible HTTP server.
 Models run as child processes: **llama-server** for GGUF, **mlx-lm** (`python -m mlx_lm server`) for MLX on Apple Silicon.
 
 ## Commands
@@ -11,10 +15,16 @@ npm run tauri dev            # desktop app with hot reload
 npm run build                # tsc + vite build -> dist/
 npx tsc --noEmit             # frontend type check
 cd src-tauri && cargo test   # Rust tests
+cd src-tauri && cargo test <name_substring>   # one Rust test, e.g. `cargo test acquire_slot`
 cd src-tauri && cargo build  # also builds the `llmeter` CLI/daemon binary
+python3 -m unittest discover -s src-tauri/python -p 'test_*.py'   # MLX venv bootstrap tests
+npm run license:check        # license allowlist: Node deps + cargo-deny (deny.toml)
+npm run bundle:llama [path]  # stage a llama-server build into src-tauri/resources/llama/<os>-<arch>/
 ```
 
-`docs/` holds ARCHITECTURE, PROJECT_STRUCTURE, CLI and TEST_PLAN; `MANUAL.md` documents the Rust modules function by function. Update them when you change what they describe.
+Rust unit tests live in `#[cfg(test)] mod tests` at the bottom of `model_runtime.rs`, `runtime_backend.rs` and `server.rs`. CI (`.github/workflows/ci.yml`, Linux/macOS/Windows) runs `npx tsc --noEmit`, `npm run build`, `cargo build`, `cargo test`, and CLI smoke tests (`--help` and a bad-credentials rejection); pushes to main also build a draft Tauri release.
+
+`docs/` holds ARCHITECTURE, PROJECT_STRUCTURE, SPEC, CLI, CLI_MANUAL, TEST_PLAN, TODO and CHANGELOG. Update them when you change what they describe.
 
 ## Layout
 
@@ -25,6 +35,9 @@ cd src-tauri && cargo build  # also builds the `llmeter` CLI/daemon binary
   - `model_runtime.rs` – loads/ejects model processes, per-model request queue. `runtime_backend.rs` – builds the llama-server / mlx-lm command lines.
   - `inference.rs` – talks to the model process (streaming and non-streaming). `chat_service.rs` – the in-app chat flow shared by desktop and web.
   - `db.rs` – SQLite. `mlx_env.rs` + `python/` – app-managed MLX venv.
+  - `llama_bundle.rs` – resolves the llama-server binary: Settings override, then the bundled copy (`resources/llama/*.tar.gz`, extracted on first use), then system paths.
+- `src-tauri/src/main.rs`: `--daemon-worker` runs the headless server; any other argument runs the Rust admin CLI; no arguments opens the GUI.
+- `scripts/llmeter-cli.mjs` (`npm run cli`) is a separate Node CLI with LM Studio-style commands (`ls`, `ps`, `load`, `chat`, ...) that talks to a running server over HTTP with an API key. It is not the Rust CLI in `cli.rs`.
 - `src-tauri/build.rs` embeds `dist/` into the binary so the server can serve the web UI.
 
 ## How things fit together
