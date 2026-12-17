@@ -1183,7 +1183,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                           <Select label="Pooling" description="How token vectors are pooled into one embedding (--pooling)" data={[{ value: 'none', label: 'None (per-token)' }, { value: 'mean', label: 'Mean' }, { value: 'cls', label: 'CLS' }, { value: 'last', label: 'Last' }, { value: 'rank', label: 'Rank' }]} value={loadSettings.pooling} placeholder={selectedModel?.pooling_type ? `Model default (${selectedModel.pooling_type})` : 'Model default'} clearable onChange={(v) => setLoadSettings({ ...loadSettings, pooling: v })} disabled={loadControlsDisabled} />
                         )}
                       </LoadSettingsSection>
-                      <LoadSettingsSection title="Acceleration" open={accelerationSectionOpen} onToggle={() => setAccelerationSectionOpen(!accelerationSectionOpen)}>
+                      <LoadSettingsSection title="KV cache & acceleration" open={accelerationSectionOpen} onToggle={() => setAccelerationSectionOpen(!accelerationSectionOpen)}>
                         <AccelerationFields settings={loadSettings} onChange={setLoadSettings} disabled={loadControlsDisabled} isMlx={isMlxModel} draftCandidates={draftCandidates} />
                       </LoadSettingsSection>
                       <LoadSettingsSection title="Lifetime" open={lifetimeSectionOpen} onToggle={() => setLifetimeSectionOpen(!lifetimeSectionOpen)}>

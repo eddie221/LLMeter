@@ -12,7 +12,7 @@
 
 ## Unreleased
 
-- Changed the Load Model dialog (Server tab): picking a model now opens its load settings beside the list (context length, auto-eject, KV cache reuse, clear-cache-after-idle, prompt cache RAM, KV cache types, flash attention, draft model), and the model loads only when you press Load model. The cache options are listed first in the Acceleration section.
+- Changed the Load Model dialog (Server tab): picking a model now opens its load settings beside the list (context length, auto-eject, KV cache lifetime, KV cache reuse, prompt cache RAM, KV cache types, flash attention, draft model), and the model loads only when you press Load model. The Models tab section is now "KV cache & acceleration", with "KV cache lifetime (min)" (clear the KV cache after that many idle minutes) as its first field.
 - Added first-run admin setup; no default admin is seeded.
 - Added desktop login screen before the application dashboard.
 - Added dark visual styling for desktop and web.
