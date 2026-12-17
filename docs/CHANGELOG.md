@@ -12,6 +12,9 @@
 
 ## Unreleased
 
+- Changed API key creation (Profile and Admin): the new key now opens in a dialog that shows the whole key with a Copy button and a "shown only once" warning; it closes only with its button, not by Escape or clicking outside.
+- Replaced browser `confirm()` prompts (delete API key, delete downloaded model) with in-app confirm dialogs; Admin create/edit/delete actions show loading states and a toast, and admins can no longer disable, delete or demote their own account from the UI.
+- Polished dialogs: sentence-case titles, centered, Enter submits, Cancel is focused first on destructive confirms, empty names cannot be saved; login and setup use real forms with autocomplete; Settings shows "Settings saved" as a toast; added aria-labels / aria-pressed to icon-only and toggle buttons (Chat, Models downloads, Dashboard).
 - Changed the Load Model dialog (Server tab): picking a model now opens its load settings beside the list (context length, auto-eject, KV cache reuse, clear-cache-after-idle, prompt cache RAM, KV cache types, flash attention, draft model), and the model loads only when you press Load model. The cache options are listed first in the Acceleration section.
 - Added first-run admin setup; no default admin is seeded.
 - Added desktop login screen before the application dashboard.

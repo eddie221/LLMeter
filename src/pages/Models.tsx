@@ -44,7 +44,7 @@ import type {
 import { defaultModelLoadSettings } from '../constants';
 import { Bi } from '../components/Bi';
 import { AccelerationFields, rememberAcceleration, savedAcceleration } from '../components/AccelerationFields';
-import { EmptyState, ErrorCard, Header, LoadSettingsSection, NoMatches, StatusToast, TableControls } from '../components/common';
+import { ConfirmModal, EmptyState, ErrorCard, Header, LoadSettingsSection, NoMatches, StatusToast, TableControls } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
 import { useTableState } from '../hooks/useTableState';
@@ -429,11 +429,17 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     }
   };
 
-  const deleteDownloadedHuggingFaceModel = async (models: ModelRecord[], label: string) => {
+  const [hfDeleteTarget, setHfDeleteTarget] = useState<{ models: ModelRecord[]; label: string } | null>(null);
+  const deleteDownloadedHuggingFaceModel = (models: ModelRecord[], label: string) => {
+    setHfDeleteTarget({ models, label });
+  };
+  const confirmDeleteDownloadedHuggingFaceModel = async () => {
+    if (!hfDeleteTarget) return;
+    const { models, label } = hfDeleteTarget;
+    setHfDeleteTarget(null);
     setMessage(null);
     setHfError(null);
     const uniqueModels = Array.from(new Map(models.map(model => [model.id, model])).values());
-    if (!window.confirm(`Delete ${label} from the model folder? This cannot be undone.`)) return;
     const deleteId = `delete:${uniqueModels.map(model => model.id).join(',')}`;
     setHfDownloading(deleteId);
     setHfDownloadProgress(null);
@@ -1199,7 +1205,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
         </Tabs>
 
       {/* ── Load Model modal ── */}
-      <Modal opened={loadModelOpen} onClose={closeLoadModelDialog} title="Load Model" size={pickedModel ? 'xl' : 'md'}>
+      <Modal opened={loadModelOpen} onClose={closeLoadModelDialog} title="Load model" size={pickedModel ? 'xl' : 'md'}>
         <div className={`loadModelDialog${pickedModel ? ' hasSettings' : ''}`}>
           <Stack gap="sm" className="loadModelDialogPicker">
             <TextInput
@@ -1277,7 +1283,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
       </Modal>
 
       {/* ── Import Model modal ── */}
-      <Modal opened={importOpen} onClose={() => setImportOpen(false)} title="Import Model" size="95vw" classNames={{ content: 'importModelModalContent', header: 'importModelModalHeader', title: 'importModelModalTitle', body: 'importModelModalBody' }}>
+      <Modal opened={importOpen} onClose={() => setImportOpen(false)} title="Import model" size="95vw" classNames={{ content: 'importModelModalContent', header: 'importModelModalHeader', title: 'importModelModalTitle', body: 'importModelModalBody' }}>
         <Tabs defaultValue="download">
           <Tabs.List mb="md">
             <Tabs.Tab value="download">↓ Download from Hugging Face</Tabs.Tab>
@@ -1305,7 +1311,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                     placeholder="Search models..."
                     value={hfSearch}
                     onChange={e => setHfSearch(e.currentTarget.value)}
-                    rightSection={hfSearch ? <button className="hfSearchClear" onClick={() => setHfSearch('')} type="button"><Bi name="x-lg" /></button> : null}
+                    rightSection={hfSearch ? <button className="hfSearchClear" onClick={() => setHfSearch('')} type="button" aria-label="Clear search"><Bi name="x-lg" /></button> : null}
                   />
                 </div>
                 <div className="hfFilterRow">
@@ -1336,7 +1342,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                     allowDeselect={false}
                     className="hfFilterSelect"
                   />
-                  <ActionIcon variant="subtle" size="sm" onClick={() => loadHuggingFaceModels(hfSearch, hfFormatFilter, hfSort)} loading={hfLoading} title="Refresh"><Bi name="arrow-clockwise" /></ActionIcon>
+                  <ActionIcon variant="subtle" size="sm" onClick={() => loadHuggingFaceModels(hfSearch, hfFormatFilter, hfSort)} loading={hfLoading} title="Refresh" aria-label="Refresh model list"><Bi name="arrow-clockwise" /></ActionIcon>
                 </div>
                 {hfError ? <ErrorCard message={hfError} /> : null}
                 <div className="hfModelList">
@@ -1560,7 +1566,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
       </Modal>
 
       {/* ── Server Settings modal ── */}
-      <Modal opened={settingsOpen} onClose={() => setSettingsOpen(false)} title="Server Settings" size="lg" classNames={{ content: 'settingsModalContent', header: 'settingsModalHeader', title: 'settingsModalTitle', body: 'settingsModalBody' }}>
+      <Modal opened={settingsOpen} onClose={() => setSettingsOpen(false)} title="Server settings" size="lg" classNames={{ content: 'settingsModalContent', header: 'settingsModalHeader', title: 'settingsModalTitle', body: 'settingsModalBody' }}>
         <SettingsPanel currentUser={currentUser} onSaved={reloadServerStatus} />
       </Modal>
 
@@ -1577,6 +1583,16 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
         </Stack>
       </Modal>
 
+      <ConfirmModal
+        opened={Boolean(hfDeleteTarget)}
+        title="Delete downloaded model"
+        message={<>Delete <Text span fw={700}>{hfDeleteTarget?.label}</Text> from the model folder?</>}
+        detail="The model is ejected if it is loaded, and its files are removed from disk. This cannot be undone."
+        confirmLabel="Delete"
+        onConfirm={() => void confirmDeleteDownloadedHuggingFaceModel()}
+        onCancel={() => setHfDeleteTarget(null)}
+      />
+
       {/* ── Downloads panel ── */}
       {downloadsOpen && (
         <div className="downloadsPanel">
@@ -1584,7 +1600,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
           <div className="downloadsPanelHeader">
             <Text fw={700} size="sm">Downloads</Text>
             <Group gap="xs">
-              <ActionIcon variant="subtle" size="sm" title="Close" aria-label="Close" onClick={() => setDownloadsOpen(false)}><Bi name="x-lg" /></ActionIcon>
+              <ActionIcon variant="subtle" size="md" title="Close" aria-label="Close downloads" onClick={() => setDownloadsOpen(false)}><Bi name="x-lg" /></ActionIcon>
             </Group>
           </div>
           {/* Filter */}
@@ -1621,7 +1637,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                     <>
                       <div className="downloadsPanelSection">
                         <span>Completed</span>
-                        <button className="downloadsClearBtn" onClick={() => setDownloads(prev => { const next = new Map(prev); for (const [k, v] of next) if (v.status !== 'downloading') next.delete(k); return next; })}>Clear</button>
+                        <button type="button" className="downloadsClearBtn" onClick={() => setDownloads(prev => { const next = new Map(prev); for (const [k, v] of next) if (v.status !== 'downloading') next.delete(k); return next; })}>Clear</button>
                       </div>
                       {completed.map(d => <DownloadItem key={d.id} entry={d} />)}
                     </>
@@ -1631,7 +1647,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
             })()}
           </div>
           {/* Footer */}
-          <button className="downloadsPanelFooter" onClick={async () => { try { await invoke('open_external_url', { url: `file://${modelStore.data ?? ''}` }); } catch {} }}>
+          <button type="button" className="downloadsPanelFooter" onClick={async () => { try { await invoke('open_external_url', { url: `file://${modelStore.data ?? ''}` }); } catch {} }}>
             Open model folder <Bi name="arrow-up-right" />
           </button>
         </div>
@@ -1639,7 +1655,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
 
       {/* Floating downloads button */}
       {downloads.size > 0 && !downloadsOpen && (
-        <button className="downloadsFloatBtn" onClick={() => setDownloadsOpen(true)} title="Downloads">
+        <button type="button" className="downloadsFloatBtn" onClick={() => setDownloadsOpen(true)} title="Downloads" aria-label="Show downloads">
           {Array.from(downloads.values()).some(d => d.status === 'downloading') ? (
             <span className="downloadsFloatSpinner"><Bi name="cloud-arrow-down" /></span>
           ) : (
@@ -1678,7 +1694,7 @@ function DownloadItem({ entry, onCancel }: { entry: DownloadEntry; onCancel?: ()
         )}
       </div>
       {entry.status === 'downloading' && onCancel && (
-        <button className="downloadItemCancel" onClick={onCancel} title="Cancel download">
+        <button type="button" className="downloadItemCancel" onClick={onCancel} title="Cancel download" aria-label={`Cancel download of ${entry.label}`}>
           <Bi name="x-lg" />
         </button>
       )}

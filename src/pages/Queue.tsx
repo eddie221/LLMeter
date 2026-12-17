@@ -51,8 +51,8 @@ export function QueuePage({ currentUser }: { currentUser: UserAccount }) {
     {error ? <ErrorCard message={error} /> : null}
     {isAdmin ? (
       <Group className="filterRail">
-        <Button size="sm" className={scope === 'mine' ? 'filterChip active' : 'filterChip'} onClick={() => setScope('mine')}>Mine</Button>
-        <Button size="sm" className={scope === 'all' ? 'filterChip active' : 'filterChip'} onClick={() => setScope('all')}>All users</Button>
+        <Button size="sm" className={scope === 'mine' ? 'filterChip active' : 'filterChip'} aria-pressed={scope === 'mine'} onClick={() => setScope('mine')}>Mine</Button>
+        <Button size="sm" className={scope === 'all' ? 'filterChip active' : 'filterChip'} aria-pressed={scope === 'all'} onClick={() => setScope('all')}>All users</Button>
       </Group>
     ) : null}
 

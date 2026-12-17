@@ -11,13 +11,14 @@ import {
   TextInput,
   Title,
 } from '@mantine/core';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 
 import type { ApiKeyRecord, CreatedApiKey, UserAccount } from '../types';
-import { ErrorCard, Header, NoMatches, TableControls } from '../components/common';
+import { ApiKeyCreatedModal, ConfirmModal, ErrorCard, Header, NoMatches, StatusToast, TableControls } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { useTableState } from '../hooks/useTableState';
 import { PasswordRules } from './Auth';
+import { Bi } from '../components/Bi';
 
 export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAccount; onUpdateUser: (u: UserAccount) => void }) {
   const keys = useAsyncData<ApiKeyRecord[]>(() => invoke('list_api_keys', { userId: currentUser.id }), [currentUser.id]);
@@ -25,52 +26,62 @@ export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAc
   const [displayName, setDisplayName] = useState(currentUser.display_name);
   const [password, setPassword] = useState('');
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
-  const [createdKey, setCreatedKey] = useState<string | null>(null);
+  const [createdKey, setCreatedKey] = useState<{ secret: string; label: string } | null>(null);
   const [keyModalOpen, setKeyModalOpen] = useState(false);
   const [keyDescription, setKeyDescription] = useState('');
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const [creatingKey, setCreatingKey] = useState(false);
+  const [keyToDelete, setKeyToDelete] = useState<ApiKeyRecord | null>(null);
+  const [deletingKey, setDeletingKey] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const closeToast = useCallback(() => setToast(null), []);
   const profileKeysTable = useTableState(keys.data, (key) => `${key.label} ${key.key_prefix}`);
   const visibleProfileKeys = profileKeysTable.rows;
 
   const saveProfile = async () => {
     setSaveError(null);
-    setSaved(false);
     try {
       const updated = await invoke<UserAccount>('update_user', {
         input: { id: currentUser.id, username, display_name: displayName, role: currentUser.role, enabled: currentUser.enabled, password: password || null },
       });
       onUpdateUser(updated);
       setPassword('');
-      setSaved(true);
+      setToast('Profile saved.');
     } catch (err) { setSaveError(String(err)); }
   };
 
+  const openKeyModal = () => { setKeyError(null); setKeyDescription(''); setKeyModalOpen(true); };
+
   const createKey = async () => {
-    setSaveError(null);
+    if (creatingKey) return;
+    setKeyError(null);
+    setCreatingKey(true);
     try {
       const label = keyDescription.trim() || 'Personal key';
       const result = await invoke<CreatedApiKey>('create_api_key', { userId: currentUser.id, label });
-      setCreatedKey(result.secret);
-      setKeyDescription('');
       setKeyModalOpen(false);
+      setKeyDescription('');
+      setCreatedKey({ secret: result.secret, label: result.record.label });
       await keys.reload();
-    } catch (err) { setSaveError(String(err)); }
+    } catch (err) { setKeyError(String(err)); } finally { setCreatingKey(false); }
   };
 
-  const deleteApiKey = async (key: ApiKeyRecord) => {
-    if (!window.confirm(`Delete API key "${key.label}"? This cannot be undone.`)) return;
+  const confirmDeleteKey = async () => {
+    if (!keyToDelete) return;
     setSaveError(null);
+    setDeletingKey(true);
     try {
-      await invoke('delete_api_key', { keyId: key.id });
+      await invoke('delete_api_key', { keyId: keyToDelete.id });
+      setToast(`Deleted API key "${keyToDelete.label}".`);
+      setKeyToDelete(null);
       await keys.reload();
-    } catch (err) { setSaveError(String(err)); }
+    } catch (err) { setSaveError(String(err)); setKeyToDelete(null); } finally { setDeletingKey(false); }
   };
 
   return (
     <Stack>
       <Header title="Profile" subtitle="Personal account and API keys." onRefresh={keys.reload} />
       {saveError ? <ErrorCard message={saveError} /> : null}
-      {saved ? <Card withBorder style={{ borderColor: 'var(--mantine-color-green-6)' }}><Text c="green" size="sm">Profile saved.</Text></Card> : null}
       <Card withBorder>
         <Stack>
           <TextInput label="Username" value={username} onChange={e => setUsername(e.currentTarget.value)} />
@@ -84,29 +95,44 @@ export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAc
           <Button onClick={saveProfile} disabled={!username.trim() || !displayName.trim()}>Save</Button>
         </Stack>
       </Card>
-      {createdKey ? <Card withBorder className="secretCard"><Text fw={700}>New API key. Copy it now; it will not be shown again.</Text><Text className="mono">{createdKey}</Text></Card> : null}
       <Card withBorder>
         <Group justify="space-between">
           <Title order={3}>Personal API keys</Title>
           <TableControls {...profileKeysTable.controls} searchPlaceholder="Label or prefix…">
-            <Button onClick={() => setKeyModalOpen(true)}>Create key</Button>
+            <Button onClick={openKeyModal} leftSection={<Bi name="plus-lg" />}>Create key</Button>
           </TableControls>
         </Group>
         <Table mt="md" className="stackTable">
           <Table.Thead><Table.Tr><Table.Th>Label</Table.Th><Table.Th>Prefix</Table.Th><Table.Th /></Table.Tr></Table.Thead>
-          <Table.Tbody>{visibleProfileKeys.map((key) => <Table.Tr key={key.id}><Table.Td data-label="Label">{key.label}</Table.Td><Table.Td data-label="Prefix">{key.key_prefix}</Table.Td><Table.Td data-label=""><Button size="xs" color="red" variant="light" onClick={() => void deleteApiKey(key)}>Delete</Button></Table.Td></Table.Tr>)}</Table.Tbody>
+          <Table.Tbody>{visibleProfileKeys.map((key) => <Table.Tr key={key.id}><Table.Td data-label="Label">{key.label}</Table.Td><Table.Td data-label="Prefix"><Text span size="sm" className="mono">{key.key_prefix}…</Text></Table.Td><Table.Td data-label=""><Button size="xs" color="red" variant="light" onClick={() => setKeyToDelete(key)}>Delete</Button></Table.Td></Table.Tr>)}</Table.Tbody>
         </Table>
+        {keys.data && keys.data.length === 0 ? <Text size="sm" c="dimmed" ta="center" py="md">No API keys yet. Create one to call the API from other apps.</Text> : null}
         {profileKeysTable.noMatches ? <NoMatches search={profileKeysTable.search} /> : null}
       </Card>
-      <Modal opened={keyModalOpen} onClose={() => setKeyModalOpen(false)} title="Create API key" centered>
-        <Stack>
-          <TextInput label="Description" description="Use this to remember where the key will be used." placeholder="Example: Local test app" value={keyDescription} onChange={(e) => setKeyDescription(e.currentTarget.value)} />
-          <Group justify="end">
-            <Button variant="light" onClick={() => setKeyModalOpen(false)}>Cancel</Button>
-            <Button onClick={createKey}>Create key</Button>
-          </Group>
-        </Stack>
+      <Modal opened={keyModalOpen} onClose={() => { if (!creatingKey) setKeyModalOpen(false); }} title="Create API key" centered>
+        <form onSubmit={(e) => { e.preventDefault(); void createKey(); }}>
+          <Stack>
+            {keyError ? <ErrorCard message={keyError} /> : null}
+            <TextInput label="Label" description="A name to remember where the key is used. Leave blank for “Personal key”." placeholder="Example: Local test app" value={keyDescription} onChange={(e) => setKeyDescription(e.currentTarget.value)} data-autofocus maxLength={80} />
+            <Group justify="end">
+              <Button variant="default" disabled={creatingKey} onClick={() => setKeyModalOpen(false)}>Cancel</Button>
+              <Button type="submit" loading={creatingKey}>Create key</Button>
+            </Group>
+          </Stack>
+        </form>
       </Modal>
+      <ApiKeyCreatedModal secret={createdKey?.secret ?? null} label={createdKey?.label} onClose={() => setCreatedKey(null)} />
+      <ConfirmModal
+        opened={Boolean(keyToDelete)}
+        title="Delete API key"
+        message={<>Delete API key <Text span fw={700}>{keyToDelete?.label}</Text>?</>}
+        detail="Apps using this key will stop working immediately. This cannot be undone."
+        confirmLabel="Delete key"
+        busy={deletingKey}
+        onConfirm={() => void confirmDeleteKey()}
+        onCancel={() => setKeyToDelete(null)}
+      />
+      {toast ? <StatusToast message={toast} onClose={closeToast} /> : null}
     </Stack>
   );
 }
