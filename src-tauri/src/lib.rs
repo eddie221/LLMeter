@@ -388,8 +388,10 @@ struct DownloadProgressPayload {
 
 /// A multi-GB download arrives as roughly a million small network chunks. Emitting one
 /// IPC event (and one React re-render) per chunk floods the webview until the app hangs,
-/// so progress is reported at most a few times per second.
+/// so progress is reported once per whole percent. When the server sends no total size,
+/// it falls back to at most a few events per second.
 struct ProgressThrottle {
+    last_percent: Option<u64>,
     last: Option<std::time::Instant>,
 }
 
@@ -397,10 +399,18 @@ impl ProgressThrottle {
     const INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
     fn new() -> Self {
-        Self { last: None }
+        Self { last_percent: None, last: None }
     }
 
-    fn ready(&mut self) -> bool {
+    fn ready(&mut self, downloaded: u64, total: Option<u64>) -> bool {
+        if let Some(total) = total.filter(|total| *total > 0) {
+            let percent = (downloaded.min(total) as u128 * 100 / total as u128) as u64;
+            if self.last_percent.is_some_and(|last| percent <= last) {
+                return false;
+            }
+            self.last_percent = Some(percent);
+            return true;
+        }
         let now = std::time::Instant::now();
         match self.last {
             Some(last) if now.duration_since(last) < Self::INTERVAL => false,
@@ -822,7 +832,7 @@ async fn download_model(
         file.write_all(&chunk)
             .map_err(|err| format!("Unable to write model download: {err}"))?;
         downloaded_bytes += chunk.len() as u64;
-        if throttle.ready() {
+        if throttle.ready(downloaded_bytes, total_bytes) {
             let _ = emit_progress("downloading", downloaded_bytes, total_bytes);
         }
     }
@@ -885,7 +895,7 @@ async fn download_model(
                                     break;
                                 }
                                 dl += chunk.len() as u64;
-                                if throttle.ready() {
+                                if throttle.ready(dl, mmproj_total) {
                                     let _ = emit_mmproj("downloading", dl, mmproj_total);
                                 }
                             }
@@ -1066,7 +1076,7 @@ async fn download_hf_snapshot(
             file.write_all(&chunk)
                 .map_err(|err| format!("Unable to write Hugging Face file: {err}"))?;
             downloaded_bytes += chunk.len() as u64;
-            if throttle.ready() {
+            if throttle.ready(downloaded_bytes, total_bytes) {
                 emit_progress("downloading", downloaded_bytes, total_bytes);
             }
         }
@@ -1903,4 +1913,31 @@ pub fn run() {
                 _ => {}
             }
         });
+}
+
+#[cfg(test)]
+mod progress_throttle_tests {
+    use super::ProgressThrottle;
+
+    #[test]
+    fn progress_throttle_emits_once_per_percent() {
+        let mut throttle = ProgressThrottle::new();
+        let total = Some(10_000);
+        let emitted = (0..=10_000u64)
+            .step_by(7)
+            .filter(|bytes| throttle.ready(*bytes, total))
+            .count();
+        // 0% .. 99% (10_000 itself is not a multiple of 7, so 100% comes from the final event).
+        assert_eq!(emitted, 100);
+        assert!(throttle.ready(10_000, total));
+        assert!(!throttle.ready(10_000, total));
+    }
+
+    #[test]
+    fn progress_throttle_falls_back_to_time_without_total() {
+        let mut throttle = ProgressThrottle::new();
+        assert!(throttle.ready(1, None));
+        assert!(!throttle.ready(2, None));
+        assert!(!throttle.ready(3, Some(0)));
+    }
 }
