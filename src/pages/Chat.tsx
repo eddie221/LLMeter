@@ -825,7 +825,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
       <div className="appChatSessionActions">
         <Menu position="right-start" shadow="xl" width={230} classNames={{ dropdown: 'chatSessionMenu' }}>
           <Menu.Target>
-            <button type="button" className="appChatSessionAction menu" title="More actions" onClick={(e) => e.stopPropagation()}><Bi name="three-dots" /></button>
+            <button type="button" className="appChatSessionAction menu" title="More actions" aria-label={`More actions for ${session.title}`} onClick={(e) => e.stopPropagation()}><Bi name="three-dots" /></button>
           </Menu.Target>
           <Menu.Dropdown onClick={(event) => event.stopPropagation()}>
             <Menu.Item onClick={() => openRenameSession(session, groupId)}>Rename</Menu.Item>
@@ -1021,10 +1021,10 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                         </div>
                       )}
                       <div className="appChatMsgActions">
-                        <button type="button" className="appChatMsgAction" title="Copy" onClick={() => void navigator.clipboard.writeText(msg.content)}>
+                        <button type="button" className="appChatMsgAction" title="Copy" aria-label="Copy message" onClick={() => void navigator.clipboard.writeText(msg.content)}>
                           <Bi name="copy" />
                         </button>
-                        <button type="button" className="appChatMsgAction" title="Delete" onClick={() => updateActiveSession(s => ({ messages: s.messages.filter((_, idx) => idx !== i) }))}>
+                        <button type="button" className="appChatMsgAction" title="Delete" aria-label="Delete message" onClick={() => updateActiveSession(s => ({ messages: s.messages.filter((_, idx) => idx !== i) }))}>
                           <Bi name="trash3" />
                         </button>
                       </div>
@@ -1077,7 +1077,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
             />
             <div className="chatComposerToolbar">
               <div className="chatComposerLeft">
-                <button type="button" className="chatComposerIconBtn" title="Attach file" onClick={() => fileInputRef.current?.click()} disabled={loading}>
+                <button type="button" className="chatComposerIconBtn" title="Attach file" aria-label="Attach file" onClick={() => fileInputRef.current?.click()} disabled={loading}>
                   <Bi name="paperclip" />
                 </button>
                 <Menu position="top-start" shadow="xl" width={300} closeOnItemClick={false} onOpen={() => void skillList.reload()} classNames={{ dropdown: "chatSessionMenu" }}>
@@ -1110,7 +1110,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                   </Menu.Dropdown>
                 </Menu>
                 {thinkingCapable && (
-                  <button type="button" className={`chatComposerToggle chatToggleThink${thinkEnabled ? ' active' : ''}`} onClick={() => setThinkEnabled(v => !v)}>
+                  <button type="button" className={`chatComposerToggle chatToggleThink${thinkEnabled ? ' active' : ''}`} aria-pressed={thinkEnabled} onClick={() => setThinkEnabled(v => !v)}>
                     <Bi name="lightbulb" />
                     Think
                   </button>
@@ -1134,11 +1134,11 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                 })()}
                 <div className="chatComposerDivider" />
                 {loading ? (
-                  <button type="button" className="chatSendCircleBtn" onClick={stopGeneration} title="Stop generating">
+                  <button type="button" className="chatSendCircleBtn" onClick={stopGeneration} title="Stop generating" aria-label="Stop generating">
                     <Bi name="stop-fill" />
                   </button>
                 ) : (
-                  <button type="button" className="chatSendCircleBtn" onClick={send} disabled={(!input.trim() && pendingAttachments.length === 0) || !model} title="Send (Enter)">
+                  <button type="button" className="chatSendCircleBtn" onClick={send} disabled={(!input.trim() && pendingAttachments.length === 0) || !model} title="Send (Enter)" aria-label="Send message">
                     <Bi name="arrow-up" />
                   </button>
                 )}
@@ -1151,30 +1151,30 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
 
       {/* Inference params sidebar — disabled, reserved for future feature */}
 
-      <Modal opened={Boolean(sessionToDelete)} onClose={() => setSessionToDelete(null)} title="Delete chat?" size="sm">
+      <Modal opened={Boolean(sessionToDelete)} onClose={() => setSessionToDelete(null)} title="Delete chat" size="sm" centered>
         <Stack>
           <Text size="sm">Delete <strong>{sessionToDelete?.title}</strong>? This cannot be undone.</Text>
           <Group justify="flex-end">
-            <Button variant="default" onClick={() => setSessionToDelete(null)}>Cancel</Button>
-            <Button color="red" onClick={confirmDeleteSession}>Delete</Button>
+            <Button variant="default" onClick={() => setSessionToDelete(null)} data-autofocus>Cancel</Button>
+            <Button color="red" variant="light" onClick={confirmDeleteSession}>Delete chat</Button>
           </Group>
         </Stack>
       </Modal>
 
-      <Modal opened={Boolean(renameSessionId)} onClose={() => setRenameSessionId(null)} title="Rename Session" size="sm">
+      <Modal opened={Boolean(renameSessionId)} onClose={() => setRenameSessionId(null)} title="Rename chat" size="sm" centered>
         <Stack>
-          <TextInput label="Session name" value={renameTitle} onChange={(e) => setRenameTitle(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') saveSessionRename(); }} autoFocus />
+          <TextInput label="Chat name" value={renameTitle} onChange={(e) => setRenameTitle(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter' && renameTitle.trim()) saveSessionRename(); }} data-autofocus maxLength={120} />
           <Group justify="flex-end">
             <Button variant="default" onClick={() => setRenameSessionId(null)}>Cancel</Button>
-            <Button onClick={saveSessionRename}>Save</Button>
+            <Button onClick={saveSessionRename} disabled={!renameTitle.trim()}>Save</Button>
           </Group>
         </Stack>
       </Modal>
 
-      <Modal opened={groupOpen} onClose={() => setGroupOpen(false)} title="Create Chat Group" size="sm">
+      <Modal opened={groupOpen} onClose={() => setGroupOpen(false)} title="Create chat group" size="sm" centered>
         <Stack>
           <Text c="dimmed" size="sm">A group is stored as its own subfolder inside the session folder.</Text>
-          <TextInput label="Group name" value={groupName} onChange={(e) => setGroupName(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') void createGroup(); }} autoFocus />
+          <TextInput label="Group name" value={groupName} onChange={(e) => setGroupName(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter' && groupName.trim()) void createGroup(); }} data-autofocus maxLength={80} />
           <Group justify="flex-end">
             <Button variant="default" onClick={() => setGroupOpen(false)}>Cancel</Button>
             <Button onClick={createGroup} disabled={!groupName.trim()}>Create</Button>
@@ -1182,14 +1182,14 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
         </Stack>
       </Modal>
 
-      <Modal opened={Boolean(groupToDelete)} onClose={() => deletingGroup ? undefined : setGroupToDelete(null)} title="Delete Chat Group" size="sm">
+      <Modal opened={Boolean(groupToDelete)} onClose={() => deletingGroup ? undefined : setGroupToDelete(null)} title="Delete chat group" size="sm" centered>
         <Stack>
           <Text>
             Delete <strong>{groupToDelete?.name}</strong> and all chat sessions inside this group?
           </Text>
-          <Text c="dimmed" size="sm">This removes the group folder and every saved session in it.</Text>
+          <Text c="dimmed" size="sm">This removes the group folder and every saved chat in it. This cannot be undone.</Text>
           <Group justify="flex-end">
-            <Button variant="default" disabled={deletingGroup} onClick={() => setGroupToDelete(null)}>Cancel</Button>
+            <Button variant="default" disabled={deletingGroup} onClick={() => setGroupToDelete(null)} data-autofocus>Cancel</Button>
             <Button color="red" variant="light" loading={deletingGroup} onClick={() => void confirmDeleteGroup()}>Delete group</Button>
           </Group>
         </Stack>

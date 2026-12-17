@@ -148,7 +148,7 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
 	      </Table.ScrollContainer>
 	      {visibleLogs.length === 0 ? <EmptyState title="No logs found" description={search.trim() ? 'Try a different search term, or clear the search box to see all logs.' : 'Requests and desktop chat executions will appear here after clients call the API or users chat with a model.'} compact /> : null}
 	    </Card>
-    <Modal opened={selected !== null} onClose={() => setSelected(null)} title="Prompt detail" size="xl">
+    <Modal opened={selected !== null} onClose={() => setSelected(null)} title="Request details" size="xl" centered>
       {selected ? <Stack>
         <SimpleGrid cols={{ base: 1, sm: 2 }}>
           <Card withBorder><Text size="xs" c="dimmed" tt="uppercase" fw={800}>Time</Text><Text>{formatDate(selected.created_at)}</Text></Card>

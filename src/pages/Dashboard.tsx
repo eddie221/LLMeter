@@ -115,9 +115,9 @@ export function DateRangePicker({ start, end, onApply, onPreset }: { start: stri
         <button type="button" onClick={() => applyPreset('30d')}>Last 30 days</button>
       </div>
       <div className="rangeCalendarPane">
-        <button type="button" className="rangeNavButton" onClick={() => setBaseMonth(new Date(baseMonth.getFullYear(), baseMonth.getMonth() - 1, 1))}>‹</button>
+        <button type="button" className="rangeNavButton" aria-label="Previous month" onClick={() => setBaseMonth(new Date(baseMonth.getFullYear(), baseMonth.getMonth() - 1, 1))}>‹</button>
         <div className="rangeCalendarMonths">{renderMonth(baseMonth)}{renderMonth(new Date(baseMonth.getFullYear(), baseMonth.getMonth() + 1, 1))}</div>
-        <button type="button" className="rangeNavButton" onClick={() => setBaseMonth(new Date(baseMonth.getFullYear(), baseMonth.getMonth() + 1, 1))}>›</button>
+        <button type="button" className="rangeNavButton" aria-label="Next month" onClick={() => setBaseMonth(new Date(baseMonth.getFullYear(), baseMonth.getMonth() + 1, 1))}>›</button>
         <div className="rangePickerActions">
           <Text size="sm" c="dimmed">{draftStart || 'Start'} → {draftEnd || 'End'}</Text>
           <Button size="sm" onClick={() => onApply(draftStart, draftEnd || draftStart)} disabled={!draftStart}>Apply</Button>
@@ -176,7 +176,7 @@ export function ModelDailyTokenChart({ points, days, hiddenModels, onToggleModel
         <text x={padding.left + plotWidth / 2} y={height - 10} textAnchor="middle" className="chartAxisTitle">Date</text>
         {hoveredDay ? <g className="chartTooltip chartTooltipList" transform={`translate(${Math.min(width - 330, Math.max(220, hoveredDay.x))} ${Math.max(92, hoveredDay.y - 96)})`}><rect x="-210" y="-72" width="420" height={Math.max(100, 56 + hoveredRows.length * 26)} rx="14" /><text x="-188" y="-46" textAnchor="start" className="chartTooltipTitle">{hoveredDay.day}</text><line x1="-188" x2="188" y1="-28" y2="-28" className="chartTooltipDivider" />{hoveredRows.map((row, index) => <g key={row.model} transform={`translate(0 ${index * 26})`}><rect x="-188" y="-14" width="10" height="10" rx="3" fill={row.color} /><text x="-170" y="-5" textAnchor="start" className="chartTooltipText" fill={row.color}>{row.model}</text><text x="188" y="-5" textAnchor="end" className="chartTooltipValue">{row.tokens.toLocaleString()}</text></g>)}</g> : null}
       </svg>
-      <Group gap="md" className="chartLegend modelLegend">{models.slice(0, 10).map(model => <button key={model} type="button" className={hiddenModels.includes(model) ? 'modelLegendButton inactive' : 'modelLegendButton'} onClick={() => onToggleModel(model)}><span className="legendDot" style={{ background: colorFor(model) }} />{model}</button>)}</Group>
+      <Group gap="md" className="chartLegend modelLegend">{models.slice(0, 10).map(model => <button key={model} type="button" className={hiddenModels.includes(model) ? 'modelLegendButton inactive' : 'modelLegendButton'} aria-pressed={!hiddenModels.includes(model)} title={hiddenModels.includes(model) ? `Show ${model}` : `Hide ${model}`} onClick={() => onToggleModel(model)}><span className="legendDot" style={{ background: colorFor(model) }} />{model}</button>)}</Group>
     </div>
   );
 }
@@ -559,10 +559,10 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
     <Card withBorder className="dailyUsagePanel">
       <Group justify="space-between" align="center" className="dailyUsageHeader">
         <div className="chartTabs">
-          {([['total_tokens', 'Tokens'], ['requests', 'Requests'], ['input_tokens', 'Input'], ['output_tokens', 'Output'], ['by_model', 'By model']] as [TrendMetric | 'by_model', string][]).map(([key, label]) => <button key={key} type="button" className={chartTab === key ? 'chartTab active' : 'chartTab'} onClick={() => setChartTab(key)}>{label}</button>)}
+          {([['total_tokens', 'Tokens'], ['requests', 'Requests'], ['input_tokens', 'Input'], ['output_tokens', 'Output'], ['by_model', 'By model']] as [TrendMetric | 'by_model', string][]).map(([key, label]) => <button key={key} type="button" className={chartTab === key ? 'chartTab active' : 'chartTab'} aria-pressed={chartTab === key} onClick={() => setChartTab(key)}>{label}</button>)}
         </div>
         <div className="rangeSegment">
-          {([['today', 'Today'], ['7d', '7D'], ['30d', '30D'], ['all', 'All'], ['custom', 'Custom']] as [TimeRange, string][]).map(([key, label]) => <button key={key} type="button" className={timeRange === key ? 'active' : ''} onClick={() => selectRange(key)}>{label}</button>)}
+          {([['today', 'Today'], ['7d', '7D'], ['30d', '30D'], ['all', 'All'], ['custom', 'Custom']] as [TimeRange, string][]).map(([key, label]) => <button key={key} type="button" className={timeRange === key ? 'active' : ''} aria-pressed={timeRange === key} onClick={() => selectRange(key)}>{label}</button>)}
         </div>
       </Group>
       <div className="trendBody">

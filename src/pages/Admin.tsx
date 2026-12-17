@@ -15,10 +15,11 @@ import {
   TextInput,
   Title,
 } from '@mantine/core';
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 
 import type { ApiKeyRecord, CreatedApiKey, UserAccount } from '../types';
-import { ErrorCard, Header, NoMatches, TableControls } from '../components/common';
+import { ApiKeyCreatedModal, ConfirmModal, ErrorCard, Header, NoMatches, StatusToast, TableControls } from '../components/common';
+import { Bi } from '../components/Bi';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { useTableState } from '../hooks/useTableState';
 import { PasswordRules } from './Auth';
@@ -26,36 +27,89 @@ import { PasswordRules } from './Auth';
 export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
   const users = useAsyncData<UserAccount[]>(() => invoke('list_users', { requesterRole: currentUser.role }), []);
   const keys = useAsyncData<ApiKeyRecord[]>(() => invoke('list_api_keys', { userId: null }), []);
-  const [newUser, setNewUser] = useState({ username: '', display_name: '', password: '', role: 'user' as 'admin' | 'user' });
+  const emptyUser = { username: '', display_name: '', password: '', role: 'user' as 'admin' | 'user' };
+  const [newUser, setNewUser] = useState(emptyUser);
+  const [creatingUser, setCreatingUser] = useState(false);
   const [keyUserId, setKeyUserId] = useState<number | null>(null);
-  const [keyLabel, setKeyLabel] = useState('Default');
-  const [createdKey, setCreatedKey] = useState<string | null>(null);
+  const [keyLabel, setKeyLabel] = useState('');
+  const [creatingKey, setCreatingKey] = useState(false);
+  const [createdKey, setCreatedKey] = useState<{ secret: string; label: string; owner: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const closeToast = useCallback(() => setToast(null), []);
   const [adminDeleteTarget, setAdminDeleteTarget] = useState<{ type: 'user'; user: UserAccount } | { type: 'apiKey'; key: ApiKeyRecord } | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [editUserTarget, setEditUserTarget] = useState<UserAccount | null>(null);
   const [editUserDraft, setEditUserDraft] = useState<{ username: string; display_name: string; role: 'admin' | 'user' }>({ username: '', display_name: '', role: 'user' });
   const [editUserError, setEditUserError] = useState<string | null>(null);
+  const [savingUser, setSavingUser] = useState(false);
   const userOptions = useMemo(() => (users.data ?? []).map((user) => ({ value: String(user.id), label: `${user.username} (${user.role})` })), [users.data]);
   const refresh = async () => { await users.reload(); await keys.reload(); };
-  const createUser = async () => { setError(null); try { await invoke('create_user', { input: newUser, requesterRole: currentUser.role }); setNewUser({ username: '', display_name: '', password: '', role: 'user' }); await refresh(); } catch (err) { setError(String(err)); } };
-  const createKey = async () => { if (!keyUserId) return; setError(null); try { const result = await invoke<CreatedApiKey>('create_api_key', { userId: keyUserId, label: keyLabel }); setCreatedKey(result.secret); await refresh(); } catch (err) { setError(String(err)); } };
-  const toggleUser = async (user: UserAccount) => { await invoke('update_user', { input: { ...user, enabled: !user.enabled, password: null }, requesterRole: currentUser.role }); await refresh(); };
+  const canCreateUser = Boolean(newUser.username.trim() && newUser.display_name.trim() && newUser.password);
+
+  const createUser = async () => {
+    if (!canCreateUser || creatingUser) return;
+    setError(null);
+    setCreatingUser(true);
+    try {
+      await invoke('create_user', { input: newUser, requesterRole: currentUser.role });
+      setToast(`Created user "${newUser.username}".`);
+      setNewUser(emptyUser);
+      await refresh();
+    } catch (err) { setError(String(err)); } finally { setCreatingUser(false); }
+  };
+  const createKey = async () => {
+    if (!keyUserId || creatingKey) return;
+    setError(null);
+    setCreatingKey(true);
+    try {
+      const label = keyLabel.trim() || 'Default';
+      const result = await invoke<CreatedApiKey>('create_api_key', { userId: keyUserId, label });
+      const owner = users.data?.find((user) => user.id === keyUserId);
+      setCreatedKey({ secret: result.secret, label: result.record.label, owner: owner ? `${owner.display_name} (${owner.username})` : `User ${keyUserId}` });
+      setKeyLabel('');
+      await refresh();
+    } catch (err) { setError(String(err)); } finally { setCreatingKey(false); }
+  };
+  const toggleUser = async (user: UserAccount) => {
+    setError(null);
+    try {
+      await invoke('update_user', { input: { ...user, enabled: !user.enabled, password: null }, requesterRole: currentUser.role });
+      setToast(`${user.enabled ? 'Disabled' : 'Enabled'} user "${user.username}".`);
+      await refresh();
+    } catch (err) { setError(String(err)); }
+  };
   const openEditUser = (user: UserAccount) => { setEditUserDraft({ username: user.username, display_name: user.display_name, role: user.role }); setEditUserError(null); setEditUserTarget(user); };
-  const saveEditUser = async () => { if (!editUserTarget) return; setEditUserError(null); try { await invoke('update_user', { input: { ...editUserTarget, ...editUserDraft, password: null }, requesterRole: currentUser.role }); setEditUserTarget(null); await refresh(); } catch (err) { setEditUserError(String(err)); } };
+  const saveEditUser = async () => {
+    if (!editUserTarget || savingUser) return;
+    setEditUserError(null);
+    setSavingUser(true);
+    try {
+      await invoke('update_user', { input: { ...editUserTarget, ...editUserDraft, password: null }, requesterRole: currentUser.role });
+      setEditUserTarget(null);
+      setToast(`Saved user "${editUserDraft.username}".`);
+      await refresh();
+    } catch (err) { setEditUserError(String(err)); } finally { setSavingUser(false); }
+  };
   const confirmAdminDelete = async () => {
     if (!adminDeleteTarget) return;
     setError(null);
+    setDeleting(true);
     try {
       if (adminDeleteTarget.type === 'user') {
         await invoke('delete_user', { userId: adminDeleteTarget.user.id, requesterRole: currentUser.role });
+        setToast(`Deleted user "${adminDeleteTarget.user.username}".`);
         await refresh();
       } else {
         await invoke('delete_api_key', { keyId: adminDeleteTarget.key.id });
+        setToast(`Deleted API key "${adminDeleteTarget.key.label}".`);
         await keys.reload();
       }
-      setAdminDeleteTarget(null);
     } catch (err) {
       setError(String(err));
+    } finally {
+      setDeleting(false);
+      setAdminDeleteTarget(null);
     }
   };
   const usersTable = useTableState(users.data, (user) => `${user.id} ${user.username} ${user.display_name} ${user.role} ${user.enabled ? 'enabled' : 'disabled'}`);
@@ -64,9 +118,118 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
   const visibleApiKeys = apiKeysTable.rows;
   const adminDeleteTitle = adminDeleteTarget?.type === 'user' ? 'Delete user' : 'Delete API key';
   const adminDeleteDescription = adminDeleteTarget?.type === 'user'
-    ? `Delete user "${adminDeleteTarget.user.display_name}" (${adminDeleteTarget.user.username})?`
+    ? <>Delete user <Text span fw={700}>{adminDeleteTarget.user.username}</Text> ({adminDeleteTarget.user.display_name})?</>
     : adminDeleteTarget?.type === 'apiKey'
-      ? `Delete API key "${adminDeleteTarget.key.label}" for ${adminDeleteTarget.key.display_name ?? adminDeleteTarget.key.username ?? `User ${adminDeleteTarget.key.user_id}`}?`
+      ? <>Delete API key <Text span fw={700}>{adminDeleteTarget.key.label}</Text> for {adminDeleteTarget.key.display_name ?? adminDeleteTarget.key.username ?? `User ${adminDeleteTarget.key.user_id}`}?</>
       : '';
-  return <Stack><Header title="Admin" subtitle="Manage accounts and API keys." onRefresh={refresh} />{error || users.error || keys.error ? <ErrorCard message={error ?? users.error ?? keys.error ?? ''} /> : null}{createdKey ? <Card withBorder className="secretCard"><Text fw={700}>New API key. Copy it now; it will not be shown again.</Text><Text className="mono">{createdKey}</Text></Card> : null}<SimpleGrid cols={{ base: 1, md: 2 }}><Card withBorder><Title order={3}>Create user</Title><Stack mt="md"><TextInput label="Username" value={newUser.username} onChange={(e) => setNewUser({ ...newUser, username: e.currentTarget.value })} /><TextInput label="True name" value={newUser.display_name} onChange={(e) => setNewUser({ ...newUser, display_name: e.currentTarget.value })} /><PasswordInput label="Password" value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.currentTarget.value })} /><PasswordRules password={newUser.password} /><Select label="Role" data={['admin', 'user']} value={newUser.role} onChange={(value) => setNewUser({ ...newUser, role: (value ?? 'user') as 'admin' | 'user' })} /><Button onClick={createUser}>Create</Button></Stack></Card><Card withBorder><Title order={3}>Create API key</Title><Stack mt="md"><Select label="User" data={userOptions} value={keyUserId ? String(keyUserId) : null} onChange={(value) => setKeyUserId(value ? Number(value) : null)} /><TextInput label="Label" value={keyLabel} onChange={(e) => setKeyLabel(e.currentTarget.value)} /><Button onClick={createKey} disabled={!keyUserId}>Create key</Button></Stack></Card></SimpleGrid><Card withBorder><Group justify="space-between"><Title order={3}>Users</Title><TableControls {...usersTable.controls} searchPlaceholder="Name, role…" /></Group><Table.ScrollContainer minWidth={760}><Table highlightOnHover><Table.Thead><Table.Tr><Table.Th>ID</Table.Th><Table.Th>Username</Table.Th><Table.Th>True name</Table.Th><Table.Th>Role</Table.Th><Table.Th>Enabled</Table.Th><Table.Th>Actions</Table.Th></Table.Tr></Table.Thead><Table.Tbody>{visibleUsers.map((user) => <Table.Tr key={user.id}><Table.Td><Text size="sm" c="dimmed" className="mono">{user.id}</Text></Table.Td><Table.Td>{user.username}</Table.Td><Table.Td>{user.display_name}</Table.Td><Table.Td><Badge color={user.role === 'admin' ? 'orange' : 'blue'} variant={user.role === 'admin' ? 'light' : 'outline'}>{user.role}</Badge></Table.Td><Table.Td><Switch size="sm" checked={user.enabled} onChange={() => toggleUser(user)} aria-label={user.enabled ? 'Disable user' : 'Enable user'} /></Table.Td><Table.Td><Group gap="xs"><Button size="xs" variant="light" onClick={() => openEditUser(user)}>Edit</Button><Button size="xs" color="red" variant="light" onClick={() => setAdminDeleteTarget({ type: 'user', user })}>Delete</Button></Group></Table.Td></Table.Tr>)}</Table.Tbody></Table></Table.ScrollContainer>{usersTable.noMatches ? <NoMatches search={usersTable.search} /> : null}</Card><Card withBorder><Group justify="space-between"><Title order={3}>API keys</Title><TableControls {...apiKeysTable.controls} searchPlaceholder="User, label, prefix…" /></Group><Table.ScrollContainer minWidth={920}><Table><Table.Thead><Table.Tr><Table.Th>ID</Table.Th><Table.Th>Username</Table.Th><Table.Th>True name</Table.Th><Table.Th>Label</Table.Th><Table.Th>Prefix</Table.Th><Table.Th /></Table.Tr></Table.Thead><Table.Tbody>{visibleApiKeys.map((key) => <Table.Tr key={key.id}><Table.Td><Text size="sm" c="dimmed" className="mono">{key.id}</Text></Table.Td><Table.Td>{key.username ?? `User ${key.user_id}`}</Table.Td><Table.Td>{key.display_name ?? '-'}</Table.Td><Table.Td>{key.label}</Table.Td><Table.Td>{key.key_prefix}</Table.Td><Table.Td><Button size="xs" color="red" variant="light" onClick={() => setAdminDeleteTarget({ type: 'apiKey', key })}>Delete</Button></Table.Td></Table.Tr>)}</Table.Tbody></Table></Table.ScrollContainer>{apiKeysTable.noMatches ? <NoMatches search={apiKeysTable.search} /> : null}</Card><Modal opened={Boolean(adminDeleteTarget)} onClose={() => setAdminDeleteTarget(null)} title={adminDeleteTitle} centered><Stack><Text>{adminDeleteDescription}</Text><Text size="sm" c="dimmed">This cannot be undone.</Text><Group justify="end"><Button variant="default" onClick={() => setAdminDeleteTarget(null)}>Cancel</Button><Button color="red" variant="light" onClick={() => void confirmAdminDelete()}>{adminDeleteTarget?.type === 'user' ? 'Delete user' : 'Delete API key'}</Button></Group></Stack></Modal><Modal opened={Boolean(editUserTarget)} onClose={() => setEditUserTarget(null)} title="Edit user" centered><Stack>{editUserError ? <ErrorCard message={editUserError} /> : null}<TextInput label="Username" value={editUserDraft.username} onChange={(e) => setEditUserDraft({ ...editUserDraft, username: e.currentTarget.value })} /><TextInput label="True name" value={editUserDraft.display_name} onChange={(e) => setEditUserDraft({ ...editUserDraft, display_name: e.currentTarget.value })} /><Select label="Role" data={['admin', 'user']} value={editUserDraft.role} onChange={(value) => setEditUserDraft({ ...editUserDraft, role: (value ?? 'user') as 'admin' | 'user' })} /><Group justify="end"><Button variant="default" onClick={() => setEditUserTarget(null)}>Cancel</Button><Button onClick={() => void saveEditUser()}>Save</Button></Group></Stack></Modal></Stack>;
+  const adminDeleteDetail = adminDeleteTarget?.type === 'user'
+    ? 'Their API keys stop working too. This cannot be undone.'
+    : 'Apps using this key will stop working immediately. This cannot be undone.';
+
+  return (
+    <Stack>
+      <Header title="Admin" subtitle="Manage accounts and API keys." onRefresh={refresh} />
+      {error || users.error || keys.error ? <ErrorCard message={error ?? users.error ?? keys.error ?? ''} /> : null}
+      <SimpleGrid cols={{ base: 1, md: 2 }}>
+        <Card withBorder>
+          <Title order={3}>Create user</Title>
+          <form onSubmit={(e) => { e.preventDefault(); void createUser(); }}>
+            <Stack mt="md">
+              <TextInput label="Username" required autoComplete="off" value={newUser.username} onChange={(e) => setNewUser({ ...newUser, username: e.currentTarget.value })} />
+              <TextInput label="True name" required autoComplete="off" value={newUser.display_name} onChange={(e) => setNewUser({ ...newUser, display_name: e.currentTarget.value })} />
+              <PasswordInput label="Password" required autoComplete="new-password" value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.currentTarget.value })} />
+              <PasswordRules password={newUser.password} />
+              <Select label="Role" data={['admin', 'user']} allowDeselect={false} value={newUser.role} onChange={(value) => setNewUser({ ...newUser, role: (value ?? 'user') as 'admin' | 'user' })} />
+              <Button type="submit" loading={creatingUser} disabled={!canCreateUser}>Create user</Button>
+            </Stack>
+          </form>
+        </Card>
+        <Card withBorder>
+          <Title order={3}>Create API key</Title>
+          <form onSubmit={(e) => { e.preventDefault(); void createKey(); }}>
+            <Stack mt="md">
+              <Select label="User" required searchable placeholder="Choose a user" nothingFoundMessage="No matching users" data={userOptions} value={keyUserId ? String(keyUserId) : null} onChange={(value) => setKeyUserId(value ? Number(value) : null)} />
+              <TextInput label="Label" description="Where the key will be used. Leave blank for “Default”." placeholder="Example: Claude Code on laptop" maxLength={80} value={keyLabel} onChange={(e) => setKeyLabel(e.currentTarget.value)} />
+              <Text size="sm" c="dimmed">The full key is shown once in a dialog after it is created.</Text>
+              <Button type="submit" loading={creatingKey} disabled={!keyUserId}>Create key</Button>
+            </Stack>
+          </form>
+        </Card>
+      </SimpleGrid>
+      <Card withBorder>
+        <Group justify="space-between">
+          <Title order={3}>Users</Title>
+          <TableControls {...usersTable.controls} searchPlaceholder="Name, role…" />
+        </Group>
+        <Table.ScrollContainer minWidth={760}>
+          <Table highlightOnHover>
+            <Table.Thead><Table.Tr><Table.Th>ID</Table.Th><Table.Th>Username</Table.Th><Table.Th>True name</Table.Th><Table.Th>Role</Table.Th><Table.Th>Enabled</Table.Th><Table.Th>Actions</Table.Th></Table.Tr></Table.Thead>
+            <Table.Tbody>{visibleUsers.map((user) => {
+              const isSelf = user.id === currentUser.id;
+              return (
+                <Table.Tr key={user.id}>
+                  <Table.Td><Text size="sm" c="dimmed" className="mono">{user.id}</Text></Table.Td>
+                  <Table.Td>{user.username}{isSelf ? <Text span size="xs" c="dimmed"> (you)</Text> : null}</Table.Td>
+                  <Table.Td>{user.display_name}</Table.Td>
+                  <Table.Td><Badge color={user.role === 'admin' ? 'orange' : 'blue'} variant={user.role === 'admin' ? 'light' : 'outline'}>{user.role}</Badge></Table.Td>
+                  <Table.Td><Switch size="sm" checked={user.enabled} disabled={isSelf} onChange={() => void toggleUser(user)} aria-label={`${user.enabled ? 'Disable' : 'Enable'} ${user.username}`} title={isSelf ? 'You cannot disable your own account' : undefined} /></Table.Td>
+                  <Table.Td><Group gap="xs"><Button size="xs" variant="light" onClick={() => openEditUser(user)} aria-label={`Edit ${user.username}`}>Edit</Button><Button size="xs" color="red" variant="light" disabled={isSelf} title={isSelf ? 'You cannot delete your own account' : undefined} onClick={() => setAdminDeleteTarget({ type: 'user', user })} aria-label={`Delete ${user.username}`}>Delete</Button></Group></Table.Td>
+                </Table.Tr>
+              );
+            })}</Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
+        {usersTable.noMatches ? <NoMatches search={usersTable.search} /> : null}
+      </Card>
+      <Card withBorder>
+        <Group justify="space-between">
+          <Title order={3}>API keys</Title>
+          <TableControls {...apiKeysTable.controls} searchPlaceholder="User, label, prefix…" />
+        </Group>
+        <Table.ScrollContainer minWidth={920}>
+          <Table>
+            <Table.Thead><Table.Tr><Table.Th>ID</Table.Th><Table.Th>Username</Table.Th><Table.Th>True name</Table.Th><Table.Th>Label</Table.Th><Table.Th>Prefix</Table.Th><Table.Th /></Table.Tr></Table.Thead>
+            <Table.Tbody>{visibleApiKeys.map((key) => (
+              <Table.Tr key={key.id}>
+                <Table.Td><Text size="sm" c="dimmed" className="mono">{key.id}</Text></Table.Td>
+                <Table.Td>{key.username ?? `User ${key.user_id}`}</Table.Td>
+                <Table.Td>{key.display_name ?? '-'}</Table.Td>
+                <Table.Td>{key.label}</Table.Td>
+                <Table.Td><Text span size="sm" className="mono">{key.key_prefix}…</Text></Table.Td>
+                <Table.Td><Button size="xs" color="red" variant="light" onClick={() => setAdminDeleteTarget({ type: 'apiKey', key })} aria-label={`Delete API key ${key.label}`}>Delete</Button></Table.Td>
+              </Table.Tr>
+            ))}</Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
+        {keys.data && keys.data.length === 0 ? <Text size="sm" c="dimmed" ta="center" py="md">No API keys yet.</Text> : null}
+        {apiKeysTable.noMatches ? <NoMatches search={apiKeysTable.search} /> : null}
+      </Card>
+      <ConfirmModal
+        opened={Boolean(adminDeleteTarget)}
+        title={adminDeleteTitle}
+        message={adminDeleteDescription}
+        detail={adminDeleteDetail}
+        confirmLabel={adminDeleteTarget?.type === 'user' ? 'Delete user' : 'Delete API key'}
+        busy={deleting}
+        onConfirm={() => void confirmAdminDelete()}
+        onCancel={() => setAdminDeleteTarget(null)}
+      />
+      <Modal opened={Boolean(editUserTarget)} onClose={() => { if (!savingUser) setEditUserTarget(null); }} title="Edit user" centered>
+        <form onSubmit={(e) => { e.preventDefault(); void saveEditUser(); }}>
+          <Stack>
+            {editUserError ? <ErrorCard message={editUserError} /> : null}
+            <TextInput label="Username" required data-autofocus value={editUserDraft.username} onChange={(e) => setEditUserDraft({ ...editUserDraft, username: e.currentTarget.value })} />
+            <TextInput label="True name" required value={editUserDraft.display_name} onChange={(e) => setEditUserDraft({ ...editUserDraft, display_name: e.currentTarget.value })} />
+            <Select label="Role" data={['admin', 'user']} allowDeselect={false} disabled={editUserTarget?.id === currentUser.id} description={editUserTarget?.id === currentUser.id ? 'You cannot change your own role.' : undefined} value={editUserDraft.role} onChange={(value) => setEditUserDraft({ ...editUserDraft, role: (value ?? 'user') as 'admin' | 'user' })} />
+            <Group justify="end">
+              <Button variant="default" disabled={savingUser} onClick={() => setEditUserTarget(null)}>Cancel</Button>
+              <Button type="submit" loading={savingUser} disabled={!editUserDraft.username.trim() || !editUserDraft.display_name.trim()}>Save</Button>
+            </Group>
+          </Stack>
+        </form>
+      </Modal>
+      <ApiKeyCreatedModal secret={createdKey?.secret ?? null} label={createdKey?.label} owner={createdKey?.owner} onClose={() => setCreatedKey(null)} />
+      {toast ? <StatusToast message={toast} onClose={closeToast} /> : null}
+    </Stack>
+  );
 }

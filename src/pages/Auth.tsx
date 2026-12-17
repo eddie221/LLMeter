@@ -32,18 +32,26 @@ export function SetupScreen({ onSetup }: { onSetup: (username: string, displayNa
   const [displayName, setDisplayName] = useState('Root Admin');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const canSubmit = Boolean(username.trim() && displayName.trim() && password);
   const submit = async () => {
+    if (!canSubmit || busy) return;
     setError(null);
-    try { await onSetup(username, displayName, password); } catch (err) { setError(String(err)); }
+    setBusy(true);
+    try { await onSetup(username, displayName, password); } catch (err) { setError(String(err)); } finally { setBusy(false); }
   };
   return <AuthFrame title="Create root admin" subtitle="First setup for Local Large Model Meter">
-    {error ? <ErrorCard message={error} /> : null}
-    <TextInput label="Root admin username" value={username} onChange={(e) => setUsername(e.currentTarget.value)} />
-    <TextInput label="True name" value={displayName} onChange={(e) => setDisplayName(e.currentTarget.value)} />
-    <PasswordInput label="Password" value={password} onChange={(e) => setPassword(e.currentTarget.value)} />
-    <PasswordRules password={password} />
-    <Button onClick={submit} disabled={!username.trim() || !password}>Create root admin</Button>
-    <Text ta="center" c="dimmed">Create this account before using the application.</Text>
+    <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+      <Stack>
+        {error ? <ErrorCard message={error} /> : null}
+        <TextInput label="Root admin username" required autoComplete="username" value={username} onChange={(e) => setUsername(e.currentTarget.value)} />
+        <TextInput label="True name" required autoComplete="name" value={displayName} onChange={(e) => setDisplayName(e.currentTarget.value)} />
+        <PasswordInput label="Password" required autoComplete="new-password" value={password} onChange={(e) => setPassword(e.currentTarget.value)} />
+        <PasswordRules password={password} />
+        <Button type="submit" loading={busy} disabled={!canSubmit}>Create root admin</Button>
+        <Text ta="center" c="dimmed">Create this account before using the application.</Text>
+      </Stack>
+    </form>
   </AuthFrame>;
 }
 
@@ -51,15 +59,23 @@ export function LoginScreen({ onLogin }: { onLogin: (username: string, password:
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const canSubmit = Boolean(username.trim() && password);
   const submit = async () => {
+    if (!canSubmit || busy) return;
     setError(null);
-    try { await onLogin(username, password); } catch (err) { setError(String(err)); }
+    setBusy(true);
+    try { await onLogin(username, password); } catch (err) { setError(String(err)); } finally { setBusy(false); }
   };
   return <AuthFrame title="Local Large Model Meter">
-    {error ? <ErrorCard message={error} /> : null}
-    <TextInput label="Username" value={username} onChange={(e) => setUsername(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') void submit(); }} />
-    <PasswordInput label="Password" value={password} onChange={(e) => setPassword(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') void submit(); }} />
-    <Button onClick={submit} disabled={!username.trim() || !password}>Log in</Button>
-    <Text ta="center" c="dimmed">No account? Ask an admin to create one</Text>
+    <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+      <Stack>
+        {error ? <ErrorCard message={error} /> : null}
+        <TextInput label="Username" autoComplete="username" autoFocus value={username} onChange={(e) => setUsername(e.currentTarget.value)} />
+        <PasswordInput label="Password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.currentTarget.value)} />
+        <Button type="submit" loading={busy} disabled={!canSubmit}>Log in</Button>
+        <Text ta="center" c="dimmed">No account? Ask an admin to create one.</Text>
+      </Stack>
+    </form>
   </AuthFrame>;
 }

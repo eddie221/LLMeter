@@ -1,5 +1,6 @@
-import { Button, Card, CloseButton, Group, Portal, Select, Stack, Text, TextInput, Title } from '@mantine/core';
-import { useEffect } from 'react';
+import { Alert, Button, Card, CloseButton, CopyButton, Group, Modal, Portal, Select, Stack, Text, TextInput, Title } from '@mantine/core';
+import { useEffect, useState } from 'react';
+import { Bi } from './Bi';
 import type React from 'react';
 import { shownNumberOptions } from '../constants';
 
@@ -122,4 +123,83 @@ export function StatusToast({ message, onClose }: { message: string; onClose: ()
 
 export function ErrorCard({ message }: { message: string }) {
   return <Card withBorder className="noticeCard error"><Text>{message}</Text></Card>;
+}
+
+/**
+ * Shows a newly created API key once. The user must close it explicitly
+ * (no click-outside / Escape) so the secret is not lost by accident.
+ */
+export function ApiKeyCreatedModal({ secret, label, owner, onClose }: { secret: string | null; label?: string; owner?: string; onClose: () => void }) {
+  const [copiedOnce, setCopiedOnce] = useState(false);
+  useEffect(() => { setCopiedOnce(false); }, [secret]);
+  return (
+    <Modal
+      opened={Boolean(secret)}
+      onClose={onClose}
+      title="API key created"
+      centered
+      size="lg"
+      closeOnClickOutside={false}
+      closeOnEscape={false}
+      withCloseButton={false}
+    >
+      <Stack>
+        <Alert color="yellow" variant="light" icon={<Bi name="exclamation-triangle" />} title="Copy this key now">
+          This is the only time the full key is shown. LLMeter stores only a hash, so if you lose it you will need to create a new key.
+        </Alert>
+        {label || owner ? (
+          <Group gap="lg">
+            {label ? <Text size="sm" c="dimmed">Label: <Text span c="white">{label}</Text></Text> : null}
+            {owner ? <Text size="sm" c="dimmed">User: <Text span c="white">{owner}</Text></Text> : null}
+          </Group>
+        ) : null}
+        <div>
+          <Text size="sm" fw={600} mb={4} id="apiKeySecretLabel">API key</Text>
+          <Group gap="sm" wrap="nowrap" align="center">
+            <div className="apiKeySecret mono" role="textbox" aria-readonly="true" aria-labelledby="apiKeySecretLabel" tabIndex={0}
+              onFocus={(event) => { const range = document.createRange(); range.selectNodeContents(event.currentTarget); const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(range); }}>
+              {secret}
+            </div>
+            <CopyButton value={secret ?? ''} timeout={2000}>
+              {({ copied, copy }) => (
+                <Button variant={copied ? 'filled' : 'light'} color={copied ? 'green' : 'blue'} leftSection={<Bi name={copied ? 'check-lg' : 'copy'} />} onClick={() => { copy(); setCopiedOnce(true); }}>
+                  {copied ? 'Copied' : 'Copy'}
+                </Button>
+              )}
+            </CopyButton>
+          </Group>
+        </div>
+        <Text size="sm" c="dimmed">Send it as <Text span className="mono">Authorization: Bearer &lt;key&gt;</Text> when calling the <Text span className="mono">/v1/</Text> endpoints.</Text>
+        <Group justify="end">
+          <Button onClick={onClose} variant={copiedOnce ? 'filled' : 'default'}>{copiedOnce ? 'Done' : 'I have saved the key'}</Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}
+
+/** A small confirm dialog used instead of window.confirm. */
+export function ConfirmModal({ opened, title, message, detail, confirmLabel, danger = true, busy = false, onConfirm, onCancel }: {
+  opened: boolean;
+  title: string;
+  message: React.ReactNode;
+  detail?: React.ReactNode;
+  confirmLabel: string;
+  danger?: boolean;
+  busy?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <Modal opened={opened} onClose={() => { if (!busy) onCancel(); }} title={title} centered>
+      <Stack>
+        <Text>{message}</Text>
+        {detail ? <Text size="sm" c="dimmed">{detail}</Text> : null}
+        <Group justify="end">
+          <Button variant="default" disabled={busy} onClick={onCancel} data-autofocus={danger || undefined}>Cancel</Button>
+          <Button color={danger ? 'red' : 'blue'} loading={busy} onClick={onConfirm}>{confirmLabel}</Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
 }

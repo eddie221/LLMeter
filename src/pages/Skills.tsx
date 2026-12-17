@@ -68,6 +68,7 @@ function SkillsPanel({ currentUser }: { currentUser: UserAccount }) {
       setToDelete(null);
       await skills.reload();
     } catch (err) {
+      setToDelete(null);
       setError(String(err));
     }
   };
@@ -110,7 +111,7 @@ function SkillsPanel({ currentUser }: { currentUser: UserAccount }) {
         </Card>
       ))}
 
-      <Modal opened={editing !== null} onClose={() => setEditing(null)} title={editing?.id ? 'Edit skill' : 'New skill'} size="xl">
+      <Modal opened={editing !== null} onClose={() => setEditing(null)} title={editing?.id ? 'Edit skill' : 'New skill'} size="xl" centered closeOnClickOutside={false}>
         <Stack gap="sm">
           <Text c="dimmed" size="sm">Front matter needs <code>name</code> and <code>description</code>; everything after it is the instructions.</Text>
           <Textarea
@@ -121,6 +122,8 @@ function SkillsPanel({ currentUser }: { currentUser: UserAccount }) {
             value={editing?.content ?? ''}
             onChange={e => { const content = e.currentTarget.value; setEditing(prev => (prev ? { ...prev, content } : prev)); }}
             spellCheck={false}
+            aria-label="SKILL.md content"
+            data-autofocus
           />
           {saveError ? <Text c="red" size="sm">{saveError}</Text> : null}
           <Group justify="flex-end">
@@ -129,12 +132,12 @@ function SkillsPanel({ currentUser }: { currentUser: UserAccount }) {
           </Group>
         </Stack>
       </Modal>
-      <Modal opened={toDelete !== null} onClose={() => setToDelete(null)} title="Delete skill?" size="sm">
+      <Modal opened={toDelete !== null} onClose={() => setToDelete(null)} title="Delete skill" size="sm" centered>
         <Stack gap="sm">
           <Text size="sm">Delete <b>{toDelete?.name}</b>? Chats that use it will stop including it.</Text>
           <Group justify="flex-end">
-            <Button variant="default" onClick={() => setToDelete(null)}>Cancel</Button>
-            <Button color="red" onClick={remove}>Delete</Button>
+            <Button variant="default" onClick={() => setToDelete(null)} data-autofocus>Cancel</Button>
+            <Button color="red" variant="light" onClick={remove}>Delete skill</Button>
           </Group>
         </Stack>
       </Modal>

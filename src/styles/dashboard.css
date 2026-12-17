@@ -315,7 +315,11 @@
 
 .modelLegendButton.inactive {
   color: var(--muted);
-  opacity: 0.42;
+  text-decoration: line-through;
+}
+
+.modelLegendButton.inactive .legendDot {
+  opacity: 0.35;
 }
 
 .chartGrid {

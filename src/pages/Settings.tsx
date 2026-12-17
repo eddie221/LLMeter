@@ -12,11 +12,11 @@ import {
   TextInput,
   Tooltip,
 } from '@mantine/core';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import type { AppStorageDirs, ServerStatus, SettingsRecord, UserAccount } from '../types';
 import { Bi } from '../components/Bi';
-import { ErrorCard, Header } from '../components/common';
+import { ErrorCard, Header, StatusToast } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
 
 /** Opens a path in the system file manager. For file paths, opens the parent folder. */
@@ -37,6 +37,8 @@ export function SettingsPanel({ currentUser, onSaved }: { currentUser: UserAccou
   const [settings, setSettings] = useState<SettingsRecord | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const closeSaved = useCallback(() => setSaved(false), []);
   const [needsRestart, setNeedsRestart] = useState(false);
   useEffect(() => { if (data) setSettings(data); }, [data]);
   const updateSettings = (next: SettingsRecord) => { setSettings(next); setSaved(false); };
@@ -44,6 +46,7 @@ export function SettingsPanel({ currentUser, onSaved }: { currentUser: UserAccou
     if (!settings) return;
     setSaveError(null);
     setSaved(false);
+    setSaving(true);
     const prevHost = data?.host;
     const prevPort = data?.port;
     try {
@@ -57,12 +60,14 @@ export function SettingsPanel({ currentUser, onSaved }: { currentUser: UserAccou
       await onSaved?.();
     } catch (err) {
       setSaveError(String(err));
+    } finally {
+      setSaving(false);
     }
   };
   return (
     <Stack className="settingsPanel">
       {error || saveError ? <ErrorCard message={error ?? saveError ?? ''} /> : null}
-      {saved ? <Card withBorder className="settingsSaved"><Text c="green" size="sm">Settings saved.</Text></Card> : null}
+      {saved ? <StatusToast message="Settings saved." onClose={closeSaved} /> : null}
       {needsRestart ? (
         <Card withBorder className="noticeCard info">
           <Text size="sm">Server address changed — restart the server for the new address to take effect.</Text>
@@ -132,7 +137,7 @@ export function SettingsPanel({ currentUser, onSaved }: { currentUser: UserAccou
           </Card>
           <Group justify="space-between" className="settingsActions">
             <Button variant="light" onClick={reload}>Refresh</Button>
-            <Button onClick={save}>Save settings</Button>
+            <Button onClick={save} loading={saving}>Save settings</Button>
           </Group>
         </Stack>
       ) : <Text c="dimmed">Loading settings...</Text>}
