@@ -212,6 +212,46 @@
   cursor: not-allowed;
 }
 
+.loadModelPickerItem.selected {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(59, 130, 246, 0.7);
+}
+
+/* Picker on the left, the picked model's load settings beside it. */
+.loadModelDialog.hasSettings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.loadModelDialogSettings {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* The fields scroll; the Load button below them stays in view. */
+.loadModelDialogFields {
+  max-height: min(60vh, 560px);
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+@media (max-width: 900px) {
+  .loadModelDialog.hasSettings {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .loadModelDialog.hasSettings .loadModelPickerList {
+    max-height: 200px;
+  }
+  .loadModelDialogFields {
+    max-height: none;
+    overflow-y: visible;
+  }
+}
+
 .loadModelPickerInfo {
   flex: 1;
   min-width: 0;

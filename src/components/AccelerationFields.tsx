@@ -12,7 +12,7 @@ const kvTypes = [
 ];
 
 /** llama.cpp speed-ups for one model: prompt-cache reuse and TTL, KV cache quantization,
- *  flash attention and speculative decoding. Shared by the wide and compact load panels. */
+ *  flash attention and speculative decoding (cache options first). Shared by the wide and compact load panels. */
 export function AccelerationFields({
   settings,
   onChange,
@@ -36,16 +36,6 @@ export function AccelerationFields({
   const reuseOn = settings.cache_reuse !== null && settings.cache_reuse > 0;
   return (
     <>
-      <Select
-        size={size}
-        label="Flash Attention"
-        description="Faster attention with less memory, also on Apple Metal (--flash-attn)."
-        data={[{ value: 'auto', label: 'Auto (llama.cpp decides)' }, { value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
-        value={settings.flash_attention ?? 'auto'}
-        onChange={(v) => set({ flash_attention: v === 'auto' || !v ? null : v })}
-        error={quantizedV && settings.flash_attention === 'off' ? 'A quantized V cache needs flash attention.' : undefined}
-        disabled={disabled}
-      />
       <Checkbox
         size={size}
         labelPosition="right"
@@ -80,6 +70,16 @@ export function AccelerationFields({
       />
       <Select size={size} label="KV cache type K" description="Quantize the K cache to fit a longer context (--cache-type-k)." data={kvTypes} value={settings.cache_type_k ?? 'f16'} onChange={(v) => set({ cache_type_k: v === 'f16' || !v ? null : v })} disabled={disabled} />
       <Select size={size} label="KV cache type V" description="Quantized V needs flash attention (--cache-type-v)." data={kvTypes} value={settings.cache_type_v ?? 'f16'} onChange={(v) => set({ cache_type_v: v === 'f16' || !v ? null : v })} disabled={disabled} />
+      <Select
+        size={size}
+        label="Flash Attention"
+        description="Faster attention with less memory, also on Apple Metal (--flash-attn)."
+        data={[{ value: 'auto', label: 'Auto (llama.cpp decides)' }, { value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
+        value={settings.flash_attention ?? 'auto'}
+        onChange={(v) => set({ flash_attention: v === 'auto' || !v ? null : v })}
+        error={quantizedV && settings.flash_attention === 'off' ? 'A quantized V cache needs flash attention.' : undefined}
+        disabled={disabled}
+      />
       <Select
         size={size}
         label="Draft model (speculative decoding)"
