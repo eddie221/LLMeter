@@ -341,6 +341,10 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const [downloadsFilter, setDownloadsFilter] = useState('');
   const [loadModelOpen, setLoadModelOpen] = useState(false);
   const [loadModelSearch, setLoadModelSearch] = useState('');
+  // The model picked in the Load Model dialog and the settings it will be loaded with.
+  const [pickedModelId, setPickedModelId] = useState<number | null>(null);
+  const [pickedSettings, setPickedSettings] = useState<ModelLoadSettings>(defaultModelLoadSettings);
+  const [pickedContextLength, setPickedContextLength] = useState<number>(4096);
   const [mmprojectPathInput, setMmprojPathInput] = useState('');
   const [savingMmproj, setSavingMmproj] = useState(false);
   const [logLines, setLogLines] = useState<string[]>([]);
@@ -669,22 +673,49 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     [loadableModels, loadModelSearch]
   );
 
-  const loadSpecificModel = async (model: ModelRecord) => {
-    setMessage(null);
-    setModelLoading(true);
+  const pickedModel = pickedModelId !== null ? loadableModels.find(m => m.id === pickedModelId) ?? null : null;
+  const pickedIsMlx = pickedModel?.format === 'mlx';
+  const pickedContextMax = pickedModel?.context_length_max ?? 131072;
+  const pickedDraftCandidates = (data ?? []).filter(m => m.format === 'gguf' && m.status === 'ready' && m.id !== pickedModel?.id);
+
+  const closeLoadModelDialog = () => {
     setLoadModelOpen(false);
     setLoadModelSearch('');
-    try {
+    setPickedModelId(null);
+  };
+
+  /** Pick a model in the Load Model dialog and fill in the settings it will load with. */
+  const pickModelToLoad = (model: ModelRecord) => {
+    setPickedModelId(model.id);
+    const isEmbedding = model.format !== 'mlx' && (model.model_type === 'feature-extraction' || model.model_type === 'sentence-similarity');
+    if (selectedModel?.id === model.id) {
+      // Same model as the Load Settings panel: start from what is set there.
+      setPickedSettings({ ...currentLoadSettings });
+      setPickedContextLength(contextLength);
+    } else {
       // Acceleration options belong to the model (e.g. its own draft model), so use the ones
-      // it was last loaded with rather than whatever model is selected in the panel.
-      const settings = { ...currentLoadSettings, ...savedAcceleration(model.id, defaultModelLoadSettings) };
+      // it was last loaded with.
+      setPickedSettings({ ...defaultModelLoadSettings, ...savedAcceleration(model.id, defaultModelLoadSettings), enable_embeddings: isEmbedding, pooling: model.pooling_type ?? null });
+      setPickedContextLength(model.format === 'mlx' ? (model.context_length_max ?? 4096) : Math.min(4096, model.context_length_max ?? 4096));
+    }
+  };
+
+  const loadPickedModel = async () => {
+    const model = pickedModel;
+    if (!model) return;
+    const settings = pickedSettings;
+    setMessage(null);
+    setModelLoading(true);
+    closeLoadModelDialog();
+    try {
       await invoke('load_model', {
         modelId: model.id,
-        contextLength: model.format === 'mlx' ? null : contextLength,
+        contextLength: model.format === 'mlx' ? null : Math.min(pickedContextMax, Math.max(512, pickedContextLength)),
         nThreads: model.format === 'mlx' ? null : (nThreads === '' ? 10 : nThreads),
         loadSettings: model.format === 'mlx' ? { ...settings, enable_embeddings: false, pooling: null } : settings,
         requesterRole: currentUser.role,
       });
+      rememberAcceleration(model.id, settings);
       await refresh();
       setSelectedLoadedName(null);
     } catch (err) {
@@ -950,7 +981,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                 ) : (
                   <EmptyState
                     title="No model loaded"
-                    description={isAdmin ? 'Click "Load Model" to pick a model and load it into RAM. Configure load parameters in the Models tab.' : 'No model is loaded yet. Ask an admin to load one before chatting.'}
+                    description={isAdmin ? 'Click "Load Model" to pick a model, set its context and KV cache options, and load it into RAM.' : 'No model is loaded yet. Ask an admin to load one before chatting.'}
                   />
                 )}
 
@@ -1168,42 +1199,81 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
         </Tabs>
 
       {/* ── Load Model modal ── */}
-      <Modal opened={loadModelOpen} onClose={() => { setLoadModelOpen(false); setLoadModelSearch(''); }} title="Load Model" size="md">
-        <Stack gap="sm">
-          <TextInput
-            placeholder="Type to filter models..."
-            value={loadModelSearch}
-            onChange={e => setLoadModelSearch(e.currentTarget.value)}
-            autoFocus
-            rightSection={loadModelSearch ? <ActionIcon variant="subtle" size="sm" aria-label="Clear search" onClick={() => setLoadModelSearch('')}><Bi name="x-lg" /></ActionIcon> : null}
-          />
-          {loadableModels.length === 0 ? (
-            <EmptyState title="No models available" description="Go to the Models tab to import or download models." compact />
-          ) : (
-            <div className="loadModelPickerList">
-              {filteredPickerModels.length === 0 ? (
-                <Text c="dimmed" size="sm" ta="center" py="md">No models match your search.</Text>
-              ) : filteredPickerModels.map(model => {
-                const isLoaded = loadedBaseIds.has(model.id);
-                return (
-                  <button key={model.id} type="button" className="loadModelPickerItem" onClick={() => void loadSpecificModel(model)} disabled={modelLoading}>
-                    <div className="loadModelPickerInfo">
-                      <Text fw={600} size="sm">{model.name}</Text>
-                      <Group gap="xs" mt={2}>
-                        <ModelTypeBadge model={model} />
-                        {isLoaded && <Badge color="green" variant="light" size="xs">loaded</Badge>}
+      <Modal opened={loadModelOpen} onClose={closeLoadModelDialog} title="Load Model" size={pickedModel ? 'xl' : 'md'}>
+        <div className={`loadModelDialog${pickedModel ? ' hasSettings' : ''}`}>
+          <Stack gap="sm" className="loadModelDialogPicker">
+            <TextInput
+              placeholder="Type to filter models..."
+              value={loadModelSearch}
+              onChange={e => setLoadModelSearch(e.currentTarget.value)}
+              autoFocus
+              rightSection={loadModelSearch ? <ActionIcon variant="subtle" size="sm" aria-label="Clear search" onClick={() => setLoadModelSearch('')}><Bi name="x-lg" /></ActionIcon> : null}
+            />
+            {loadableModels.length === 0 ? (
+              <EmptyState title="No models available" description="Go to the Models tab to import or download models." compact />
+            ) : (
+              <div className="loadModelPickerList">
+                {filteredPickerModels.length === 0 ? (
+                  <Text c="dimmed" size="sm" ta="center" py="md">No models match your search.</Text>
+                ) : filteredPickerModels.map(model => {
+                  const isLoaded = loadedBaseIds.has(model.id);
+                  return (
+                    <button key={model.id} type="button" className={`loadModelPickerItem${model.id === pickedModelId ? ' selected' : ''}`} aria-pressed={model.id === pickedModelId} onClick={() => pickModelToLoad(model)} disabled={modelLoading}>
+                      <div className="loadModelPickerInfo">
+                        <Text fw={600} size="sm">{model.name}</Text>
+                        <Group gap="xs" mt={2}>
+                          <ModelTypeBadge model={model} />
+                          {isLoaded && <Badge color="green" variant="light" size="xs">loaded</Badge>}
+                        </Group>
+                      </div>
+                      <Group gap="sm" style={{ flexShrink: 0 }}>
+                        <Text size="xs" c="dimmed">{formatBytes(model.size_bytes)}</Text>
+                        <Badge variant="outline" size="sm" color="blue">{model.format ?? 'GGUF'}</Badge>
                       </Group>
-                    </div>
-                    <Group gap="sm" style={{ flexShrink: 0 }}>
-                      <Text size="xs" c="dimmed">{formatBytes(model.size_bytes)}</Text>
-                      <Badge variant="outline" size="sm" color="blue">{model.format ?? 'GGUF'}</Badge>
-                    </Group>
-                  </button>
-                );
-              })}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {!pickedModel && loadableModels.length > 0 ? <Text size="xs" c="dimmed">Pick a model to choose its context, KV cache and cache expiry before loading.</Text> : null}
+          </Stack>
+          {pickedModel ? (
+            <div className="loadModelDialogSettings">
+              <Text fw={700} size="sm">Load <Text span c="teal" fw={700}>{pickedModel.name}</Text></Text>
+              <Stack gap="sm" className="loadModelDialogFields">
+              {pickedIsMlx ? (
+                <Text size="xs" c="dimmed">MLX uses the model’s context configuration and manages its own prompt cache.</Text>
+              ) : (
+                <NumberInput
+                  label="Context Length"
+                  description={pickedModel.context_length_max ? `Token window size (--ctx-size), max ${pickedModel.context_length_max.toLocaleString()}` : 'Token window size (--ctx-size).'}
+                  min={512}
+                  max={pickedContextMax}
+                  step={512}
+                  allowDecimal={false}
+                  value={pickedContextLength}
+                  onChange={(v) => typeof v === 'number' && setPickedContextLength(v)}
+                  onBlur={() => setPickedContextLength(Math.min(pickedContextMax, Math.max(512, pickedContextLength || 4096)))}
+                />
+              )}
+              <NumberInput
+                label="Auto-eject after (min)"
+                description="Unload the model after this many idle minutes. Leave empty to keep it loaded."
+                min={1}
+                allowDecimal={false}
+                value={pickedSettings.lifetime_secs !== null ? Math.round(pickedSettings.lifetime_secs / 60) : ''}
+                onChange={(v) => setPickedSettings({ ...pickedSettings, lifetime_secs: v !== '' && Number(v) > 0 ? Number(v) * 60 : null })}
+              />
+              <Divider label="KV cache and acceleration" labelPosition="left" />
+              <AccelerationFields settings={pickedSettings} onChange={setPickedSettings} disabled={modelLoading} isMlx={pickedIsMlx} draftCandidates={pickedDraftCandidates} />
+              </Stack>
+              <Group justify="flex-end" gap="sm">
+                <Button variant="default" onClick={() => setPickedModelId(null)}>Back</Button>
+                <Button leftSection={<Bi name="play-fill" />} onClick={() => void loadPickedModel()} loading={modelLoading} disabled={modelLoading}>Load model</Button>
+              </Group>
             </div>
-          )}
-        </Stack>
+          ) : null}
+        </div>
       </Modal>
 
       {/* ── Import Model modal ── */}
