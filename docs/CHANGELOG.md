@@ -12,6 +12,7 @@
 
 ## Unreleased
 
+- Fixed MLX models that mlx-lm cannot load (for example an unsupported architecture such as `qwen4_moe`) being reported as loaded. mlx-lm answers `/health` even after its loading thread dies, so the load now waits for a one-token warmup request and fails with mlx-lm's own error instead of leaving chats hanging with the GPU idle.
 - Changed the Load Model dialog (Server tab): picking a model now opens its load settings beside the list (context length, auto-eject, KV cache reuse, clear-cache-after-idle, prompt cache RAM, KV cache types, flash attention, draft model), and the model loads only when you press Load model. The cache options are listed first in the Acceleration section.
 - Added first-run admin setup; no default admin is seeded.
 - Added desktop login screen before the application dashboard.

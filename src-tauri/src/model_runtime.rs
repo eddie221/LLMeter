@@ -613,12 +613,24 @@ impl ModelRuntime {
             .map_err(|err| format!("Failed to start {engine} process: {err}. For MLX, configure a Python environment with mlx-lm installed."))?;
 
         // Drain stderr into the shared log buffer on a background task.
+        // For MLX it also watches for the model failing to load: mlx-lm loads
+        // weights on a background thread and keeps answering /health even when
+        // that thread dies, so stderr is the only place the failure shows up.
+        let load_error: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
         if let Some(stderr) = child.stderr.take() {
             let logs = self.logs.clone();
             let model_name = runtime_name.clone();
+            let load_error = load_error.clone();
+            let watch_mlx = backend == RuntimeBackend::Mlx;
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
+                let mut watch = MlxLoadWatch::default();
                 while let Ok(Some(line)) = lines.next_line().await {
+                    if watch_mlx {
+                        if let Some(err) = watch.feed(&line) {
+                            *load_error.lock().unwrap() = Some(err);
+                        }
+                    }
                     tracing::info!("[{}] {}", model_name, line);
                     let mut buf = logs.lock().await;
                     buf.push(format!("[{model_name}] {line}"));
@@ -665,6 +677,51 @@ impl ModelRuntime {
                 }
             }
             sleep(Duration::from_millis(500)).await;
+        }
+
+        // mlx-lm answers /health before the weights are loaded, and keeps doing
+        // so if loading fails. A one-token request waits for the load to finish;
+        // a load failure on stderr ends the wait with the model's own error.
+        if backend == RuntimeBackend::Mlx {
+            let warmup_url = format!("http://127.0.0.1:{port}/v1/completions");
+            let warmup = self.client
+                .post(&warmup_url)
+                .json(&serde_json::json!({ "prompt": "hi", "max_tokens": 1 }))
+                .timeout(timeout.saturating_sub(start.elapsed()))
+                .send();
+            tokio::pin!(warmup);
+            loop {
+                let failure = load_error.lock().unwrap().clone();
+                if failure.is_some() {
+                    // Chained Python exceptions print the root cause first; give the
+                    // final exception line a moment to arrive before reporting.
+                    sleep(Duration::from_millis(300)).await;
+                    let err = load_error.lock().unwrap().clone().unwrap_or_default();
+                    let _ = child.kill().await;
+                    self.push_log(format!("[{runtime_name}] ERROR — mlx-lm could not load the model: {err}")).await;
+                    return Err(mlx_load_error_message(&err));
+                }
+                if let Ok(Some(exit)) = child.try_wait() {
+                    self.push_log(format!("[{runtime_name}] ERROR — {engine} exited prematurely: {exit}")).await;
+                    return Err(format!("{engine} exited with {exit} while loading the model. Check runtime logs."));
+                }
+                match tokio::time::timeout(Duration::from_millis(500), &mut warmup).await {
+                    Ok(Ok(resp)) if resp.status().is_success() => break,
+                    Ok(Ok(resp)) => {
+                        let status = resp.status();
+                        let body = resp.text().await.unwrap_or_default();
+                        let _ = child.kill().await;
+                        self.push_log(format!("[{runtime_name}] ERROR — warmup request failed: {status} {body}")).await;
+                        return Err(format!("mlx-lm could not run the model ({status}). Check runtime logs."));
+                    }
+                    Ok(Err(err)) => {
+                        let _ = child.kill().await;
+                        self.push_log(format!("[{runtime_name}] ERROR — warmup request failed: {err}")).await;
+                        return Err(format!("mlx-lm did not finish loading the model: {err}. Check runtime logs."));
+                    }
+                    Err(_) => {}
+                }
+            }
         }
 
         tracing::info!("[{}] model ready on port {}", runtime_name, port);
@@ -887,6 +944,39 @@ fn find_free_port() -> Result<u16, String> {
     Ok(port)
 }
 
+/// Spots mlx-lm's model-loading thread dying. mlx-lm prints
+/// `Exception in thread ... (_generate):` followed by a Python traceback; the
+/// last `SomeError: message` line of that traceback is the reason.
+#[derive(Default)]
+struct MlxLoadWatch {
+    in_traceback: bool,
+}
+
+impl MlxLoadWatch {
+    fn feed(&mut self, line: &str) -> Option<String> {
+        if line.starts_with("Exception in thread") && line.contains("_generate") {
+            self.in_traceback = true;
+            return None;
+        }
+        if !self.in_traceback || line.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let (name, rest) = line.split_once(':')?;
+        let is_exception = !name.is_empty()
+            && !name.contains(' ')
+            && (name.ends_with("Error") || name.ends_with("Exception"));
+        is_exception.then(|| format!("{name}:{rest}").trim().to_string())
+    }
+}
+
+fn mlx_load_error_message(err: &str) -> String {
+    if err.contains("not supported") && err.contains("Model type") {
+        format!("mlx-lm does not support this model's architecture ({err}). Try a GGUF build of the model with llama.cpp, or a model mlx-lm supports.")
+    } else {
+        format!("mlx-lm could not load the model: {err}")
+    }
+}
+
 #[cfg(test)]
 mod queue_limit_tests {
     use super::*;
@@ -956,6 +1046,86 @@ mod tests {
         drop(held);
     }
 
+    #[test]
+    fn mlx_load_watch_reports_the_last_exception_of_the_load_traceback() {
+        let log = [
+            "Exception in thread Thread-1 (_generate):",
+            "Traceback (most recent call last):",
+            "  File \"/x/mlx_lm/utils.py\", line 188, in _get_classes",
+            "    arch = importlib.import_module(f\"mlx_lm.models.{model_type}\")",
+            "ModuleNotFoundError: No module named 'mlx_lm.models.qwen4_moe'",
+            "",
+            "During handling of the above exception, another exception occurred:",
+            "Traceback (most recent call last):",
+            "ValueError: Model type qwen4_moe not supported.",
+        ];
+        let mut watch = MlxLoadWatch::default();
+        let found: Vec<String> = log.iter().filter_map(|l| watch.feed(l)).collect();
+        assert_eq!(found.last().unwrap(), "ValueError: Model type qwen4_moe not supported.");
+        assert!(mlx_load_error_message(found.last().unwrap()).contains("does not support this model's architecture"));
+
+        // Warnings and log lines outside a load traceback are ignored.
+        let mut quiet = MlxLoadWatch::default();
+        assert!(quiet.feed("UserWarning: mlx_lm.server is not recommended for production").is_none());
+        assert!(quiet.feed("2026-12-17 15:50:00,317 - INFO - Starting httpd").is_none());
+    }
+
+    // mlx-lm keeps answering /health after its model-loading thread dies; the
+    // load must fail with the traceback's error instead of reporting ready.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[tokio::test]
+    async fn mlx_load_fails_when_mlx_lm_cannot_load_the_model() {
+        let root = std::env::temp_dir().join(crate::auth::generate_secret("llmeter-mlx-fail-test"));
+        let snapshot = root.join("mlx-model");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        for (name, content) in [
+            ("config.json", r#"{"model_type":"qwen4_moe"}"#),
+            ("tokenizer_config.json", "{}"),
+            ("tokenizer.json", "{}"),
+            ("model.safetensors", "test weights"),
+        ] {
+            std::fs::write(snapshot.join(name), content).unwrap();
+        }
+        let executable = root.join("fake-mlx");
+        std::fs::write(&executable, r#"#!/usr/bin/env python3
+import sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+print("Exception in thread Thread-1 (_generate):", file=sys.stderr)
+print("Traceback (most recent call last):", file=sys.stderr)
+print("ValueError: Model type qwen4_moe not supported.", file=sys.stderr, flush=True)
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200 if self.path == '/health' else 404)
+        self.end_headers()
+    def do_POST(self):
+        time.sleep(60)
+ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port')+1])), Handler).serve_forever()
+"#).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let db = Db::new(root.join("test.sqlite"), root.join("store"));
+        db.init().unwrap();
+        let settings = db.get_settings().unwrap();
+        db.save_settings(SaveSettingsRequest {
+            host: settings.host, port: settings.port, default_model: None,
+            llama_cpp_path: None,
+            mlx_python_path: Some(executable.to_string_lossy().into()),
+            hf_convert_script_path: settings.hf_convert_script_path,
+            allow_non_localhost: false, require_api_key: true,
+            anthropic_api_key: None, inference_defaults: None, max_concurrency: None,
+            max_queue_length: None, queue_timeout_secs: None,
+        }).unwrap();
+        let mlx = db.import_model(snapshot.to_string_lossy().into()).unwrap();
+        let runtime = ModelRuntime::new();
+        let err = tokio::time::timeout(Duration::from_secs(20), runtime.load_model(&db, mlx.id, None, None, None))
+            .await
+            .expect("load must not hang")
+            .unwrap_err();
+        assert!(err.contains("qwen4_moe not supported"), "{err}");
+        assert!(err.contains("does not support this model's architecture"), "{err}");
+        assert!(runtime.statuses().await.iter().all(|s| !s.loaded));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     // Exercise actual child processes and HTTP routing without model downloads or GPU use.
     #[tokio::test]
     async fn mixed_backends_load_route_and_eject_independently() {
@@ -982,8 +1152,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        result = {'id':'test', 'object':'chat.completion', 'created':0, 'model':body['model'],
-                  'choices':[{'index':0, 'message':{'role':'assistant','content':body['model']}, 'finish_reason':'stop'}],
+        result = {'id':'test', 'object':'chat.completion', 'created':0, 'model':body.get('model', ''),
+                  'choices':[{'index':0, 'message':{'role':'assistant','content':body.get('model', '')}, 'finish_reason':'stop'}],
                   'usage':{'prompt_tokens':1,'completion_tokens':1,'total_tokens':2}}
         self.send_response(200)
         self.send_header('Content-Type','application/json')
