@@ -990,6 +990,71 @@ impl Db {
         collect_rows(rows)
     }
 
+    /// Data for the Overview "Usage detail" view: the same rows the dashboard counts, filtered
+    /// by user, time, any set of models and a text search over prompt, reply, endpoint, key and user.
+    pub fn usage_detail(
+        &self,
+        requester_user_id: i64,
+        requester_role: &str,
+        filter: UsageDetailFilter,
+    ) -> Result<UsageDetail, String> {
+        let include_all_users = requester_role == "admin" && filter.scope.as_deref() != Some("mine");
+        let filter_user_id = if requester_role == "admin" { filter.filter_user_id } else { None };
+        let search = filter.search.unwrap_or_default().trim().to_string();
+        let like = format!("%{}%", search);
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT request_logs.id, request_logs.created_at,
+                        strftime('%Y-%m-%d', request_logs.created_at, 'unixepoch', 'localtime'),
+                        COALESCE(model, 'unknown'), request_logs.user_id, users.username, users.display_name,
+                        endpoint, api_key_prefix, input_tokens, output_tokens, status_code, request_logs.tokens_per_second
+             FROM request_logs
+             LEFT JOIN users ON users.id = request_logs.user_id
+             WHERE (?1 = 1 OR request_logs.user_id = ?2)
+               AND (?3 IS NULL OR request_logs.created_at >= ?3)
+               AND (?4 IS NULL OR request_logs.created_at <= ?4)
+               AND (?5 IS NULL OR request_logs.user_id = ?5)
+               AND (?6 = '' OR endpoint LIKE ?7 OR model LIKE ?7 OR input_text LIKE ?7 OR output_text LIKE ?7 OR api_key_prefix LIKE ?7 OR users.username LIKE ?7 OR users.display_name LIKE ?7)
+             ORDER BY request_logs.created_at DESC, request_logs.id DESC",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = stmt
+            .query_map(
+                params![
+                    bool_i64(include_all_users),
+                    requester_user_id,
+                    filter.start_ts,
+                    filter.end_ts,
+                    filter_user_id,
+                    search,
+                    like,
+                ],
+                |row| {
+                    let day: String = row.get(2)?;
+                    Ok((
+                        day,
+                        UsageDetailRequest {
+                            id: row.get(0)?,
+                            created_at: row.get(1)?,
+                            model: row.get(3)?,
+                            user_id: row.get(4)?,
+                            username: row.get(5)?,
+                            display_name: row.get(6)?,
+                            endpoint: row.get(7)?,
+                            api_key_prefix: row.get(8)?,
+                            input_tokens: row.get(9)?,
+                            output_tokens: row.get(10)?,
+                            status_code: row.get(11)?,
+                            tokens_per_second: row.get(12).unwrap_or(None),
+                        },
+                    ))
+                },
+            )
+            .map_err(|err| err.to_string())?;
+        Ok(summarize_usage_detail(collect_rows(rows)?, &filter.models))
+    }
+
     pub fn dashboard(
         &self,
         requester_user_id: i64,
@@ -1170,6 +1235,93 @@ fn validate_password_strength(password: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("Password must include {}.", missing.join(", ")))
+    }
+}
+
+pub const USAGE_DETAIL_ROW_LIMIT: usize = 500;
+
+/// Applies the model filter and adds up the rows (newest first, each with its local day).
+fn summarize_usage_detail(rows: Vec<(String, UsageDetailRequest)>, models: &[String]) -> UsageDetail {
+    use std::collections::BTreeMap;
+    let mut available: Vec<String> = rows.iter().map(|(_, r)| r.model.clone()).collect();
+    available.sort();
+    available.dedup();
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter(|(_, r)| models.is_empty() || models.contains(&r.model))
+        .collect();
+    let mut by_model: BTreeMap<String, (UsageDetailModel, f64, i64)> = BTreeMap::new();
+    let mut by_day: BTreeMap<String, TokenUsagePoint> = BTreeMap::new();
+    let (mut input, mut output, mut errors, mut tps_sum, mut tps_n) = (0i64, 0i64, 0i64, 0f64, 0i64);
+    for (day, r) in &rows {
+        input += r.input_tokens;
+        output += r.output_tokens;
+        let failed = r.status_code >= 400;
+        if failed {
+            errors += 1;
+        }
+        let entry = by_model.entry(r.model.clone()).or_insert_with(|| {
+            (
+                UsageDetailModel {
+                    model: r.model.clone(),
+                    requests: 0,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    errors: 0,
+                    avg_tokens_per_second: None,
+                    last_used: r.created_at,
+                },
+                0.0,
+                0,
+            )
+        });
+        entry.0.requests += 1;
+        entry.0.input_tokens += r.input_tokens;
+        entry.0.output_tokens += r.output_tokens;
+        entry.0.last_used = entry.0.last_used.max(r.created_at);
+        if failed {
+            entry.0.errors += 1;
+        }
+        if let Some(tps) = r.tokens_per_second.filter(|v| v.is_finite() && *v > 0.0) {
+            entry.1 += tps;
+            entry.2 += 1;
+            tps_sum += tps;
+            tps_n += 1;
+        }
+        let point = by_day.entry(day.clone()).or_insert_with(|| TokenUsagePoint {
+            day: day.clone(),
+            input_tokens: 0,
+            output_tokens: 0,
+            total_tokens: 0,
+            requests: 0,
+        });
+        point.input_tokens += r.input_tokens;
+        point.output_tokens += r.output_tokens;
+        point.total_tokens += r.input_tokens + r.output_tokens;
+        point.requests += 1;
+    }
+    let mut model_usage: Vec<UsageDetailModel> = by_model
+        .into_values()
+        .map(|(mut m, sum, n)| {
+            m.avg_tokens_per_second = (n > 0).then(|| sum / n as f64);
+            m
+        })
+        .collect();
+    model_usage.sort_by(|a, b| {
+        (b.input_tokens + b.output_tokens)
+            .cmp(&(a.input_tokens + a.output_tokens))
+            .then_with(|| a.model.cmp(&b.model))
+    });
+    UsageDetail {
+        request_count: rows.len() as i64,
+        input_tokens: input,
+        output_tokens: output,
+        error_count: errors,
+        avg_tokens_per_second: (tps_n > 0).then(|| tps_sum / tps_n as f64),
+        available_models: available,
+        model_usage,
+        daily_usage: by_day.into_values().collect(),
+        requests: rows.into_iter().take(USAGE_DETAIL_ROW_LIMIT).map(|(_, r)| r).collect(),
     }
 }
 
@@ -1372,6 +1524,83 @@ mod skill_tests {
         db.delete_skill(a.id).unwrap();
         let names: Vec<_> = db.list_skills().unwrap().into_iter().map(|s| s.name).collect();
         assert_eq!(names, vec!["beta"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod usage_detail_tests {
+    use super::*;
+
+    fn log(db: &Db, user_id: i64, model: &str, input: &str, tokens: (i64, i64), status: i64, ts: i64, tps: Option<f64>) {
+        db.add_log(&RequestLogRecord {
+            id: 0,
+            user_id,
+            username: None,
+            display_name: None,
+            api_key_prefix: "llm_test".into(),
+            endpoint: "/v1/chat/completions".into(),
+            model: Some(model.into()),
+            input_text: input.into(),
+            output_text: "reply".into(),
+            input_tokens: tokens.0,
+            output_tokens: tokens.1,
+            status_code: status,
+            error_message: None,
+            created_at: ts,
+            cached_tokens: None,
+            tokens_per_second: tps,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn usage_detail_filters_models_time_and_search() {
+        let dir = std::env::temp_dir().join(format!("llmeter-usage-detail-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::new(dir.join("test.db"), dir.join("models"));
+        db.init().unwrap();
+        let admin = db
+            .setup_admin(SetupAdminRequest { username: "admin".into(), display_name: "Admin".into(), password: "Str0ng!Passw0rd".into() })
+            .unwrap();
+        let other = db
+            .create_user(CreateUserRequest { username: "bob".into(), display_name: "Bob".into(), password: "Str0ng!Passw0rd".into(), role: "user".into() })
+            .unwrap();
+        let (a, b) = (admin.id, other.id);
+        log(&db, a, "alpha", "hello world", (10, 5), 200, 1_000, Some(20.0));
+        log(&db, a, "alpha", "other text", (30, 10), 500, 2_000, Some(40.0));
+        log(&db, a, "beta", "hello again", (100, 50), 200, 3_000, None);
+        log(&db, b, "gamma", "someone else", (7, 7), 200, 3_500, None);
+
+        let all = db.usage_detail(a, "admin", UsageDetailFilter::default()).unwrap();
+        assert_eq!(all.request_count, 4);
+        assert_eq!(all.available_models, vec!["alpha", "beta", "gamma"]);
+        assert_eq!(all.model_usage[0].model, "beta");
+        assert_eq!(all.requests[0].created_at, 3_500);
+
+        let mine = db.usage_detail(a, "user", UsageDetailFilter::default()).unwrap();
+        assert_eq!(mine.request_count, 3);
+
+        let alpha = db
+            .usage_detail(a, "admin", UsageDetailFilter { models: vec!["alpha".into()], ..Default::default() })
+            .unwrap();
+        assert_eq!(alpha.request_count, 2);
+        assert_eq!(alpha.input_tokens, 40);
+        assert_eq!(alpha.error_count, 1);
+        assert_eq!(alpha.model_usage[0].errors, 1);
+        assert_eq!(alpha.avg_tokens_per_second, Some(30.0));
+        assert_eq!(alpha.available_models.len(), 3);
+
+        let hello = db
+            .usage_detail(a, "admin", UsageDetailFilter { search: Some("hello".into()), ..Default::default() })
+            .unwrap();
+        assert_eq!(hello.request_count, 2);
+
+        let late = db
+            .usage_detail(a, "admin", UsageDetailFilter { start_ts: Some(2_500), end_ts: Some(3_200), ..Default::default() })
+            .unwrap();
+        assert_eq!(late.request_count, 1);
+        assert_eq!(late.model_usage[0].model, "beta");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
