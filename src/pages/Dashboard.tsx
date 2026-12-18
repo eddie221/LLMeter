@@ -18,6 +18,8 @@ import type {
   DashboardScope,
   DashboardSummary,
   ModelDailyUsagePoint,
+  QueueModelSummary,
+  QueueSnapshot,
   SettingsRecord,
   TimeRange,
   TokenUsagePoint,
@@ -25,6 +27,7 @@ import type {
 } from '../types';
 import { modelChartColors } from '../constants';
 import { Header, ErrorCard, NoMatches, TableControls } from '../components/common';
+import { Bi } from '../components/Bi';
 import { useTableState } from '../hooks/useTableState';
 import { InferenceParamsPanel } from '../components/InferenceParams';
 import { useAsyncData } from '../hooks/useAsyncData';
@@ -99,7 +102,8 @@ export function DateRangePicker({ start, end, onApply, onPreset }: { start: stri
             const isEnd = key === draftEnd;
             const inRange = Boolean(draftStart && draftEnd && key > draftStart && key < draftEnd);
             const isFuture = day > today;
-            return <button key={key} type="button" className={isStart || isEnd ? 'selected' : inRange ? 'inRange' : ''} disabled={isFuture} onClick={() => chooseDay(key)}>{day.getDate()}</button>;
+            const isToday = key === dateKey(today);
+            return <button key={key} type="button" className={[isStart || isEnd ? 'selected' : inRange ? 'inRange' : '', isToday ? 'today' : ''].filter(Boolean).join(' ')} aria-current={isToday ? 'date' : undefined} disabled={isFuture} onClick={() => chooseDay(key)}>{day.getDate()}</button>;
           })}
         </div>
       </div>
@@ -298,41 +302,47 @@ export function DonutCard({ title, subtitle, slices, unit = '' }: { title: strin
   const [active, setActive] = useState<number | null>(null);
   const total = slices.reduce((sum, slice) => sum + slice.value, 0);
   const size = 200;
-  const stroke = 14;
-  const radius = (size - stroke) / 2 - 6;
+  const stroke = 16;
+  const radius = 76;
   const circumference = 2 * Math.PI * radius;
-  const gap = slices.length > 1 ? stroke + 4 : 0;
+  const gap = slices.length > 1 ? 5 : 0;
   const focus = active !== null ? slices[active] : slices[0];
+  const ticks = Array.from({ length: 60 }, (_, index) => {
+    const angle = (index / 60) * 2 * Math.PI;
+    const outer = 97;
+    const inner = index % 5 === 0 ? 91 : 94;
+    return <line key={index} x1={100 + outer * Math.sin(angle)} y1={100 - outer * Math.cos(angle)} x2={100 + inner * Math.sin(angle)} y2={100 - inner * Math.cos(angle)} className="donutTick" />;
+  });
   let offset = 0;
   return (
     <Card withBorder className="donutCard">
-      <Text className="panelTitle">{title}</Text>
+      <Text component="h2" className="lbl cardTitle">{title}</Text>
       <Text className="panelSub">{subtitle}</Text>
       <div className="donutWrap">
         <svg viewBox={`0 0 ${size} ${size}`} className="donutSvg" role="img" aria-label={title}>
-          <circle cx={size / 2} cy={size / 2} r={radius + stroke / 2 + 8} className="donutHalo" />
-          <circle cx={size / 2} cy={size / 2} r={radius} className="donutTrack" strokeWidth={stroke} />
-          <g transform={`rotate(-90 ${size / 2} ${size / 2})`}>
+          {ticks}
+          <circle cx={100} cy={100} r={radius} className="donutTrack" strokeWidth={stroke} />
+          <g transform="rotate(-90 100 100)">
             {total > 0 ? slices.map((slice, index) => {
               const full = (slice.value / total) * circumference;
-              const length = Math.max(0.01, full - gap);
+              const length = Math.max(0.5, full - gap);
               const start = offset;
               offset += full;
-              return <circle key={slice.label} cx={size / 2} cy={size / 2} r={radius} fill="none" stroke={slice.color} strokeWidth={active === index ? stroke + 3 : stroke} strokeLinecap="round" strokeDasharray={`${length} ${circumference - length}`} strokeDashoffset={-(start + gap / 2)} opacity={active === null || active === index ? 1 : 0.35} onMouseEnter={() => setActive(index)} onMouseLeave={() => setActive(null)} />;
+              return <circle key={slice.label} cx={100} cy={100} r={radius} fill="none" stroke={slice.color} strokeWidth={active === index ? stroke + 4 : stroke} strokeDasharray={`${length} ${circumference - length}`} strokeDashoffset={-(start + gap / 2)} opacity={active === null || active === index ? 1 : 0.35} onMouseEnter={() => setActive(index)} onMouseLeave={() => setActive(null)} />;
             }) : null}
           </g>
         </svg>
         <div className="donutCenter">
-          <span className="donutPercent" style={{ color: focus?.color }}>{focus && total > 0 ? `${((focus.value / total) * 100).toFixed(1)}%` : '—'}</span>
+          <span className="donutPercent num" style={{ color: focus && total > 0 ? focus.color : undefined }}>{focus && total > 0 ? `${((focus.value / total) * 100).toFixed(1)}%` : '—'}</span>
           <span className="donutLabel">{focus && total > 0 ? focus.label : 'No data'}</span>
         </div>
       </div>
-      <div className="donutLegend">
+      <div className="donutLegend well">
         {slices.length === 0 ? <Text size="sm" c="dimmed">No usage in this range.</Text> : slices.map((slice, index) => (
           <div key={slice.label} className={active === index ? 'donutLegendRow active' : 'donutLegendRow'} onMouseEnter={() => setActive(index)} onMouseLeave={() => setActive(null)}>
-            <span className="legendDot" style={{ background: slice.color }} />
+            <span className="legendSwatch" style={{ background: slice.color }} />
             <span className="donutLegendName" title={slice.label}>{slice.label}</span>
-            <span className="donutLegendValue">{formatCompact(slice.value)}{unit}</span>
+            <span className="donutLegendValue num">{formatCompact(slice.value)}{unit}</span>
           </div>
         ))}
       </div>
@@ -340,13 +350,65 @@ export function DonutCard({ title, subtitle, slices, unit = '' }: { title: strin
   );
 }
 
-export function SummaryCard({ rows }: { rows: { label: string; value: string; tone?: string }[] }) {
+/** Mechanical-counter readout: one rolling wheel per digit, grouped in threes. */
+export function Odometer({ value, minDigits = 7 }: { value: number; minDigits?: number }) {
+  const digits = String(Math.max(0, Math.round(value))).padStart(minDigits, '0').split('');
   return (
-    <Card withBorder className="donutCard summaryCard">
-      <Text className="panelTitle">Summary</Text>
-      <div className="summaryList">
-        {rows.map(row => <div key={row.label} className="summaryRow"><span>{row.label}</span><strong className={row.tone ? `tone-${row.tone}` : undefined}>{row.value}</strong></div>)}
+    <div className={digits.length > 9 ? 'odometer well compact' : 'odometer well'} role="img" aria-label={`${Math.round(value).toLocaleString()} tokens`}>
+      {digits.map((digit, index) => {
+        const fromRight = digits.length - index;
+        return (
+          <React.Fragment key={index}>
+            {index > 0 && fromRight % 3 === 0 ? <span className="odometerGap" /> : null}
+            <span className="odometerWheel" aria-hidden="true">
+              <span className="odometerStrip" style={{ transform: `translateY(-${Number(digit) * 10}%)` }}>
+                {Array.from({ length: 10 }, (_, n) => <span key={n}>{n}</span>)}
+              </span>
+            </span>
+          </React.Fragment>
+        );
+      })}
+    </div>
+  );
+}
+
+export function MeterCard({ rangeText, total, readouts, inputShare, peak }: { rangeText: string; total: number; readouts: { label: string; value: string; unit?: string }[]; inputShare: number | null; peak: string | null }) {
+  return (
+    <Card withBorder className="meterCard">
+      <Text component="h2" className="lbl cardTitle">Total tokens · {rangeText}</Text>
+      <div className="meterBody">
+        <Odometer value={total} />
+        <div className="meterReadouts">
+          {readouts.map((item) => <div key={item.label} className="meterReadout"><span className="lbl">{item.label}</span><b className="num">{item.value}{item.unit ? <em>{item.unit}</em> : null}</b></div>)}
+        </div>
       </div>
+      <div className="meterCaption">
+        <span>{inputShare === null ? 'No tokens in this range' : `Input ${Math.round(inputShare * 100)}% · Output ${100 - Math.round(inputShare * 100)}%`}</span>
+        {peak ? <span>Peak day {peak}</span> : null}
+      </div>
+    </Card>
+  );
+}
+
+export function LoadedModelsCard({ models }: { models: QueueModelSummary[] | null }) {
+  return (
+    <Card withBorder className="loadedCard">
+      <Text component="h2" className="lbl cardTitle">Loaded models</Text>
+      {!models || models.length === 0 ? (
+        <Text size="sm" c="dimmed" mt="sm">No model is loaded. Load one on the Server &amp; models page.</Text>
+      ) : models.map((model) => {
+        const busy = model.running > 0;
+        const cells = Math.max(8, model.slots + model.queued);
+        return (
+          <div key={model.model} className="loadedRow">
+            <div className="loadedTop"><span className="loadedName num" title={model.model}>{model.model}</span><span className={busy ? 'stateTag busy' : 'stateTag'}>{busy ? 'Answering' : 'Idle'}</span></div>
+            <div className="slotTicks" aria-hidden="true">
+              {Array.from({ length: cells }, (_, index) => <i key={index} className={index < model.running ? 'run' : index < model.running + model.queued ? 'wait' : ''} />)}
+            </div>
+            <div className="loadedMeta num"><span>{model.running} / {model.slots} slots busy</span><span>{model.queued} waiting</span></div>
+          </div>
+        );
+      })}
     </Card>
   );
 }
@@ -455,20 +517,38 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
   const requestSlices = useMemo(() => buildSlices(modelUsage.map(m => ({ label: m.model, value: m.requests }))), [modelUsage]);
   const tokenSlices = useMemo(() => buildSlices(modelUsage.map(m => ({ label: m.model, value: m.input_tokens + m.output_tokens }))), [modelUsage]);
   const ioSlices: DonutSlice[] = [
-    { label: 'Input', value: data?.input_tokens ?? 0, color: 'var(--green)' },
-    { label: 'Output', value: data?.output_tokens ?? 0, color: 'var(--purple)' },
+    { label: 'Input', value: data?.input_tokens ?? 0, color: 'var(--accent)' },
+    { label: 'Output', value: data?.output_tokens ?? 0, color: 'var(--cyan)' },
   ].filter(slice => slice.value > 0);
   const peakDay = displayDailyUsage.reduce<{ day: string; total_tokens: number } | null>((best, p) => (!best || p.total_tokens > best.total_tokens ? p : best), null);
-  const summaryRows = [
+  const readouts = [
+    { label: 'Input', value: formatCompact(data?.input_tokens ?? 0) },
+    { label: 'Output', value: formatCompact(data?.output_tokens ?? 0) },
     { label: 'Requests', value: (data?.request_count ?? 0).toLocaleString() },
-    { label: 'Input tokens', value: (data?.input_tokens ?? 0).toLocaleString(), tone: 'green' },
-    { label: 'Output tokens', value: (data?.output_tokens ?? 0).toLocaleString(), tone: 'purple' },
-    { label: 'Total tokens', value: totalTokens.toLocaleString(), tone: 'orange' },
-    { label: 'Avg tokens / request', value: data?.request_count ? Math.round(totalTokens / data.request_count).toLocaleString() : '—' },
-    { label: 'Models used', value: String(modelUsage.length) },
+    { label: 'Per request', value: data?.request_count ? formatCompact(Math.round(totalTokens / data.request_count)) : '—', unit: data?.request_count ? 'tok' : undefined },
+    { label: 'Models', value: String(modelUsage.length) },
     { label: 'Active days', value: String(displayDailyUsage.filter(p => p.requests > 0).length) },
-    { label: 'Peak day', value: peakDay && peakDay.total_tokens > 0 ? shortDate(peakDay.day) : '—' },
   ];
+  const queue = useAsyncData<QueueSnapshot>(
+    () => invoke('queue_status', { requesterUserId: currentUser.id, requesterRole: currentUser.role, scope: 'mine' }),
+    [currentUser.id, currentUser.role],
+  );
+  useEffect(() => {
+    const id = setInterval(() => { void queue.reload(); }, 5000);
+    return () => clearInterval(id);
+  }, [queue.reload]);
+  const scopeValue = scope === 'mine' ? 'mine' : filterUserId ? `user:${filterUserId}` : 'all';
+  const scopeOptions = [
+    ...(currentUser.role === 'admin' ? [{ value: 'all', label: 'Everyone' }] : []),
+    { value: 'mine', label: 'Only me' },
+    ...(currentUser.role === 'admin' ? (users ?? []).filter(u => u.id !== currentUser.id).map(u => ({ value: `user:${u.id}`, label: u.display_name || u.username })) : []),
+  ];
+  const changeScope = (value: string | null) => {
+    if (!value || value === 'all') { setScope('all'); setFilterUserId(null); return; }
+    if (value === 'mine') { setScope('mine'); setFilterUserId(null); return; }
+    setScope('all');
+    setFilterUserId(value.slice(5));
+  };
   const selectRange = (range: TimeRange) => {
     if (range === 'custom') {
       setCustomOpen(true);
@@ -500,37 +580,26 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
     ].map(csvRow).join('\n');
     downloadTextFile(`llmeter-overview-${dateKey(new Date())}.csv`, csv, 'text/csv;charset=utf-8');
   };
+  const rangeText = rangeLabel(timeRange, customStart, customEnd);
   return <Stack>
-    <Header title="Overview" subtitle="Request and token usage at a glance." onRefresh={reload} />
+    <Header title="Overview" subtitle="Tokens metered through this machine." onRefresh={reload} actions={<Button variant="default" leftSection={<Bi name="download" />} onClick={downloadShownCsv} disabled={!data}>Export CSV</Button>} />
     {error ? <ErrorCard message={error} /> : null}
-    <Group className="filterRail">
-      {currentUser.role === 'admin' ? <Button size="sm" className={scope === 'all' ? 'filterChip active' : 'filterChip'} onClick={() => setScope('all')}>All users</Button> : null}
-      <Button size="sm" className={scope === 'mine' ? 'filterChip active' : 'filterChip'} onClick={() => setScope('mine')}>Mine</Button>
-      {currentUser.role === 'admin' && scope === 'all' ? (
-        <Select
-          size="sm"
-          placeholder="All users"
-          clearable
-          data={(users ?? []).map(u => ({ value: String(u.id), label: u.display_name || u.username }))}
-          value={filterUserId}
-          onChange={setFilterUserId}
-        />
-      ) : null}
+    <Group className="filterRail" gap="sm">
+      {scopeOptions.length > 1 ? <Select size="sm" w={170} aria-label="Whose usage" data={scopeOptions} value={scopeValue} onChange={changeScope} allowDeselect={false} /> : null}
       <Select
         size="sm"
+        w={220}
+        aria-label="Model"
         placeholder="All models"
         clearable
         data={Array.from(new Set(data?.model_usage?.map(m => m.model) ?? [])).map(m => ({ value: m, label: m }))}
         value={filterModel}
         onChange={setFilterModel}
       />
-      <span className="railDivider" />
-      <Button size="sm" className={timeRange === 'all' ? 'filterChip active' : 'filterChip'} onClick={() => selectRange('all')}>All time</Button>
-      <Button size="sm" className={timeRange === 'today' ? 'filterChip active' : 'filterChip'} onClick={() => selectRange('today')}>Today</Button>
-      <Button size="sm" className={timeRange === '7d' ? 'filterChip active' : 'filterChip'} onClick={() => selectRange('7d')}>7 days</Button>
-      <Button size="sm" className={timeRange === '30d' ? 'filterChip active' : 'filterChip'} onClick={() => selectRange('30d')}>30 days</Button>
-      <Button size="sm" className={timeRange === 'custom' ? 'filterChip active' : 'filterChip'} onClick={() => selectRange('custom')}>Custom...</Button>
-      <Button size="sm" className="filterChip" onClick={downloadShownCsv} disabled={!data}>Download CSV</Button>
+      <div className="rangeSegment" role="group" aria-label="Time range">
+        {([['today', 'Today'], ['7d', '7D'], ['30d', '30D'], ['all', 'All'], ['custom', 'Custom']] as [TimeRange, string][]).map(([key, label]) => <button key={key} type="button" className={timeRange === key ? 'active' : ''} aria-pressed={timeRange === key} onClick={() => selectRange(key)}>{label}</button>)}
+      </div>
+      {timeRange === 'custom' && customStart ? <Text size="sm" c="dimmed">{customStart} → {customEnd || customStart}</Text> : null}
     </Group>
     <Modal opened={customOpen} onClose={() => setCustomOpen(false)} title="Select date range" centered size="auto">
       <DateRangePicker
@@ -550,27 +619,27 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
         }}
       />
     </Modal>
-    <SimpleGrid className="metricRail" cols={{ base: 1, sm: 2, lg: 4 }}>
-      <SummaryCard rows={summaryRows} />
-      <DonutCard title="Requests by model" subtitle={rangeLabel(timeRange, customStart, customEnd)} slices={requestSlices} />
-      <DonutCard title="Tokens by model" subtitle={rangeLabel(timeRange, customStart, customEnd)} slices={tokenSlices} />
-      <DonutCard title="Input vs output" subtitle={rangeLabel(timeRange, customStart, customEnd)} slices={ioSlices} />
+    <div className="overviewHero">
+      <MeterCard rangeText={rangeText} total={totalTokens} readouts={readouts} inputShare={totalTokens > 0 ? (data?.input_tokens ?? 0) / totalTokens : null} peak={peakDay && peakDay.total_tokens > 0 ? `${shortDate(peakDay.day)} · ${formatCompact(peakDay.total_tokens)} tokens` : null} />
+      <LoadedModelsCard models={queue.data?.models ?? null} />
+    </div>
+    <SimpleGrid className="metricRail" cols={{ base: 1, sm: 3 }}>
+      <DonutCard title="Requests by model" subtitle={rangeText} slices={requestSlices} />
+      <DonutCard title="Tokens by model" subtitle={rangeText} slices={tokenSlices} />
+      <DonutCard title="Input vs output" subtitle={rangeText} slices={ioSlices} />
     </SimpleGrid>
     <Card withBorder className="dailyUsagePanel">
       <Group justify="space-between" align="center" className="dailyUsageHeader">
         <div className="chartTabs">
           {([['total_tokens', 'Tokens'], ['requests', 'Requests'], ['input_tokens', 'Input'], ['output_tokens', 'Output'], ['by_model', 'By model']] as [TrendMetric | 'by_model', string][]).map(([key, label]) => <button key={key} type="button" className={chartTab === key ? 'chartTab active' : 'chartTab'} aria-pressed={chartTab === key} onClick={() => setChartTab(key)}>{label}</button>)}
         </div>
-        <div className="rangeSegment">
-          {([['today', 'Today'], ['7d', '7D'], ['30d', '30D'], ['all', 'All'], ['custom', 'Custom']] as [TimeRange, string][]).map(([key, label]) => <button key={key} type="button" className={timeRange === key ? 'active' : ''} aria-pressed={timeRange === key} onClick={() => selectRange(key)}>{label}</button>)}
-        </div>
       </Group>
       <div className="trendBody">
         {chartTab === 'by_model'
           ? <ModelDailyTokenChart points={data?.model_daily_usage ?? []} days={displayDays} hiddenModels={hiddenChartModels} onToggleModel={toggleChartModel} />
-          : <TrendAreaChart points={displayDailyUsage} metric={chartTab} tone={chartTab === 'requests' ? 'green' : chartTab === 'input_tokens' ? 'purple' : chartTab === 'output_tokens' ? 'orange' : 'blue'} />}
+          : <TrendAreaChart points={displayDailyUsage} metric={chartTab} tone={chartTab === 'requests' ? 'green' : chartTab === 'input_tokens' ? 'blue' : chartTab === 'output_tokens' ? 'cyan' : 'blue'} />}
       </div>
     </Card>
-    <Card withBorder><Group justify="space-between" align="end"><Title order={3}>Model breakdown</Title><TableControls {...modelBreakdownTable.controls} searchPlaceholder="Model name…" /></Group><Table.ScrollContainer minWidth={isPhone ? 0 : 760}><Table mt="md" className="stackTable"><Table.Thead><Table.Tr><Table.Th>Model</Table.Th><Table.Th>Provider</Table.Th><Table.Th>Requests</Table.Th><Table.Th>Input</Table.Th><Table.Th>Output</Table.Th><Table.Th>Total</Table.Th></Table.Tr></Table.Thead><Table.Tbody>{modelBreakdownTable.rows.map((item) => <Table.Tr key={item.model}><Table.Td data-label="Model">{item.model}</Table.Td><Table.Td data-label="Provider"><Badge color="green" variant="light">Local</Badge></Table.Td><Table.Td data-label="Requests">{item.requests.toLocaleString()}</Table.Td><Table.Td data-label="Input">{item.input_tokens.toLocaleString()}</Table.Td><Table.Td data-label="Output">{item.output_tokens.toLocaleString()}</Table.Td><Table.Td data-label="Total">{(item.input_tokens + item.output_tokens).toLocaleString()}</Table.Td></Table.Tr>)}</Table.Tbody></Table></Table.ScrollContainer>{modelBreakdownTable.noMatches ? <NoMatches search={modelBreakdownTable.search} /> : null}</Card>
+    <Card withBorder><Group justify="space-between" align="end"><Text component="h2" className="lbl cardTitle">Model breakdown</Text><TableControls {...modelBreakdownTable.controls} searchPlaceholder="Model name…" /></Group><Table.ScrollContainer minWidth={isPhone ? 0 : 760}><Table mt="md" className="stackTable"><Table.Thead><Table.Tr><Table.Th>Model</Table.Th><Table.Th>Provider</Table.Th><Table.Th>Requests</Table.Th><Table.Th>Input</Table.Th><Table.Th>Output</Table.Th><Table.Th>Total</Table.Th></Table.Tr></Table.Thead><Table.Tbody>{modelBreakdownTable.rows.map((item) => <Table.Tr key={item.model}><Table.Td data-label="Model">{item.model}</Table.Td><Table.Td data-label="Provider"><Badge color="green" variant="light">Local</Badge></Table.Td><Table.Td data-label="Requests">{item.requests.toLocaleString()}</Table.Td><Table.Td data-label="Input">{item.input_tokens.toLocaleString()}</Table.Td><Table.Td data-label="Output">{item.output_tokens.toLocaleString()}</Table.Td><Table.Td data-label="Total">{(item.input_tokens + item.output_tokens).toLocaleString()}</Table.Td></Table.Tr>)}</Table.Tbody></Table></Table.ScrollContainer>{modelBreakdownTable.noMatches ? <NoMatches search={modelBreakdownTable.search} /> : null}</Card>
   </Stack>;
 }

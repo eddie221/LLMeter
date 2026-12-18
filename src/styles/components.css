@@ -4,9 +4,11 @@
 
 .mantine-Table-th {
   color: var(--muted);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  font-family: var(--font-label);
   font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
 }
 
 .mantine-Table-td,
@@ -19,18 +21,23 @@
 }
 
 .mantine-Table-tbody .mantine-Table-tr:hover .mantine-Table-td {
-  background: rgba(59, 130, 246, 0.08);
-  border-bottom-color: rgba(59, 130, 246, 0.22);
+  background: rgba(255, 181, 71, 0.08);
+  border-bottom-color: rgba(255, 181, 71, 0.22);
 }
 
 .mantine-Table-tbody .mantine-Table-tr:hover .mantine-Table-td:first-child {
-  box-shadow: inset 3px 0 0 rgba(59, 130, 246, 0.75);
+  box-shadow: inset 3px 0 0 rgba(255, 181, 71, 0.75);
 }
 
 .centeredLogTable th,
 .centeredLogTable td {
-  text-align: center;
+  text-align: left;
   vertical-align: middle;
+  white-space: nowrap;
+}
+
+.centeredLogTable td {
+  font-size: 13px;
 }
 
 .tableControls {
@@ -86,13 +93,13 @@
 .filterRail .filterChip.active {
   background: var(--blue);
   border-color: var(--blue);
-  color: #fff;
-  box-shadow: 0 4px 14px rgba(59, 130, 246, 0.25);
+  color: var(--accent-ink);
+  box-shadow: none;
 }
 
 .filterRail .filterChip.active:active {
   transform: translateY(1px);
-  box-shadow: inset 0 2px 6px rgba(15, 23, 42, 0.24), 0 3px 10px rgba(59, 130, 246, 0.14);
+  box-shadow: none;
 }
 
 .railDivider {
@@ -101,7 +108,7 @@
 }
 
 .noticeCard {
-  border-radius: 18px;
+  border-radius: 10px;
 }
 
 .noticeCard.error {
@@ -117,9 +124,10 @@
 }
 
 .noticeCard.info {
-  border-color: #2f5f9f;
-  background: rgba(30, 64, 175, 0.22);
-  color: var(--blue-soft);
+  border-color: var(--line-strong);
+  border-left: 3px solid var(--accent);
+  background: var(--panel);
+  color: var(--text);
 }
 
 .statusToast {
@@ -152,16 +160,44 @@
 }
 
 .apiKeySecret {
-  flex: 1;
-  min-width: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.25);
-  font-size: 14px;
+  color: var(--accent);
+  font-size: 15px;
+  font-weight: 500;
   line-height: 1.5;
   word-break: break-all;
   user-select: all;
+}
+
+.keyWell { padding: 14px; }
+
+.keyWarning {
+  align-items: flex-start;
+  background: var(--accent-dim);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 6px 6px 0;
+  display: flex;
+  font-size: 13px;
+  gap: 10px;
+  padding: 10px 12px;
+}
+
+.keyWarning .bi { color: var(--accent); margin-top: 2px; }
+
+.codeSample {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 0;
+  padding: 10px 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.modalFooter {
+  border-top: 1px solid var(--line);
+  margin: 4px calc(var(--mb-padding, 16px) * -1) 0;
+  padding: 14px var(--mb-padding, 16px) 0;
 }
 
 .barRow {
@@ -211,8 +247,8 @@
 }
 
 .loadModelPickerItem:hover:not(:disabled) {
-  background: rgba(59, 130, 246, 0.08);
-  border-color: rgba(59, 130, 246, 0.35);
+  background: rgba(255, 181, 71, 0.08);
+  border-color: rgba(255, 181, 71, 0.35);
 }
 
 .loadModelPickerItem:disabled {
@@ -221,8 +257,8 @@
 }
 
 .loadModelPickerItem.selected {
-  background: rgba(59, 130, 246, 0.14);
-  border-color: rgba(59, 130, 246, 0.7);
+  background: rgba(255, 181, 71, 0.14);
+  border-color: rgba(255, 181, 71, 0.7);
 }
 
 /* Picker on the left, the picked model's load settings beside it. */
@@ -366,8 +402,9 @@
 
 /* Queue page */
 .queueStatValue {
+  font-family: var(--font-mono);
   font-size: 1.75rem;
-  font-weight: 800;
+  font-weight: 600;
   line-height: 1.2;
 }
 
@@ -385,4 +422,41 @@
   display: flex;
   align-items: center;
   white-space: nowrap;
+}
+
+/* ── Dialogs: one title style everywhere ── */
+.modalHeader {
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 16px;
+}
+
+.modalTitle {
+  font-family: var(--font-label);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.mantine-Modal-content {
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
+}
+
+.mantine-Modal-header {
+  background: var(--panel);
+}
+
+/* Inset "well": recessed panel for readouts, keys, legends. */
+.well {
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+/* Section title inside a card (condensed label). */
+.cardTitle {
+  margin: 0;
 }

@@ -3,7 +3,8 @@ import {
   Badge,
   Button,
   Card,
-  Switch,
+  Checkbox,
+  Menu,
   Group,
   Modal,
   SimpleGrid,
@@ -22,7 +23,7 @@ import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
 import { paginateRows } from '../lib/pagination';
 import { formatDate } from '../lib/format';
 
-const LOG_MODULE_PALETTE = ['#14b8a6', '#3b82f6', '#9b5cf6', '#f2418f', '#ff8a33', '#a3e635', '#38bdf8', '#fb7185', '#facc15', '#818cf8'];
+const LOG_MODULE_PALETTE = ['#ffb547', '#5cc8e0', '#c49bff', '#7fd88f', '#ff8a6b', '#f2e05c', '#6f9cff', '#ff7ab8', '#b6e36a', '#4fd1b0'];
 
 function PromptBlock({ label, text }: { label: string; text: string }) {
   const [expanded, setExpanded] = useState(false);
@@ -86,7 +87,7 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
   const hasColumn = (key: string) => visibleColumns.includes(key);
   const logColumnOptions = [
     { value: 'time', label: 'Time' },
-    { value: 'userId', label: 'True Name' },
+    { value: 'userId', label: 'True name' },
     { value: 'username', label: 'Username' },
     { value: 'endpoint', label: 'Endpoint' },
     { value: 'model', label: 'Model' },
@@ -102,25 +103,28 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
     <Header title="Logs" subtitle="Search prompts, outputs, token counts, and API key prefixes." onRefresh={reload} />
     {error ? <ErrorCard message={error} /> : null}
     <Group align="end">
-      <TextInput label="Search" value={search} onChange={(e) => { setSearch(e.currentTarget.value); setLogsPage(0); }} className="grow" />
+      <TextInput label="Search" placeholder="Prompt, output, model or key prefix" leftSection={<i className="bi bi-search" aria-hidden="true" />} value={search} onChange={(e) => { setSearch(e.currentTarget.value); setLogsPage(0); }} className="grow" />
+      <Menu closeOnItemClick={false} position="bottom-end" withinPortal>
+        <Menu.Target>
+          <Button variant="default" leftSection={<i className="bi bi-layout-three-columns" aria-hidden="true" />}>Columns {visibleColumns.length < logColumnOptions.length ? `(${visibleColumns.length}/${logColumnOptions.length})` : ''}</Button>
+        </Menu.Target>
+        <Menu.Dropdown>
+          <Menu.Label>Show columns</Menu.Label>
+          {logColumnOptions.map(option => (
+            <Menu.Item key={option.value} onClick={() => setVisibleColumns((cols) => cols.includes(option.value) ? cols.filter(c => c !== option.value) : [...cols, option.value])} leftSection={<Checkbox size="xs" checked={hasColumn(option.value)} readOnly tabIndex={-1} aria-hidden="true" />}>
+              {option.label}
+            </Menu.Item>
+          ))}
+        </Menu.Dropdown>
+      </Menu>
       <TableControls shown={logsShown} onShownChange={(value) => { setLogsShown(value); setLogsPage(0); }} page={logsPageData.page} totalPages={logsPageData.totalPages} onPageChange={setLogsPage} />
     </Group>
-    <Card withBorder>
-      <Stack gap="xs">
-        <Text size="sm" c="dimmed" fw={700}>Columns</Text>
-        <Switch.Group value={visibleColumns} onChange={setVisibleColumns}>
-          <Group gap="md">
-            {logColumnOptions.map(option => <Switch key={option.value} size="sm" value={option.value} label={option.label} />)}
-          </Group>
-        </Switch.Group>
-      </Stack>
-    </Card>
     <Card withBorder>
       <Table.ScrollContainer minWidth={isPhone ? 0 : 1120} type="native" className="logTableScroll">
         <Table highlightOnHover className="centeredLogTable stackTable">
           <Table.Thead><Table.Tr>
             {hasColumn('time') ? <Table.Th>Time</Table.Th> : null}
-            {hasColumn('userId') ? <Table.Th>User</Table.Th> : null}
+            {hasColumn('userId') ? <Table.Th>True name</Table.Th> : null}
             {hasColumn('username') ? <Table.Th>Username</Table.Th> : null}
             {hasColumn('endpoint') ? <Table.Th>Endpoint</Table.Th> : null}
             {hasColumn('model') ? <Table.Th>Model</Table.Th> : null}
@@ -133,16 +137,16 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
           </Table.Tr></Table.Thead>
           <Table.Tbody>{visibleLogs.map((log) => <Table.Tr key={log.id}>
             {hasColumn('time') ? <Table.Td data-label="Time">{formatDate(log.created_at)}</Table.Td> : null}
-            {hasColumn('userId') ? <Table.Td data-label="User">{log.display_name ?? '-'}</Table.Td> : null}
-            {hasColumn('username') ? <Table.Td data-label="Username">{log.username ?? '-'}</Table.Td> : null}
+            {hasColumn('userId') ? <Table.Td data-label="User">{log.display_name ?? '—'}</Table.Td> : null}
+            {hasColumn('username') ? <Table.Td data-label="Username">{log.username ?? '—'}</Table.Td> : null}
             {hasColumn('endpoint') ? <Table.Td data-label="Endpoint">{log.endpoint}</Table.Td> : null}
-            {hasColumn('model') ? <Table.Td data-label="Model">{log.model ?? '-'}</Table.Td> : null}
+            {hasColumn('model') ? <Table.Td data-label="Model">{log.model ?? '—'}</Table.Td> : null}
             {hasColumn('key') ? <Table.Td data-label="Key">{log.api_key_prefix}</Table.Td> : null}
             {hasColumn('tokens') ? <Table.Td data-label="Tokens">{log.input_tokens}/{log.output_tokens}</Table.Td> : null}
-            {hasColumn('cached') ? <Table.Td data-label="Cached">{log.cached_tokens ?? '-'}</Table.Td> : null}
-            {hasColumn('speed') ? <Table.Td data-label="Tokens/s">{log.tokens_per_second != null ? log.tokens_per_second.toFixed(1) : '-'}</Table.Td> : null}
+            {hasColumn('cached') ? <Table.Td data-label="Cached">{log.cached_tokens ?? '—'}</Table.Td> : null}
+            {hasColumn('speed') ? <Table.Td data-label="Tokens/s">{log.tokens_per_second != null ? log.tokens_per_second.toFixed(1) : '—'}</Table.Td> : null}
             {hasColumn('status') ? <Table.Td data-label="Status"><Badge color={log.status_code < 400 ? 'green' : 'red'}>{log.status_code}</Badge></Table.Td> : null}
-            {hasColumn('details') ? <Table.Td data-label=""><Button size="xs" variant="light" onClick={() => setSelected(log)}>Details</Button></Table.Td> : null}
+            {hasColumn('details') ? <Table.Td data-label=""><Button size="xs" variant="default" onClick={() => setSelected(log)}>Details</Button></Table.Td> : null}
           </Table.Tr>)}</Table.Tbody>
         </Table>
 	      </Table.ScrollContainer>
@@ -160,7 +164,7 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
           <Card withBorder><Text size="xs" c="dimmed" tt="uppercase" fw={800}>Input tokens</Text><Text>{selected.input_tokens.toLocaleString()}</Text></Card>
           <Card withBorder><Text size="xs" c="dimmed" tt="uppercase" fw={800}>Output tokens</Text><Text>{selected.output_tokens.toLocaleString()}</Text></Card>
           <Card withBorder><Text size="xs" c="dimmed" tt="uppercase" fw={800}>Cached prompt tokens</Text><Text>{selected.cached_tokens != null ? selected.cached_tokens.toLocaleString() : '-'}</Text></Card>
-          <Card withBorder><Text size="xs" c="dimmed" tt="uppercase" fw={800}>Tokens/s</Text><Text>{selected.tokens_per_second != null ? selected.tokens_per_second.toFixed(1) : '-'}</Text></Card>
+          <Card withBorder><Text size="xs" c="dimmed" tt="uppercase" fw={800}>Tokens/s</Text><Text>{selected.tokens_per_second != null ? selected.tokens_per_second.toFixed(1) : '—'}</Text></Card>
         </SimpleGrid>
         <PromptBlock key={`in-${selected.id}`} label="Input" text={selected.input_text} />
         <PromptBlock key={`out-${selected.id}`} label="Output" text={selected.output_text} />

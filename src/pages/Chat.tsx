@@ -884,7 +884,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
         />
 
         <button type="button" className="chatSidebarCreateBtn" onClick={() => setGroupOpen(true)}>
-          <Bi name="folder-plus" /> New Folder
+          <Bi name="folder-plus" /> New folder
         </button>
 
         <div className="chatFolderList">
@@ -1156,7 +1156,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
           <Text size="sm">Delete <strong>{sessionToDelete?.title}</strong>? This cannot be undone.</Text>
           <Group justify="flex-end">
             <Button variant="default" onClick={() => setSessionToDelete(null)} data-autofocus>Cancel</Button>
-            <Button color="red" variant="light" onClick={confirmDeleteSession}>Delete chat</Button>
+            <Button color="red" onClick={confirmDeleteSession}>Delete chat</Button>
           </Group>
         </Stack>
       </Modal>
@@ -1171,26 +1171,26 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
         </Stack>
       </Modal>
 
-      <Modal opened={groupOpen} onClose={() => setGroupOpen(false)} title="Create chat group" size="sm" centered>
+      <Modal opened={groupOpen} onClose={() => setGroupOpen(false)} title="New folder" size="sm" centered>
         <Stack>
-          <Text c="dimmed" size="sm">A group is stored as its own subfolder inside the session folder.</Text>
-          <TextInput label="Group name" value={groupName} onChange={(e) => setGroupName(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter' && groupName.trim()) void createGroup(); }} data-autofocus maxLength={80} />
+          <Text c="dimmed" size="sm">Keep related chats together. Each folder is saved as its own subfolder of the session folder.</Text>
+          <TextInput label="Folder name" value={groupName} onChange={(e) => setGroupName(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter' && groupName.trim()) void createGroup(); }} data-autofocus maxLength={80} />
           <Group justify="flex-end">
             <Button variant="default" onClick={() => setGroupOpen(false)}>Cancel</Button>
-            <Button onClick={createGroup} disabled={!groupName.trim()}>Create</Button>
+            <Button onClick={createGroup} disabled={!groupName.trim()}>Create folder</Button>
           </Group>
         </Stack>
       </Modal>
 
-      <Modal opened={Boolean(groupToDelete)} onClose={() => deletingGroup ? undefined : setGroupToDelete(null)} title="Delete chat group" size="sm" centered>
+      <Modal opened={Boolean(groupToDelete)} onClose={() => deletingGroup ? undefined : setGroupToDelete(null)} title="Delete folder" size="sm" centered>
         <Stack>
           <Text>
-            Delete <strong>{groupToDelete?.name}</strong> and all chat sessions inside this group?
+            Delete <strong>{groupToDelete?.name}</strong> and every chat inside it?
           </Text>
-          <Text c="dimmed" size="sm">This removes the group folder and every saved chat in it. This cannot be undone.</Text>
+          <Text c="dimmed" size="sm">This removes the folder and every saved chat in it. This cannot be undone.</Text>
           <Group justify="flex-end">
             <Button variant="default" disabled={deletingGroup} onClick={() => setGroupToDelete(null)} data-autofocus>Cancel</Button>
-            <Button color="red" variant="light" loading={deletingGroup} onClick={() => void confirmDeleteGroup()}>Delete group</Button>
+            <Button color="red" loading={deletingGroup} onClick={() => void confirmDeleteGroup()}>Delete folder</Button>
           </Group>
         </Stack>
       </Modal>

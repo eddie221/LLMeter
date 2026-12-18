@@ -12,6 +12,11 @@
 
 ## Unreleased
 
+- Restyled the whole app in the "Instrument" look: graphite panels, amber accent with cyan and violet for data, IBM Plex Sans/Mono and Barlow Condensed for labels, bundled with the app (no network fonts). The theme lives in `src/theme/index.ts`; colors stay in `src/styles/base.css`.
+- Reworked the Overview: one filter bar (who, model, range), an odometer for total tokens with input/output/request readouts, a Loaded models card with running/queued slots, and the three donut panels (requests by model, tokens by model, input vs output) restyled. Export CSV moved to the page header.
+- Sidebar groups pages into Use and Manage and shows the API server state and address; Server and Admin pages are renamed "Server & models" and "Users & keys", and Admin's create forms moved into "New user" / "New API key" dialogs.
+- The "API key created" dialog now shows a ready-to-run curl example. Logs columns are picked from a menu; tables hide paging when everything fits on one page.
+- Debug builds include the Tauri MCP bridge (`tauri-plugin-mcp-bridge`, 127.0.0.1:9223) so Claude Code can screenshot and drive the running app; release builds do not. Tauri is now 2.12.
 - Changed API key creation (Profile and Admin): the new key now opens in a dialog that shows the whole key with a Copy button and a "shown only once" warning; it closes only with its button, not by Escape or clicking outside.
 - Replaced browser `confirm()` prompts (delete API key, delete downloaded model) with in-app confirm dialogs; Admin create/edit/delete actions show loading states and a toast, and admins can no longer disable, delete or demote their own account from the UI.
 - Polished dialogs: sentence-case titles, centered, Enter submits, Cancel is focused first on destructive confirms, empty names cannot be saved; login and setup use real forms with autocomplete; Settings shows "Settings saved" as a toast; added aria-labels / aria-pressed to icon-only and toggle buttons (Chat, Models downloads, Dashboard).

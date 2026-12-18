@@ -173,7 +173,7 @@ export function ApplicationSettingsPage({ currentUser }: { currentUser: UserAcco
       <Card withBorder className="appSettingsCard">
         <Stack gap="md">
           <div>
-            <Text className="settingsSectionLabel">Storage</Text>
+            <Text component="h2" className="lbl cardTitle">Storage</Text>
             <Text c="dimmed" size="sm">These paths are created inside the Tauri app-data directory. Changing them safely will require a migration step, so this page currently shows the active locations.</Text>
           </div>
           {data ? rows.map(row => (
@@ -183,9 +183,9 @@ export function ApplicationSettingsPage({ currentUser }: { currentUser: UserAcco
                 <Text c="dimmed" size="xs">{row.description}</Text>
               </div>
               <Group gap="xs" wrap="nowrap" className="storagePathValue">
-                <TextInput readOnly value={row.value} className="mono" />
+                <Text className="mono settingsPath well" title={row.value}>{row.value}</Text>
                 <Tooltip label="Copy path" withArrow>
-                  <ActionIcon variant="light" size="lg" aria-label={`Copy ${row.label} path`} onClick={() => copyPath(row.label, row.value)}>
+                  <ActionIcon variant="default" size="lg" aria-label={`Copy ${row.label} path`} onClick={() => copyPath(row.label, row.value)}>
                     <Bi name={copied === row.label ? 'check-lg' : 'clipboard'} />
                   </ActionIcon>
                 </Tooltip>

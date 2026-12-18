@@ -17,9 +17,23 @@
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
 }
 
+.authBrand {
+  align-items: center;
+  color: var(--text);
+  display: flex;
+  font-family: var(--font-label);
+  font-size: 16px;
+  font-weight: 600;
+  gap: 8px;
+  letter-spacing: 0.12em;
+  margin-bottom: 18px;
+  text-transform: uppercase;
+}
+
 .authCard h1 {
-  font-size: 20px;
-  letter-spacing: -0.03em;
+  font-size: 24px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .authCard .mantine-Text-root {
@@ -59,18 +73,20 @@
 }
 
 .mantine-Button-root {
-  background: var(--button-bg, var(--blue));
-  border-color: var(--button-bd, var(--blue));
-  color: var(--button-color, white);
-  border-radius: 7px;
+  border-radius: 6px;
   font-weight: 600;
   font-size: 13px;
 }
 
-.mantine-Button-root:not(:disabled):not([data-disabled]):not([data-loading]):hover {
-  background: var(--button-hover, var(--blue));
-  color: var(--button-hover-color, white);
-  box-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);
+.mantine-Button-root[data-variant="default"] {
+  background: var(--panel);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.mantine-Button-root[data-variant="filled"]:not(:disabled):not([data-disabled]):not([data-loading]):hover,
+.mantine-Button-root:not([data-variant]):not(:disabled):not([data-disabled]):not([data-loading]):hover {
+  box-shadow: 0 4px 14px rgba(255, 181, 71, 0.25);
 }
 
 .mantine-Button-root[data-variant="default"]:not(:disabled):not([data-disabled]):not([data-loading]):hover,
@@ -84,12 +100,12 @@
 .mantine-Switch-track[data-checked] {
   background: var(--blue);
   border-color: var(--blue);
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
+  box-shadow: 0 0 0 2px rgba(255, 181, 71, 0.2);
 }
 
 .mantine-Switch-track[data-checked] .mantine-Switch-thumb {
-  background: #fff;
-  border-color: #fff;
+  background: var(--accent-ink);
+  border-color: var(--accent-ink);
 }
 
 .authCard .mantine-Button-root {
@@ -129,4 +145,12 @@
   .authCard {
     padding: 28px 22px;
   }
+}
+
+/* Keep a disabled submit visible as a button, not floating text. */
+.authCard .mantine-Button-root:disabled,
+.authCard .mantine-Button-root[data-disabled] {
+  background: var(--well);
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
 }

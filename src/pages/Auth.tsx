@@ -24,7 +24,7 @@ export function PasswordRules({ password }: { password: string }) {
 }
 
 export function AuthFrame({ title, subtitle, children }: { title: string; subtitle?: string; children: React.ReactNode }) {
-  return <div className="authPage"><Card withBorder className="authCard"><Stack><div><Title>{title}</Title>{subtitle ? <Text c="dimmed">{subtitle}</Text> : null}</div>{children}</Stack></Card></div>;
+  return <div className="authPage"><Card withBorder className="authCard"><Stack><div><div className="authBrand"><span className="brandDial" aria-hidden="true" /><span>LLMeter</span></div><Title>{title}</Title>{subtitle ? <Text c="dimmed">{subtitle}</Text> : null}</div>{children}</Stack></Card></div>;
 }
 
 export function SetupScreen({ onSetup }: { onSetup: (username: string, displayName: string, password: string) => Promise<void> }) {

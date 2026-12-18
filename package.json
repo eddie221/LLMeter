@@ -12,11 +12,14 @@
     "tauri": "tauri",
     "cli": "node scripts/llmeter-cli.mjs",
     "bundle:llama": "node scripts/stage-llama-server.mjs",
-    "license:node": "license-checker-rseidelsohn --production --excludePrivatePackages --onlyAllow 'MIT;Apache-2.0;BSD-2-Clause;BSD-3-Clause;0BSD;ISC;Zlib;Unicode-3.0'",
+    "license:node": "license-checker-rseidelsohn --production --excludePrivatePackages --onlyAllow 'MIT;Apache-2.0;BSD-2-Clause;BSD-3-Clause;0BSD;ISC;Zlib;Unicode-3.0;OFL-1.1'",
     "license:rust": "cargo deny --manifest-path src-tauri/Cargo.toml check licenses",
     "license:check": "npm run license:node && npm run license:rust"
   },
   "dependencies": {
+    "@fontsource/barlow-condensed": "^5.3.1",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
     "@mantine/core": "^8.3.8",
     "@mantine/hooks": "^8.3.8",
     "@tauri-apps/api": "~2.12.0",

@@ -295,7 +295,7 @@ export function CliPage() {
             <Accordion.Control>
               <Group gap="sm">
                 <Text fw={600}>{group.label}</Text>
-                <Badge size="xs" variant="light" color="blue">{group.commands.length} commands</Badge>
+                <Badge size="xs" variant="light" color="amber">{group.commands.length} commands</Badge>
               </Group>
               <Text size="xs" c="dimmed">{group.description}</Text>
             </Accordion.Control>
