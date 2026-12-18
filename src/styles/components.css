@@ -460,3 +460,12 @@
 .cardTitle {
   margin: 0;
 }
+
+/* Light buttons (Delete, Eject, pager): tinted fill plus an outline in their own color,
+   so they read as buttons, not colored text. */
+.mantine-Button-root[data-variant="light"] {
+  border: 1px solid color-mix(in srgb, var(--button-color) 45%, transparent);
+}
+.mantine-Button-root[data-variant="light"]:not(:disabled):not([data-disabled]):hover {
+  border-color: var(--button-color);
+}

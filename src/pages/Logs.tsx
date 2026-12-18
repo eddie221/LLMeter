@@ -31,7 +31,7 @@ function PromptBlock({ label, text }: { label: string; text: string }) {
     <div className="promptBlock">
       <Group justify="space-between" align="center" mb={4}>
         <Text size="sm" fw={500}>{label}</Text>
-        <Button size="compact-xs" variant="subtle" onClick={() => setExpanded(value => !value)}>{expanded ? 'Collapse' : 'Expand'}</Button>
+        <Button size="compact-xs" variant="default" onClick={() => setExpanded(value => !value)}>{expanded ? 'Collapse' : 'Expand'}</Button>
       </Group>
       <Textarea className={expanded ? 'promptText' : 'promptText collapsed'} autosize minRows={expanded ? 5 : 3} maxRows={expanded ? undefined : 5} value={text} readOnly />
     </div>

@@ -100,8 +100,8 @@ function SkillsPanel({ currentUser }: { currentUser: UserAccount }) {
             </button>
             {canEdit ? (
               <Group gap={4} wrap="nowrap">
-                <Button size="compact-xs" variant="subtle" onClick={() => { setSaveError(null); setEditing({ id: skill.id, content: skill.content }); }}>Edit</Button>
-                <Button size="compact-xs" variant="subtle" color="red" onClick={() => setToDelete(skill)}>Delete</Button>
+                <Button size="compact-xs" variant="default" onClick={() => { setSaveError(null); setEditing({ id: skill.id, content: skill.content }); }}>Edit</Button>
+                <Button size="compact-xs" variant="light" color="red" onClick={() => setToDelete(skill)}>Delete</Button>
               </Group>
             ) : null}
           </Group>

@@ -187,7 +187,7 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
                   <Table.Td>{user.display_name}</Table.Td>
                   <Table.Td><Badge color={user.role === 'admin' ? 'amber' : 'gray'} variant="outline">{user.role}</Badge></Table.Td>
                   <Table.Td><Switch size="sm" checked={user.enabled} disabled={isSelf} onChange={() => void toggleUser(user)} aria-label={`${user.enabled ? 'Disable' : 'Enable'} ${user.username}`} title={isSelf ? 'You cannot disable your own account' : undefined} /></Table.Td>
-                  <Table.Td><Group gap="xs"><Button size="xs" variant="default" onClick={() => openEditUser(user)} aria-label={`Edit ${user.username}`}>Edit</Button><Button size="xs" color="red" variant="subtle" disabled={isSelf} title={isSelf ? 'You cannot delete your own account' : undefined} onClick={() => setAdminDeleteTarget({ type: 'user', user })} aria-label={`Delete ${user.username}`}>Delete</Button></Group></Table.Td>
+                  <Table.Td><Group gap="xs"><Button size="xs" variant="default" onClick={() => openEditUser(user)} aria-label={`Edit ${user.username}`}>Edit</Button><Button size="xs" color="red" variant="light" disabled={isSelf} title={isSelf ? 'You cannot delete your own account' : undefined} onClick={() => setAdminDeleteTarget({ type: 'user', user })} aria-label={`Delete ${user.username}`}>Delete</Button></Group></Table.Td>
                 </Table.Tr>
               );
             })}</Table.Tbody>
@@ -210,7 +210,7 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
                 <Table.Td>{key.display_name ?? '—'}</Table.Td>
                 <Table.Td>{key.label}</Table.Td>
                 <Table.Td><Text span size="sm" className="mono">{key.key_prefix}…</Text></Table.Td>
-                <Table.Td><Button size="xs" color="red" variant="subtle" onClick={() => setAdminDeleteTarget({ type: 'apiKey', key })} aria-label={`Delete API key ${key.label}`}>Delete</Button></Table.Td>
+                <Table.Td><Button size="xs" color="red" variant="light" onClick={() => setAdminDeleteTarget({ type: 'apiKey', key })} aria-label={`Delete API key ${key.label}`}>Delete</Button></Table.Td>
               </Table.Tr>
             ))}</Table.Tbody>
           </Table>

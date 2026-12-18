@@ -103,7 +103,7 @@ export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAc
         {(keys.data?.length ?? 0) > 5 ? <Group justify="end" mt="sm"><TableControls {...profileKeysTable.controls} searchPlaceholder="Label or prefix…" /></Group> : null}
         <Table mt="md" className="stackTable">
           <Table.Thead><Table.Tr><Table.Th>Label</Table.Th><Table.Th>Prefix</Table.Th><Table.Th /></Table.Tr></Table.Thead>
-          <Table.Tbody>{visibleProfileKeys.map((key) => <Table.Tr key={key.id}><Table.Td data-label="Label">{key.label}</Table.Td><Table.Td data-label="Prefix"><Text span size="sm" className="mono">{key.key_prefix}…</Text></Table.Td><Table.Td data-label=""><Button size="xs" color="red" variant="subtle" onClick={() => setKeyToDelete(key)}>Delete</Button></Table.Td></Table.Tr>)}</Table.Tbody>
+          <Table.Tbody>{visibleProfileKeys.map((key) => <Table.Tr key={key.id}><Table.Td data-label="Label">{key.label}</Table.Td><Table.Td data-label="Prefix"><Text span size="sm" className="mono">{key.key_prefix}…</Text></Table.Td><Table.Td data-label=""><Button size="xs" color="red" variant="light" onClick={() => setKeyToDelete(key)}>Delete</Button></Table.Td></Table.Tr>)}</Table.Tbody>
         </Table>
         {keys.data && keys.data.length === 0 ? <Text size="sm" c="dimmed" ta="center" py="md">No API keys yet. Create one to call the API from other apps.</Text> : null}
         {profileKeysTable.noMatches ? <NoMatches search={profileKeysTable.search} /> : null}
