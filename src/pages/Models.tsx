@@ -872,8 +872,8 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
 
         <Tabs defaultValue="server">
           <Tabs.List>
-            <Tabs.Tab value="server">Server</Tabs.Tab>
-            <Tabs.Tab value="models">Models</Tabs.Tab>
+            <Tabs.Tab value="server" leftSection={<Bi name="hdd-network" />}>Server</Tabs.Tab>
+            <Tabs.Tab value="models" leftSection={<Bi name="box-seam" />}>Models</Tabs.Tab>
           </Tabs.List>
 
           {/* ── Server tab ── */}
