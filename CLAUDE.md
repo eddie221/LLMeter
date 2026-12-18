@@ -64,6 +64,7 @@ Rust unit tests live in `#[cfg(test)] mod tests` at the bottom of `model_runtime
 - Rust: `cargo test`. Frontend has no test runner; run `npx tsc --noEmit` and check the page in a browser.
 - Try the web UI without touching your real data: set `LLMETER_DB=<scratch>/llmeter.db`, set `port` in its `settings` table, run `target/debug/llmeter --daemon-worker`, create the admin through `POST /web/setup`, then `LLMETER_API=http://127.0.0.1:<port> npx vite` and open http://localhost:1420. The CLI (`llmeter model import/load`, `server stop`) reads `LLMETER_USERNAME`/`LLMETER_PASSWORD`.
 - Starting the daemon on a new database begins an MLX venv install in the background (needs network). Kill it if you only want to test the UI.
+- Inspect the running desktop app with the Tauri MCP server (`.mcp.json`, `@hypothesi/tauri-mcp-server`). Debug builds register `tauri-plugin-mcp-bridge` on 127.0.0.1:9223 (`lib.rs`, `mcp-bridge:default` capability); release builds do not. Run the app (`npm run tauri dev`), then use `driver_session` start, `webview_screenshot`, `webview_interact`, `webview_execute_js`.
 - Build order matters for the embedded UI: `npm run build` first, then `cargo build`. Without `dist/` the binary serves a "web UI is not built" message.
 
 ## Git
