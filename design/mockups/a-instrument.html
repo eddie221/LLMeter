@@ -80,6 +80,18 @@
   .lm-meta { display: flex; justify-content: space-between; color: var(--muted); font: 12px var(--mono); }
 
   .row2 { display: grid; grid-template-columns: minmax(0,1fr) 300px; gap: 16px; margin-top: 16px; }
+  .donuts { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 16px; margin-top: 16px; }
+  .donut-wrap { position: relative; width: 168px; height: 168px; margin: 6px auto 14px; }
+  .donut-wrap svg { width: 100%; height: 100%; }
+  .donut-c { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
+  .donut-c b { font: 500 30px/1 var(--mono); color: var(--amber); }
+  .donut-c span { margin-top: 6px; font-size: 12px; color: var(--muted); max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .legend-well { background: var(--well); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; box-shadow: inset 0 2px 8px rgba(0,0,0,.45); }
+  .legend-well div { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 13px; }
+  .legend-well div + div { border-top: 1px solid var(--line); }
+  .legend-well i { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+  .legend-well em { margin-left: auto; font: 13px var(--mono); font-style: normal; color: var(--muted); }
+  .card-sub { color: var(--muted); font-size: 12px; margin: -6px 0 0; }
   .legend { display: flex; gap: 16px; color: var(--muted); font-size: 13px; }
   .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
   svg text { font: 12px var(--mono); fill: var(--muted); }
@@ -157,19 +169,19 @@
       </section>
     </div>
 
-    <div class="row2">
-      <section class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-          <h2 class="lbl" style="margin:0">Tokens per day</h2>
-          <div class="legend"><span><i style="background:var(--amber)"></i>Input</span><span><i style="background:var(--cyan)"></i>Output</span></div>
-        </div>
-        <svg id="chart" viewBox="0 0 640 200" width="100%" role="img" aria-label="Tokens per day, Dec 12 to Dec 18"></svg>
-      </section>
-      <section class="card bymodel">
-        <h2 class="lbl">By model</h2>
-        <div id="bymodel"></div>
-      </section>
+    <div class="donuts">
+      <section class="card"><h2 class="lbl">Requests by model</h2><p class="card-sub">Last 7 days</p><div id="d1"></div></section>
+      <section class="card"><h2 class="lbl">Tokens by model</h2><p class="card-sub">Last 7 days</p><div id="d2"></div></section>
+      <section class="card"><h2 class="lbl">Input vs output</h2><p class="card-sub">Last 7 days</p><div id="d3"></div></section>
     </div>
+
+    <section class="card" style="margin-top:16px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <h2 class="lbl" style="margin:0">Tokens per day</h2>
+        <div class="legend"><span><i style="background:var(--amber)"></i>Input</span><span><i style="background:var(--cyan)"></i>Output</span></div>
+      </div>
+      <svg id="chart" viewBox="0 0 980 200" width="100%" role="img" aria-label="Tokens per day, Dec 12 to Dec 18"></svg>
+    </section>
 
     <section class="card" style="margin-top:16px">
       <div style="display:flex;justify-content:space-between;align-items:center">
@@ -213,13 +225,25 @@
     <div class="ticks">${[...Array(12)].map((_, i) => `<i class="${i < (m.waiting + (m.state === 'Idle' ? 0 : 1)) * 2 ? 'f' : ''}"></i>`).join('')}</div>
     <div class="lm-meta"><span>slot ${m.slots} · ${m.waiting} waiting</span><span>${m.ram}</span></div></div>`).join('');
   // chart
-  const W = 640, H = 200, P = 28, max = 450, bw = 30;
+  const W = 980, H = 200, P = 28, max = 450, bw = 40;
   let s = [0, 150, 300, 450].map((v) => { const y = H - P - (v / max) * (H - P - 10); return `<line x1="40" x2="${W}" y1="${y}" y2="${y}" stroke="#2a2f36"/><text x="0" y="${y + 4}">${v}k</text>`; }).join('');
-  M.perDay.forEach(([i, o], k) => { const x = 60 + k * 84; const hi = (i / max) * (H - P - 10), ho = (o / max) * (H - P - 10);
+  M.perDay.forEach(([i, o], k) => { const x = 80 + k * 130; const hi = (i / max) * (H - P - 10), ho = (o / max) * (H - P - 10);
     s += `<rect x="${x}" y="${H - P - hi}" width="${bw}" height="${hi}" fill="#ffb547" rx="2"/><rect x="${x + bw + 4}" y="${H - P - ho}" width="${bw}" height="${ho}" fill="#5cc8e0" rx="2"/><text x="${x + bw}" y="${H - 6}" text-anchor="middle">${M.days[k].slice(4)}</text>`; });
   $('chart').innerHTML = s;
-  const colors = ['var(--m0)', 'var(--m1)', 'var(--m2)'];
-  $('bymodel').innerHTML = M.models.map((m) => `<div class="m"><div class="m-top"><span>${m.name}</span><span class="num">${fmtK(m.tokens)}</span></div><div class="bar"><i style="width:${(m.tokens / M.totals.tokens * 100).toFixed(1)}%;background:${colors[m.color]}"></i></div><small>${m.fmt} · ${fmt(m.requests)} requests</small></div>`).join('');
+  const donut = (el, items, unit) => {
+    const total = items.reduce((a, b) => a + b.v, 0), C = 2 * Math.PI * 70, gap = 6;
+    let off = 0, arcs = '';
+    items.forEach((it) => { const len = Math.max(it.v / total * C - gap, 2);
+      arcs += `<circle cx="84" cy="84" r="70" fill="none" stroke="${it.c}" stroke-width="14" stroke-linecap="butt" stroke-dasharray="${len} ${C}" stroke-dashoffset="${-off}" transform="rotate(-90 84 84)"/>`; off += it.v / total * C; });
+    const top = items[0];
+    const ticks = [...Array(60)].map((_, i) => { const a = i / 60 * 2 * Math.PI; const r1 = 82, r2 = i % 5 ? 79 : 76; return `<line x1="${84 + r1 * Math.sin(a)}" y1="${84 - r1 * Math.cos(a)}" x2="${84 + r2 * Math.sin(a)}" y2="${84 - r2 * Math.cos(a)}" stroke="#3a414b" stroke-width="1"/>`; }).join('');
+    $(el).innerHTML = `<div class="donut-wrap"><svg viewBox="0 0 168 168" aria-hidden="true">${ticks}<circle cx="84" cy="84" r="70" fill="none" stroke="#22262c" stroke-width="14"/>${arcs}</svg><div class="donut-c"><b>${(top.v / total * 100).toFixed(1)}%</b><span>${top.n}</span></div></div>
+      <div class="legend-well">${items.map((it) => `<div><i style="background:${it.c}"></i>${it.n}<em>${unit(it.v)}</em></div>`).join('')}</div>`;
+  };
+  const MC = ['#ffb547', '#5cc8e0', '#c49bff'];
+  donut('d1', M.models.map((m, i) => ({ n: m.name, v: m.requests, c: MC[i] })), fmt);
+  donut('d2', M.models.map((m, i) => ({ n: m.name, v: m.tokens, c: MC[i] })), fmtK);
+  donut('d3', [{ n: 'Input', v: M.totals.input, c: '#ffb547' }, { n: 'Output', v: M.totals.output, c: '#5cc8e0' }], fmtK);
   $('recent').innerHTML = M.recent.map((q) => `<tr><td class="num">${q.time}</td><td>${q.user} · <span style="color:var(--muted)">${q.key}</span></td><td class="num" style="text-align:left">${q.model}</td><td class="num">${fmt(q.tokens)}</td><td class="num">${q.tps || '—'}</td><td class="${q.status === 'ok' ? 'st-ok' : q.status === 'stopped' ? 'st-warn' : 'st-err'}">${q.status === 'ok' ? 'Done' : q.status === 'stopped' ? 'Stopped by user' : 'Refused · queue full'}</td></tr>`).join('');
   $('k').textContent = M.key;
   showDialogFromQuery();
