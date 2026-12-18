@@ -1,6 +1,7 @@
 import '@mantine/core/styles.css';
 import 'bootstrap-icons/font/bootstrap-icons.css';
 import './styles/index.css';
+import { cssVariablesResolver, theme } from './theme';
 
 import { invoke, isWeb, restoreWebSession, signOut, SIGNED_OUT_EVENT } from './lib/backend';
 import {
@@ -87,7 +88,7 @@ function App() {
   };
 
   return (
-    <MantineProvider defaultColorScheme="dark">
+    <MantineProvider theme={theme} cssVariablesResolver={cssVariablesResolver} defaultColorScheme="dark" forceColorScheme="dark">
       {needsSetup === null ? <AuthFrame title="LLMeter"><Text>Loading...</Text>{error ? <ErrorCard message={error} /> : null}</AuthFrame> : null}
       {needsSetup === true ? <SetupScreen onSetup={setup} /> : null}
       {needsSetup === false && !currentUser ? <LoginScreen onLogin={login} /> : null}
@@ -99,7 +100,8 @@ function App() {
 function Shell({ currentUser, page, setPage, onLogout, onUpdateUser }: { currentUser: UserAccount; page: Page; setPage: (page: Page) => void; onLogout: () => void; onUpdateUser: (u: UserAccount) => void }) {
   // The browser UI is for using and viewing; user admin, the CLI guide and settings stay in the desktop app.
   const showAdminPages = currentUser.role === 'admin' && !isWeb;
-  const mainNavPages: Page[] = ['dashboard', 'models', 'chat', 'queue', 'logs', 'skills', ...(showAdminPages ? ['admin' as Page, 'cli' as Page] : [])];
+  const useNavPages: Page[] = ['dashboard', 'chat', 'queue', 'logs'];
+  const manageNavPages: Page[] = ['models', 'skills', ...(showAdminPages ? ['admin' as Page, 'cli' as Page] : [])];
   const [collapsed, setCollapsed] = useState(false);
   // On narrow screens the sidebar becomes a slide-in drawer behind a top bar.
   const isCompact = useIsCompact();
@@ -129,27 +131,32 @@ function Shell({ currentUser, page, setPage, onLogout, onUpdateUser }: { current
       {isCompact && drawerOpen && <div className="navBackdrop" aria-hidden="true" onClick={() => setDrawerOpen(false)} />}
       <nav aria-label="Main" className={['navSidebar', collapsed && !isCompact ? 'collapsed' : '', isCompact ? 'drawer' : '', drawerOpen ? 'open' : ''].filter(Boolean).join(' ')}>
         <div className="navSidebarTop">
-          <span className="navBrandText">LLMeter</span>
+          <span className="navBrandText"><span className="brandDial" aria-hidden="true" />LLMeter</span>
           <button className="navCollapseBtn" onClick={() => (isCompact ? setDrawerOpen(false) : setCollapsed(c => !c))} aria-label={isCompact ? 'Close menu' : collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={isCompact ? drawerOpen : !collapsed} title={isCompact ? 'Close menu' : collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
             <i className={`bi ${isCompact ? 'bi-x-lg' : collapsed ? 'bi-layout-sidebar' : 'bi-layout-sidebar-reverse'}`} />
           </button>
         </div>
         <div className="navMain">
-          {mainNavPages.map((key) => {
-            const label = pageLabels.find(([k]) => k === key)?.[1] ?? key;
-            return (
-              <button key={key} className={page === key ? 'navItem active' : 'navItem'} aria-current={page === key ? 'page' : undefined} aria-label={label} onClick={() => goTo(key)} title={collapsed ? label : undefined}>
-                <i className={`bi ${navPageIcons[key]}`} />
-                <span className="navItemLabel">{label}</span>
-              </button>
-            );
-          })}
+          {([['Use', useNavPages], ['Manage', manageNavPages]] as Array<[string, Page[]]>).map(([group, pages]) => (
+            <React.Fragment key={group}>
+              <div className="navGroupLabel lbl" aria-hidden="true">{group}</div>
+              {pages.map((key) => {
+                const label = pageLabels.find(([k]) => k === key)?.[1] ?? key;
+                return (
+                  <button key={key} className={page === key ? 'navItem active' : 'navItem'} aria-current={page === key ? 'page' : undefined} aria-label={label} onClick={() => goTo(key)} title={collapsed ? label : undefined}>
+                    <i className={`bi ${navPageIcons[key]}`} />
+                    <span className="navItemLabel">{label}</span>
+                  </button>
+                );
+              })}
+            </React.Fragment>
+          ))}
         </div>
         <div className="navSidebarBottom">
-          <div className="navStatusRow">
-            <span className={dotClass} />
-            <Text size="xs" c={isRunning ? 'green' : 'red'}>{isRunning ? 'Running' : 'Stopped'}</Text>
-          </div>
+          <button className="navServerBox" onClick={() => goTo('models')} aria-label={isRunning ? `API server running on ${serverStatus.data?.host}:${serverStatus.data?.port}` : 'API server stopped'} title={collapsed ? (isRunning ? 'Running' : 'Stopped') : undefined}>
+            <span className="navServerState"><span className={dotClass} /><span className="navServerLabel">{isRunning ? 'API server running' : 'API server stopped'}</span></span>
+            {serverStatus.data ? <small>{serverStatus.data.host}:{serverStatus.data.port}</small> : null}
+          </button>
           {showAdminPages && (
             <button className={page === 'settings' ? 'navItem active' : 'navItem'} aria-current={page === 'settings' ? 'page' : undefined} aria-label="Settings" onClick={() => goTo('settings')} title={collapsed ? 'Settings' : undefined}>
               <i className="bi bi-gear" />
@@ -159,7 +166,7 @@ function Shell({ currentUser, page, setPage, onLogout, onUpdateUser }: { current
           <button className={page === 'profile' ? 'navItem active' : 'navItem'} aria-current={page === 'profile' ? 'page' : undefined} aria-label={`Profile: ${currentUser.display_name}`} onClick={() => goTo('profile')} title={collapsed ? currentUser.display_name : undefined}>
             <i className="bi bi-person-circle" />
             <span className="navItemLabel" style={{ overflow: 'hidden', textOverflow: 'ellipsis', flex: 1 }}>{currentUser.display_name}</span>
-            {currentUser.role === 'admin' && <Badge size="xs" color="orange" variant="light" style={{ flexShrink: 0 }}>Admin</Badge>}
+            {currentUser.role === 'admin' && <Badge size="xs" color="amber" variant="outline" style={{ flexShrink: 0 }}>Admin</Badge>}
           </button>
           <button className="navItem" aria-label="Log out" onClick={onLogout} title={collapsed ? 'Log out' : undefined}>
             <i className="bi bi-box-arrow-right" />

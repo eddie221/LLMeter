@@ -3,11 +3,11 @@ import type { ModelLoadSettings, Page } from './types';
 export const pageLabels: Array<[Page, string]> = [
   ['dashboard', 'Dashboard'],
   ['chat', 'Chat'],
-  ['models', 'Server'],
+  ['models', 'Server & models'],
   ['logs', 'Logs'],
   ['queue', 'Queue'],
   ['skills', 'Skills'],
-  ['admin', 'Admin'],
+  ['admin', 'Users & keys'],
   ['cli', 'CLI'],
   ['profile', 'Profile'],
   ['settings', 'Settings'],
@@ -51,6 +51,7 @@ export const defaultModelLoadSettings: ModelLoadSettings = {
   cache_ram_mib: null,
 };
 
-export const modelChartColors = ['#14b8a6', '#3b82f6', '#f2418f', '#9b5cf6', '#ff8a33', '#61c46d', '#facc15', '#38bdf8', '#fb7185', '#a3e635'];
+// Instrument palette: amber first, then hues that stay apart on graphite.
+export const modelChartColors = ['#ffb547', '#5cc8e0', '#c49bff', '#7fd88f', '#ff8a6b', '#f2e05c', '#6f9cff', '#ff7ab8', '#b6e36a', '#4fd1b0'];
 
 export const MAX_CHAT_ATTACHMENT_BYTES = 2 * 1024 * 1024;

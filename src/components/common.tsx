@@ -1,8 +1,9 @@
-import { Alert, Button, Card, CloseButton, CopyButton, Group, Modal, Portal, Select, Stack, Text, TextInput, Title } from '@mantine/core';
+import { Button, Card, CloseButton, CopyButton, Group, Modal, Portal, Select, Stack, Text, TextInput, Title } from '@mantine/core';
 import { useEffect, useState } from 'react';
 import { Bi } from './Bi';
 import type React from 'react';
 import { shownNumberOptions } from '../constants';
+import { invoke, isWeb } from '../lib/backend';
 
 function TablePager({ page, totalPages, onPageChange }: { page: number; totalPages: number; onPageChange: (page: number) => void }) {
   return (
@@ -47,9 +48,9 @@ export function TableControls({ shown, onShownChange, page, totalPages, onPageCh
           rightSection={search ? <CloseButton size="sm" aria-label="Clear search" onClick={() => onSearchChange('')} /> : null}
         />
       ) : null}
-      <Select label="Rows" size="xs" w={96} data={shownNumberOptions} value={shown} onChange={(value) => onShownChange(value ?? '25')} />
+      {totalPages > 1 || shown !== '25' ? <Select label="Rows" size="xs" w={96} data={shownNumberOptions} value={shown} onChange={(value) => onShownChange(value ?? '25')} /> : null}
       {filtered ? <Text size="xs" c="dimmed" className="tableMatchCount">{matched} of {total}</Text> : null}
-      <TablePager page={page} totalPages={totalPages} onPageChange={onPageChange} />
+      {totalPages > 1 ? <TablePager page={page} totalPages={totalPages} onPageChange={onPageChange} /> : null}
     </Group>
   );
 }
@@ -59,14 +60,19 @@ export function NoMatches({ search }: { search: string }) {
   return <Text size="sm" c="dimmed" ta="center" py="md">No rows match “{search.trim()}”.</Text>;
 }
 
-export function Header({ title, subtitle, onRefresh }: { title: string; subtitle: string; onRefresh?: () => void }) {
+export function Header({ title, subtitle, onRefresh, actions }: { title: string; subtitle: string; onRefresh?: () => void; actions?: React.ReactNode }) {
   return (
     <Group justify="space-between" align="end" className="pageHeader">
       <div>
         <Title>{title}</Title>
         <Text c="dimmed">{subtitle}</Text>
       </div>
-      {onRefresh ? <Button variant="light" onClick={onRefresh}>Refresh</Button> : null}
+      {onRefresh || actions ? (
+        <Group gap="sm">
+          {actions}
+          {onRefresh ? <Button variant="default" onClick={onRefresh} leftSection={<Bi name="arrow-clockwise" />}>Refresh</Button> : null}
+        </Group>
+      ) : null}
     </Group>
   );
 }
@@ -131,7 +137,16 @@ export function ErrorCard({ message }: { message: string }) {
  */
 export function ApiKeyCreatedModal({ secret, label, owner, onClose }: { secret: string | null; label?: string; owner?: string; onClose: () => void }) {
   const [copiedOnce, setCopiedOnce] = useState(false);
+  const [baseUrl, setBaseUrl] = useState<string | null>(null);
   useEffect(() => { setCopiedOnce(false); }, [secret]);
+  useEffect(() => {
+    if (!secret) return;
+    if (isWeb) { setBaseUrl(window.location.origin); return; }
+    invoke<{ host: string; port: number }>('get_public_server_status')
+      .then((status) => setBaseUrl(`http://${status.host}:${status.port}`))
+      .catch(() => setBaseUrl(null));
+  }, [secret]);
+  const shortKey = secret && secret.length > 16 ? `${secret.slice(0, 8)}…${secret.slice(-4)}` : '<key>';
   return (
     <Modal
       opened={Boolean(secret)}
@@ -144,34 +159,34 @@ export function ApiKeyCreatedModal({ secret, label, owner, onClose }: { secret: 
       withCloseButton={false}
     >
       <Stack>
-        <Alert color="yellow" variant="light" icon={<Bi name="exclamation-triangle" />} title="Copy this key now">
-          This is the only time the full key is shown. LLMeter stores only a hash, so if you lose it you will need to create a new key.
-        </Alert>
-        {label || owner ? (
-          <Group gap="lg">
-            {label ? <Text size="sm" c="dimmed">Label: <Text span c="white">{label}</Text></Text> : null}
-            {owner ? <Text size="sm" c="dimmed">User: <Text span c="white">{owner}</Text></Text> : null}
-          </Group>
-        ) : null}
-        <div>
-          <Text size="sm" fw={600} mb={4} id="apiKeySecretLabel">API key</Text>
-          <Group gap="sm" wrap="nowrap" align="center">
-            <div className="apiKeySecret mono" role="textbox" aria-readonly="true" aria-labelledby="apiKeySecretLabel" tabIndex={0}
-              onFocus={(event) => { const range = document.createRange(); range.selectNodeContents(event.currentTarget); const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(range); }}>
-              {secret}
-            </div>
+        <div className="keyWarning" role="note">
+          <Bi name="exclamation-triangle" />
+          <span>Copy it now. LLMeter keeps only a hash, so this is the only time the full key is shown. A lost key can be replaced, not recovered.</span>
+        </div>
+        <div className="keyWell well">
+          <Group justify="space-between" align="center" mb={8} wrap="nowrap">
+            <Text className="lbl" id="apiKeySecretLabel">{[label, owner].filter(Boolean).join(' · ') || 'API key'}</Text>
             <CopyButton value={secret ?? ''} timeout={2000}>
               {({ copied, copy }) => (
-                <Button variant={copied ? 'filled' : 'light'} color={copied ? 'green' : 'blue'} leftSection={<Bi name={copied ? 'check-lg' : 'copy'} />} onClick={() => { copy(); setCopiedOnce(true); }}>
-                  {copied ? 'Copied' : 'Copy'}
+                <Button size="xs" color={copied ? 'green' : undefined} leftSection={<Bi name={copied ? 'check-lg' : 'copy'} />} onClick={() => { copy(); setCopiedOnce(true); }}>
+                  {copied ? 'Copied' : 'Copy key'}
                 </Button>
               )}
             </CopyButton>
           </Group>
+          <div className="apiKeySecret mono" role="textbox" aria-readonly="true" aria-labelledby="apiKeySecretLabel" tabIndex={0}
+            onFocus={(event) => { const range = document.createRange(); range.selectNodeContents(event.currentTarget); const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(range); }}>
+            {secret}
+          </div>
         </div>
-        <Text size="sm" c="dimmed">Send it as <Text span className="mono">Authorization: Bearer &lt;key&gt;</Text> when calling the <Text span className="mono">/v1/</Text> endpoints.</Text>
-        <Group justify="end">
-          <Button onClick={onClose} variant={copiedOnce ? 'filled' : 'default'}>{copiedOnce ? 'Done' : 'I have saved the key'}</Button>
+        <div>
+          <Text className="lbl" mb={8}>Try it</Text>
+          <pre className="codeSample well">{`curl ${baseUrl ?? 'http://127.0.0.1:1234'}/v1/models \
+  -H "Authorization: Bearer ${shortKey}"`}</pre>
+        </div>
+        <Group justify="space-between" className="modalFooter">
+          <Text size="sm" c="dimmed">You can revoke it any time.</Text>
+          <Button onClick={onClose} variant={copiedOnce ? 'filled' : 'default'}>{copiedOnce ? 'Done' : 'I saved the key'}</Button>
         </Group>
       </Stack>
     </Modal>

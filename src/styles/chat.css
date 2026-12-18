@@ -68,8 +68,8 @@
 }
 
 .appChatShell.draggingFiles {
-  border-top-color: rgba(59, 130, 246, 0.9);
-  box-shadow: inset 0 0 0 2px rgba(59, 130, 246, 0.32), 0 0 32px rgba(59, 130, 246, 0.18);
+  border-top-color: rgba(255, 181, 71, 0.9);
+  box-shadow: inset 0 0 0 2px rgba(255, 181, 71, 0.32), 0 0 32px rgba(255, 181, 71, 0.18);
 }
 
 .appChatSidebar {
@@ -361,7 +361,7 @@
 .chatNewBtn {
   align-items: center;
   background: var(--blue-dim);
-  border: 1px solid rgba(59, 130, 246, 0.3);
+  border: 1px solid rgba(255, 181, 71, 0.3);
   border-radius: 8px;
   color: var(--blue);
   cursor: pointer;
@@ -379,8 +379,8 @@
   line-height: 1;
 }
 .chatNewBtn:hover {
-  background: rgba(59, 130, 246, 0.2);
-  border-color: rgba(59, 130, 246, 0.5);
+  background: rgba(255, 181, 71, 0.2);
+  border-color: rgba(255, 181, 71, 0.5);
   color: var(--blue-soft);
 }
 
@@ -562,8 +562,8 @@
 }
 
 .appChatSideButton.active {
-  background: rgba(59, 130, 246, 0.14);
-  border-color: rgba(59, 130, 246, 0.3);
+  background: rgba(255, 181, 71, 0.14);
+  border-color: rgba(255, 181, 71, 0.3);
   color: var(--text);
 }
 .appChatSideButton:not(.active):hover {
@@ -740,7 +740,7 @@
 }
 
 .appChatThumb {
-  border: 1px solid rgba(59, 130, 246, 0.3);
+  border: 1px solid rgba(255, 181, 71, 0.3);
   border-radius: 8px;
   display: block;
   max-height: 200px;
@@ -790,16 +790,16 @@
   transition: border-color 180ms, box-shadow 180ms;
 }
 .chatComposerBox:focus-within {
-  border-color: rgba(59, 130, 246,0.45);
-  box-shadow: 0 0 0 3px rgba(59,130,246,0.1), 0 2px 16px rgba(0,0,0,0.4);
+  border-color: rgba(255, 181, 71,0.45);
+  box-shadow: 0 0 0 3px rgba(255, 181, 71,0.1), 0 2px 16px rgba(0,0,0,0.4);
 }
 .chatComposerBox.dragging {
-  border-color: rgba(59, 130, 246,0.8);
-  box-shadow: inset 0 0 0 2px rgba(59, 130, 246,0.15), 0 0 0 3px rgba(59, 130, 246,0.12);
+  border-color: rgba(255, 181, 71,0.8);
+  box-shadow: inset 0 0 0 2px rgba(255, 181, 71,0.15), 0 0 0 3px rgba(255, 181, 71,0.12);
 }
 
 .chatComposerDropHint {
-  background: rgba(59, 130, 246,0.1);
+  background: rgba(255, 181, 71,0.1);
   border-bottom: 1px dashed rgba(125,178,255,0.4);
   border-radius: 15px 15px 0 0;
   color: var(--blue-soft);
@@ -835,7 +835,7 @@
   max-width: 200px;
   padding: 3px 4px 3px 8px;
 }
-.chatAttachmentPill.image { border-color: rgba(59,130,246,0.35); color: var(--blue-soft); }
+.chatAttachmentPill.image { border-color: rgba(255, 181, 71,0.35); color: var(--blue-soft); }
 .chatAttachmentPill.text  { border-color: rgba(34,197,94,0.35);  color: #86efac; }
 .chatAttachmentPillName {
   overflow: hidden;
@@ -939,8 +939,8 @@
   color: var(--text);
 }
 .chatToggleThink.active {
-  background: rgba(59, 130, 246,0.15);
-  border-color: rgba(59, 130, 246,0.45);
+  background: rgba(255, 181, 71,0.15);
+  border-color: rgba(255, 181, 71,0.45);
   color: var(--blue-soft);
 }
 .chatToggleVision.active {
@@ -1001,7 +1001,7 @@
   background: var(--blue);
   border: 0;
   border-radius: 50%;
-  color: #fff;
+  color: var(--accent-ink);
   cursor: pointer;
   display: flex;
   font-size: 15px;
@@ -1012,7 +1012,7 @@
 }
 .chatSendCircleBtn:hover:not(:disabled) {
   background: var(--blue);
-  box-shadow: 0 0 16px rgba(59,130,246,0.5);
+  box-shadow: 0 0 16px rgba(255, 181, 71,0.5);
 }
 .chatSendCircleBtn:active:not(:disabled) {
   transform: scale(0.93);
@@ -1224,7 +1224,7 @@
   background: var(--blue);
   border: 0;
   border-radius: 999px;
-  color: #fff;
+  color: var(--accent-ink);
   cursor: pointer;
   display: flex;
   font: inherit;
@@ -1278,9 +1278,9 @@
 
 .appChatAvatar {
   align-items: center;
-  background: linear-gradient(135deg, var(--blue), var(--purple));
+  background: linear-gradient(135deg, var(--blue), var(--orange));
   border-radius: 50%;
-  color: #fff;
+  color: var(--accent-ink);
   display: inline-flex;
   flex-shrink: 0;
   font-size: 13px;
@@ -1365,8 +1365,8 @@
 /* ── Stronger color split: blue-tinted question, neutral answer ── */
 .appChatMsgRow.user,
 .appChatMsgRow.user:not(:first-child) {
-  background: linear-gradient(135deg, rgba(59, 130, 246, 0.2), rgba(168, 85, 247, 0.12));
-  border-color: rgba(59, 130, 246, 0.45);
+  background: rgba(255, 181, 71, 0.08);
+  border-color: rgba(255, 181, 71, 0.35);
 }
 
 .appChatUserBubble { color: #fff; font-weight: 600; }

@@ -863,7 +863,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   return (
     <Stack w="100%">
         <Header
-          title="Server"
+          title="Server & models"
           subtitle="Control the local API server, load models into RAM, and manage the model store."
           onRefresh={refresh}
         />
@@ -872,8 +872,8 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
 
         <Tabs defaultValue="server">
           <Tabs.List>
-            <Tabs.Tab value="server">Server</Tabs.Tab>
-            <Tabs.Tab value="models">Models</Tabs.Tab>
+            <Tabs.Tab value="server" leftSection={<Bi name="hdd-network" />}>Server</Tabs.Tab>
+            <Tabs.Tab value="models" leftSection={<Bi name="box-seam" />}>Models</Tabs.Tab>
           </Tabs.List>
 
           {/* ── Server tab ── */}
@@ -892,16 +892,16 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                           <Switch checked={isRunning} onChange={toggleServer} size="sm" />
                         </Group>
                         <div className="serverControlCopy">
-                          <Text fw={800} size="sm">{isRunning ? 'API server is accepting client requests' : 'Control service is awake'}</Text>
+                          <Text fw={800} size="sm">{isRunning ? 'API server is accepting client requests' : 'API server is off'}</Text>
                           <Text c="dimmed" size="xs">
-                            {isRunning ? `Clients can use http://${host}:${port}/v1 and /api/v1/chat.` : 'You can still list, import, load, and eject models while the API server is stopped.'}
+                            {isRunning ? `Clients can use http://${host}:${port}/v1 and /api/v1/chat.` : 'Turn it on so clients can call the API. You can still import, load and eject models while it is off.'}
                           </Text>
                         </div>
                       </Group>
                       <Group gap="sm">
                         {isRunning
                           ? <Tooltip label="Copy base URL" withArrow><Button size="sm" variant="subtle" color="dimmed" leftSection={<Bi name="copy" />} onClick={() => navigator.clipboard.writeText(`http://${host}:${port}`)}>{`http://${host}:${port}`}</Button></Tooltip>
-                          : <Text c="dimmed" size="sm">API server stopped</Text>}
+                          : null}
                         <Button size="sm" variant="default" onClick={() => setSettingsOpen(true)}>Settings</Button>
                       </Group>
                     </Group>
@@ -909,10 +909,10 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                 )}
 
                 <Group justify="space-between" align="center">
-                  <Title order={3}>Loaded Models</Title>
+                  <Text component="h2" className="lbl cardTitle">Loaded models</Text>
                   {isAdmin && (
                     <Button size="sm" leftSection={<Bi name="play-fill" />} onClick={() => setLoadModelOpen(true)} loading={modelLoading}>
-                      Load Model
+                      Load model
                     </Button>
                   )}
                 </Group>
@@ -987,7 +987,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                 ) : (
                   <EmptyState
                     title="No model loaded"
-                    description={isAdmin ? 'Click "Load Model" to pick a model, set its context and KV cache options, and load it into RAM.' : 'No model is loaded yet. Ask an admin to load one before chatting.'}
+                    description={isAdmin ? 'Click "Load model" to pick a model, set its context and KV cache options, and load it into RAM.' : 'No model is loaded yet. Ask an admin to load one before chatting.'}
                   />
                 )}
 
@@ -1105,9 +1105,9 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
             <Group align="flex-start" gap="md" wrap="nowrap" style={{ width: '100%' }}>
               <Stack style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
                 <Group justify="space-between" align="center">
-                  <Title order={3}>Available Models</Title>
+                  <Text component="h2" className="lbl cardTitle">Available models</Text>
                   <TableControls {...modelsTable.controls} searchPlaceholder="Name, type, status…">
-                    {isAdmin && <Button size="xs" variant="default" onClick={() => setImportOpen(true)}>↓ Import Model</Button>}
+                    {isAdmin && <Button size="xs" leftSection={<Bi name="download" />} onClick={() => setImportOpen(true)}>Import model</Button>}
                   </TableControls>
                 </Group>
                 <Card withBorder>
@@ -1132,12 +1132,12 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                 </Card>
               </Stack>
 
-              {isAdmin && (
+              {isAdmin && selectedModel && (
                 <Stack w={320} style={{ flexShrink: 0 }}>
                   <Card withBorder p={0} className="loadSettingsCard">
                     <Stack gap="md">
                       <div className="loadSettingsIntro">
-                        <Text fw={700} size="sm">Load Settings</Text>
+                        <Text component="h2" className="lbl cardTitle">Load settings</Text>
                         {isMlxModel && <Text size="xs" c="dimmed">MLX uses the model’s context configuration and manages GPU execution automatically. Text generation only.</Text>}
                         {selectedModel ? <Text size="xs" c="dimmed">{selectedIsLoaded ? 'Editing' : 'Ready to load'} <Text span c="teal" fw={700}>{selectedModel.name}</Text>. {selectedIsLoaded ? 'Applying changes ejects and reloads this model.' : 'Choose settings, then load via the Server tab or the button below.'}</Text> : <Text size="xs" c="dimmed">Select a model to configure it before loading.</Text>}
                       </div>
@@ -1216,7 +1216,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
               rightSection={loadModelSearch ? <ActionIcon variant="subtle" size="sm" aria-label="Clear search" onClick={() => setLoadModelSearch('')}><Bi name="x-lg" /></ActionIcon> : null}
             />
             {loadableModels.length === 0 ? (
-              <EmptyState title="No models available" description="Go to the Models tab to import or download models." compact />
+              <Stack gap="sm"><EmptyState title="No models yet" description={isAdmin ? 'Import a GGUF file or MLX folder, or download one from Hugging Face.' : 'Ask an admin to import or download a model.'} compact />{isAdmin ? <Button leftSection={<Bi name="download" />} onClick={() => { closeLoadModelDialog(); setImportOpen(true); }}>Import model</Button> : null}</Stack>
             ) : (
               <div className="loadModelPickerList">
                 {filteredPickerModels.length === 0 ? (
@@ -1234,7 +1234,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                       </div>
                       <Group gap="sm" style={{ flexShrink: 0 }}>
                         <Text size="xs" c="dimmed">{formatBytes(model.size_bytes)}</Text>
-                        <Badge variant="outline" size="sm" color="blue">{model.format ?? 'GGUF'}</Badge>
+                        <Badge variant="outline" size="sm" color="cyan">{model.format ?? 'GGUF'}</Badge>
                       </Group>
                     </button>
                   );
@@ -1287,7 +1287,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
         <Tabs defaultValue="download">
           <Tabs.List mb="md">
             <Tabs.Tab value="download">↓ Download from Hugging Face</Tabs.Tab>
-            <Tabs.Tab value="import">Import Local Model</Tabs.Tab>
+            <Tabs.Tab value="import">Import local model</Tabs.Tab>
           </Tabs.List>
 
           <Tabs.Panel value="import">
@@ -1536,7 +1536,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                                 <Progress value={convertProgressValue ?? 100} size="sm" color={convertProgress.status === 'converting' ? 'blue' : 'green'} animated striped />
                               </div>
                             ) : null}
-                            <Button color="green" loading={hfDownloading === convertDownloadId} disabled={selectedMlxDownloaded || Boolean(hfDownloading) || selectedHfConvertibleFiles.length === 0} onClick={() => selectedHfModel && convertHuggingFaceModel(selectedHfModel)}>
+                            <Button loading={hfDownloading === convertDownloadId} disabled={selectedMlxDownloaded || Boolean(hfDownloading) || selectedHfConvertibleFiles.length === 0} onClick={() => selectedHfModel && convertHuggingFaceModel(selectedHfModel)}>
                               {selectedMlxDownloaded ? '✓ Downloaded' : selectedHfIsMlx ? 'Download MLX' : 'Download + Convert to GGUF'}
                             </Button>
                             <Text c="dimmed" size="xs">{selectedHfIsMlx ? 'Keeps the original MLX weights and tokenizer. No GGUF conversion required.' : 'Requires convert_hf_to_gguf.py from llama.cpp in Server Settings. Default output type: q8_0.'}</Text>
@@ -1690,7 +1690,7 @@ function DownloadItem({ entry, onCancel }: { entry: DownloadEntry; onCancel?: ()
           </Text>
         </Group>
         {entry.status === 'downloading' && (
-          <Progress value={pct ?? 100} size="xs" color="blue" animated={pct === null} striped={pct === null} mt={3} />
+          <Progress value={pct ?? 100} size="xs" color="amber" animated={pct === null} striped={pct === null} mt={3} />
         )}
       </div>
       {entry.status === 'downloading' && onCancel && (

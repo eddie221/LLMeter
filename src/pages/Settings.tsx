@@ -81,12 +81,12 @@ export function SettingsPanel({ currentUser, onSaved }: { currentUser: UserAccou
               <TextInput label="Host" value={settings.host} onChange={(e) => updateSettings({ ...settings, host: e.currentTarget.value })} />
               <NumberInput label="Port" min={1} max={65535} value={settings.port} onChange={(value) => updateSettings({ ...settings, port: Number(value) })} />
             </SimpleGrid>
-            <Switch className="settingsSwitchAfterInputs" color="green" label="Allow non-localhost bind" checked={settings.allow_non_localhost} onChange={(e) => updateSettings({ ...settings, allow_non_localhost: e.currentTarget.checked })} />
+            <Switch className="settingsSwitchAfterInputs" label="Allow non-localhost bind" checked={settings.allow_non_localhost} onChange={(e) => updateSettings({ ...settings, allow_non_localhost: e.currentTarget.checked })} />
           </Card>
 
           <Card withBorder className="settingsSection">
             <Text className="settingsSectionLabel">Access</Text>
-            <Switch color="green" label="Require API key for /v1/ endpoints" description={settings.require_api_key ? 'Clients must send a valid Bearer token. Disable for open access.' : 'Open access - no API key required. Enable to restrict access.'} checked={settings.require_api_key} onChange={(e) => updateSettings({ ...settings, require_api_key: e.currentTarget.checked })} />
+            <Switch label="Require API key for /v1/ endpoints" description={settings.require_api_key ? 'Clients must send a valid Bearer token. Disable for open access.' : 'Open access - no API key required. Enable to restrict access.'} checked={settings.require_api_key} onChange={(e) => updateSettings({ ...settings, require_api_key: e.currentTarget.checked })} />
           </Card>
 
           <Card withBorder className="settingsSection">
@@ -173,7 +173,7 @@ export function ApplicationSettingsPage({ currentUser }: { currentUser: UserAcco
       <Card withBorder className="appSettingsCard">
         <Stack gap="md">
           <div>
-            <Text className="settingsSectionLabel">Storage</Text>
+            <Text component="h2" className="lbl cardTitle">Storage</Text>
             <Text c="dimmed" size="sm">These paths are created inside the Tauri app-data directory. Changing them safely will require a migration step, so this page currently shows the active locations.</Text>
           </div>
           {data ? rows.map(row => (
@@ -183,9 +183,9 @@ export function ApplicationSettingsPage({ currentUser }: { currentUser: UserAcco
                 <Text c="dimmed" size="xs">{row.description}</Text>
               </div>
               <Group gap="xs" wrap="nowrap" className="storagePathValue">
-                <TextInput readOnly value={row.value} className="mono" />
+                <Text className="mono settingsPath well" title={row.value}>{row.value}</Text>
                 <Tooltip label="Copy path" withArrow>
-                  <ActionIcon variant="light" size="lg" aria-label={`Copy ${row.label} path`} onClick={() => copyPath(row.label, row.value)}>
+                  <ActionIcon variant="default" size="lg" aria-label={`Copy ${row.label} path`} onClick={() => copyPath(row.label, row.value)}>
                     <Bi name={copied === row.label ? 'check-lg' : 'clipboard'} />
                   </ActionIcon>
                 </Tooltip>

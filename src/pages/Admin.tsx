@@ -7,13 +7,11 @@ import {
   Modal,
   PasswordInput,
   Select,
-  SimpleGrid,
   Stack,
   Switch,
   Table,
   Text,
   TextInput,
-  Title,
 } from '@mantine/core';
 import { useCallback, useMemo, useState } from 'react';
 
@@ -29,6 +27,8 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
   const keys = useAsyncData<ApiKeyRecord[]>(() => invoke('list_api_keys', { userId: null }), []);
   const emptyUser = { username: '', display_name: '', password: '', role: 'user' as 'admin' | 'user' };
   const [newUser, setNewUser] = useState(emptyUser);
+  const [userDialogOpen, setUserDialogOpen] = useState(false);
+  const [keyDialogOpen, setKeyDialogOpen] = useState(false);
   const [creatingUser, setCreatingUser] = useState(false);
   const [keyUserId, setKeyUserId] = useState<number | null>(null);
   const [keyLabel, setKeyLabel] = useState('');
@@ -55,6 +55,7 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
       await invoke('create_user', { input: newUser, requesterRole: currentUser.role });
       setToast(`Created user "${newUser.username}".`);
       setNewUser(emptyUser);
+      setUserDialogOpen(false);
       await refresh();
     } catch (err) { setError(String(err)); } finally { setCreatingUser(false); }
   };
@@ -68,6 +69,7 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
       const owner = users.data?.find((user) => user.id === keyUserId);
       setCreatedKey({ secret: result.secret, label: result.record.label, owner: owner ? `${owner.display_name} (${owner.username})` : `User ${keyUserId}` });
       setKeyLabel('');
+      setKeyDialogOpen(false);
       await refresh();
     } catch (err) { setError(String(err)); } finally { setCreatingKey(false); }
   };
@@ -128,37 +130,49 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
 
   return (
     <Stack>
-      <Header title="Admin" subtitle="Manage accounts and API keys." onRefresh={refresh} />
+      <Header
+        title="Users & keys"
+        subtitle="Accounts that can sign in, and the API keys apps use to call the server."
+        onRefresh={refresh}
+        actions={<>
+          <Button variant="default" leftSection={<Bi name="key" />} onClick={() => { setError(null); setKeyDialogOpen(true); }}>New API key</Button>
+          <Button leftSection={<Bi name="person-plus" />} onClick={() => { setError(null); setUserDialogOpen(true); }}>New user</Button>
+        </>}
+      />
       {error || users.error || keys.error ? <ErrorCard message={error ?? users.error ?? keys.error ?? ''} /> : null}
-      <SimpleGrid cols={{ base: 1, md: 2 }}>
-        <Card withBorder>
-          <Title order={3}>Create user</Title>
-          <form onSubmit={(e) => { e.preventDefault(); void createUser(); }}>
-            <Stack mt="md">
-              <TextInput label="Username" required autoComplete="off" value={newUser.username} onChange={(e) => setNewUser({ ...newUser, username: e.currentTarget.value })} />
-              <TextInput label="True name" required autoComplete="off" value={newUser.display_name} onChange={(e) => setNewUser({ ...newUser, display_name: e.currentTarget.value })} />
-              <PasswordInput label="Password" required autoComplete="new-password" value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.currentTarget.value })} />
-              <PasswordRules password={newUser.password} />
-              <Select label="Role" data={['admin', 'user']} allowDeselect={false} value={newUser.role} onChange={(value) => setNewUser({ ...newUser, role: (value ?? 'user') as 'admin' | 'user' })} />
+      <Modal opened={userDialogOpen} onClose={() => { if (!creatingUser) setUserDialogOpen(false); }} title="New user" centered>
+        <form onSubmit={(e) => { e.preventDefault(); void createUser(); }}>
+          <Stack>
+            {error && userDialogOpen ? <ErrorCard message={error} /> : null}
+            <TextInput label="Username" required autoComplete="off" data-autofocus value={newUser.username} onChange={(e) => setNewUser({ ...newUser, username: e.currentTarget.value })} />
+            <TextInput label="True name" required autoComplete="off" value={newUser.display_name} onChange={(e) => setNewUser({ ...newUser, display_name: e.currentTarget.value })} />
+            <PasswordInput label="Password" required autoComplete="new-password" value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.currentTarget.value })} />
+            <PasswordRules password={newUser.password} />
+            <Select label="Role" data={['admin', 'user']} allowDeselect={false} value={newUser.role} onChange={(value) => setNewUser({ ...newUser, role: (value ?? 'user') as 'admin' | 'user' })} />
+            <Group justify="end">
+              <Button variant="default" disabled={creatingUser} onClick={() => setUserDialogOpen(false)}>Cancel</Button>
               <Button type="submit" loading={creatingUser} disabled={!canCreateUser}>Create user</Button>
-            </Stack>
-          </form>
-        </Card>
-        <Card withBorder>
-          <Title order={3}>Create API key</Title>
-          <form onSubmit={(e) => { e.preventDefault(); void createKey(); }}>
-            <Stack mt="md">
-              <Select label="User" required searchable placeholder="Choose a user" nothingFoundMessage="No matching users" data={userOptions} value={keyUserId ? String(keyUserId) : null} onChange={(value) => setKeyUserId(value ? Number(value) : null)} />
-              <TextInput label="Label" description="Where the key will be used. Leave blank for “Default”." placeholder="Example: Claude Code on laptop" maxLength={80} value={keyLabel} onChange={(e) => setKeyLabel(e.currentTarget.value)} />
-              <Text size="sm" c="dimmed">The full key is shown once in a dialog after it is created.</Text>
+            </Group>
+          </Stack>
+        </form>
+      </Modal>
+      <Modal opened={keyDialogOpen} onClose={() => { if (!creatingKey) setKeyDialogOpen(false); }} title="New API key" centered>
+        <form onSubmit={(e) => { e.preventDefault(); void createKey(); }}>
+          <Stack>
+            {error && keyDialogOpen ? <ErrorCard message={error} /> : null}
+            <Select label="User" required searchable data-autofocus placeholder="Choose a user" nothingFoundMessage="No matching users" data={userOptions} value={keyUserId ? String(keyUserId) : null} onChange={(value) => setKeyUserId(value ? Number(value) : null)} />
+            <TextInput label="Label" description="Where the key will be used. Leave blank for “Default”." placeholder="Example: Claude Code on laptop" maxLength={80} value={keyLabel} onChange={(e) => setKeyLabel(e.currentTarget.value)} />
+            <Text size="sm" c="dimmed">The full key is shown once, right after you create it.</Text>
+            <Group justify="end">
+              <Button variant="default" disabled={creatingKey} onClick={() => setKeyDialogOpen(false)}>Cancel</Button>
               <Button type="submit" loading={creatingKey} disabled={!keyUserId}>Create key</Button>
-            </Stack>
-          </form>
-        </Card>
-      </SimpleGrid>
+            </Group>
+          </Stack>
+        </form>
+      </Modal>
       <Card withBorder>
         <Group justify="space-between">
-          <Title order={3}>Users</Title>
+          <Text component="h2" className="lbl cardTitle">Users</Text>
           <TableControls {...usersTable.controls} searchPlaceholder="Name, role…" />
         </Group>
         <Table.ScrollContainer minWidth={760}>
@@ -171,9 +185,9 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
                   <Table.Td><Text size="sm" c="dimmed" className="mono">{user.id}</Text></Table.Td>
                   <Table.Td>{user.username}{isSelf ? <Text span size="xs" c="dimmed"> (you)</Text> : null}</Table.Td>
                   <Table.Td>{user.display_name}</Table.Td>
-                  <Table.Td><Badge color={user.role === 'admin' ? 'orange' : 'blue'} variant={user.role === 'admin' ? 'light' : 'outline'}>{user.role}</Badge></Table.Td>
+                  <Table.Td><Badge color={user.role === 'admin' ? 'amber' : 'gray'} variant="outline">{user.role}</Badge></Table.Td>
                   <Table.Td><Switch size="sm" checked={user.enabled} disabled={isSelf} onChange={() => void toggleUser(user)} aria-label={`${user.enabled ? 'Disable' : 'Enable'} ${user.username}`} title={isSelf ? 'You cannot disable your own account' : undefined} /></Table.Td>
-                  <Table.Td><Group gap="xs"><Button size="xs" variant="light" onClick={() => openEditUser(user)} aria-label={`Edit ${user.username}`}>Edit</Button><Button size="xs" color="red" variant="light" disabled={isSelf} title={isSelf ? 'You cannot delete your own account' : undefined} onClick={() => setAdminDeleteTarget({ type: 'user', user })} aria-label={`Delete ${user.username}`}>Delete</Button></Group></Table.Td>
+                  <Table.Td><Group gap="xs"><Button size="xs" variant="default" onClick={() => openEditUser(user)} aria-label={`Edit ${user.username}`}>Edit</Button><Button size="xs" color="red" variant="light" disabled={isSelf} title={isSelf ? 'You cannot delete your own account' : undefined} onClick={() => setAdminDeleteTarget({ type: 'user', user })} aria-label={`Delete ${user.username}`}>Delete</Button></Group></Table.Td>
                 </Table.Tr>
               );
             })}</Table.Tbody>
@@ -183,7 +197,7 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
       </Card>
       <Card withBorder>
         <Group justify="space-between">
-          <Title order={3}>API keys</Title>
+          <Text component="h2" className="lbl cardTitle">API keys</Text>
           <TableControls {...apiKeysTable.controls} searchPlaceholder="User, label, prefix…" />
         </Group>
         <Table.ScrollContainer minWidth={920}>
@@ -193,7 +207,7 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
               <Table.Tr key={key.id}>
                 <Table.Td><Text size="sm" c="dimmed" className="mono">{key.id}</Text></Table.Td>
                 <Table.Td>{key.username ?? `User ${key.user_id}`}</Table.Td>
-                <Table.Td>{key.display_name ?? '-'}</Table.Td>
+                <Table.Td>{key.display_name ?? '—'}</Table.Td>
                 <Table.Td>{key.label}</Table.Td>
                 <Table.Td><Text span size="sm" className="mono">{key.key_prefix}…</Text></Table.Td>
                 <Table.Td><Button size="xs" color="red" variant="light" onClick={() => setAdminDeleteTarget({ type: 'apiKey', key })} aria-label={`Delete API key ${key.label}`}>Delete</Button></Table.Td>

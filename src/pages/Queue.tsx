@@ -69,8 +69,8 @@ export function QueuePage({ currentUser }: { currentUser: UserAccount }) {
         <Text size="sm" c="dimmed">{showAll ? 'Longest wait' : 'Your earliest place in line'}</Text>
         <Text className="queueStatValue">
           {showAll
-            ? (queued.length ? formatWait(now - Math.min(...queued.map(t => t.enqueued_at))) : '-')
-            : (queued.length ? `#${Math.min(...queued.map(t => t.position ?? 1))}` : '-')}
+            ? (queued.length ? formatWait(now - Math.min(...queued.map(t => t.enqueued_at))) : '—')
+            : (queued.length ? `#${Math.min(...queued.map(t => t.position ?? 1))}` : '—')}
         </Text>
       </Card>
     </SimpleGrid>
@@ -112,7 +112,7 @@ export function QueuePage({ currentUser }: { currentUser: UserAccount }) {
                     {showAll ? <Table.Td data-label="User">{task.username ?? (task.user_id === 0 ? 'Anonymous' : `User ${task.user_id}`)}</Table.Td> : null}
                     <Table.Td data-label="From"><Text size="sm" c="dimmed">{sourceLabel(task)}</Text></Table.Td>
                     <Table.Td data-label="Waited">{formatWait(waited)}</Table.Td>
-                    <Table.Td data-label="Running for">{task.started_at ? formatWait(now - task.started_at) : '-'}</Table.Td>
+                    <Table.Td data-label="Running for">{task.started_at ? formatWait(now - task.started_at) : '—'}</Table.Td>
                   </Table.Tr>
                 );
               })}

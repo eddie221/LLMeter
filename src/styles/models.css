@@ -11,7 +11,7 @@
 
 .loadedModelCard.selected {
   border-color: var(--blue);
-  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.28), 0 14px 34px rgba(59, 130, 246, 0.12);
+  box-shadow: 0 0 0 1px rgba(255, 181, 71, 0.28), 0 14px 34px rgba(255, 181, 71, 0.12);
 }
 
 .loadSettingsCard {
@@ -129,12 +129,12 @@
 }
 
 .selectableModelRow:hover td {
-  background: rgba(59, 130, 246, 0.08);
-  box-shadow: inset 3px 0 0 rgba(59, 130, 246, 0.75);
+  background: rgba(255, 181, 71, 0.08);
+  box-shadow: inset 3px 0 0 rgba(255, 181, 71, 0.75);
 }
 
 .selectableModelRow.selected td {
-  background: rgba(59, 130, 246, 0.12);
+  background: rgba(255, 181, 71, 0.12);
   box-shadow: inset 3px 0 0 var(--blue);
 }
 
@@ -255,20 +255,20 @@
 }
 
 .hfModelListItem:hover {
-  background: rgba(59, 130, 246, 0.08);
+  background: rgba(255, 181, 71, 0.08);
 }
 
 .hfModelListItem.active {
-  background: rgba(59, 130, 246, 0.14);
-  border-left: 3px solid rgba(59, 130, 246, 0.8);
+  background: rgba(255, 181, 71, 0.14);
+  border-left: 3px solid rgba(255, 181, 71, 0.8);
   padding-left: 9px;
 }
 
 .hfModelAvatar {
   align-items: center;
-  background: linear-gradient(135deg, var(--blue), var(--purple));
+  background: linear-gradient(135deg, var(--blue), var(--orange));
   border-radius: 50%;
-  color: white;
+  color: var(--accent-ink);
   display: inline-flex;
   font-size: 15px;
   font-weight: 900;
@@ -280,9 +280,9 @@
 
 .hfDetailIcon {
   align-items: center;
-  background: linear-gradient(135deg, var(--blue), var(--purple));
+  background: linear-gradient(135deg, var(--blue), var(--orange));
   border-radius: 12px;
-  color: white;
+  color: var(--accent-ink);
   display: inline-flex;
   font-size: 20px;
   font-weight: 900;
@@ -442,7 +442,7 @@
 }
 
 .hfMetaChipHighlight {
-  background: rgba(59, 130, 246, 0.14);
+  background: rgba(255, 181, 71, 0.14);
   color: var(--blue-soft);
 }
 
@@ -485,8 +485,8 @@
 }
 
 .hfFileOption.active {
-  background: rgba(59, 130, 246, 0.10);
-  border-color: rgba(59, 130, 246, 0.40);
+  background: rgba(255, 181, 71, 0.10);
+  border-color: rgba(255, 181, 71, 0.40);
   color: var(--text);
 }
 
@@ -565,8 +565,8 @@
 }
 
 .hfFileLink {
-  background: rgba(59, 130, 246, 0.1);
-  border: 1px solid rgba(59, 130, 246, 0.28);
+  background: rgba(255, 181, 71, 0.1);
+  border: 1px solid rgba(255, 181, 71, 0.28);
   border-radius: 999px;
   color: var(--blue-soft);
   display: inline-flex;

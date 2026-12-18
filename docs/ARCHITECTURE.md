@@ -48,6 +48,6 @@ Both endpoints require `Authorization: Bearer <api_key>`.
 
 ## Commercialization Guardrails
 
-- Node production dependencies are checked with `npm run license:node`.
+- Node production dependencies are checked with `npm run license:node`. OFL-1.1 is allowed for the bundled `@fontsource` fonts.
 - Rust dependencies are checked with `cargo deny --manifest-path src-tauri/Cargo.toml check licenses`.
 - User-imported model weights are not redistributed by the app; bundled model weights must be reviewed separately.

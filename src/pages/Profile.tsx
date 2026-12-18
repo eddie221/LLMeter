@@ -80,7 +80,7 @@ export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAc
 
   return (
     <Stack>
-      <Header title="Profile" subtitle="Personal account and API keys." onRefresh={keys.reload} />
+      <Header title="Profile" subtitle="Your account and your personal API keys." />
       {saveError ? <ErrorCard message={saveError} /> : null}
       <Card withBorder>
         <Stack>
@@ -89,19 +89,18 @@ export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAc
           <PasswordInput label="New password" description="Leave blank to keep current password." value={password} onChange={e => setPassword(e.currentTarget.value)} />
           {password && <PasswordRules password={password} />}
           <Group>
-            <Text size="sm" c="dimmed">Role: <Text span c="white">{currentUser.role}</Text></Text>
-            <Text size="sm" c="dimmed">User ID: <Text span className="mono" c="white">{currentUser.uid}</Text></Text>
+            <Text size="sm" c="dimmed">Role: <Text span c="var(--text)">{currentUser.role}</Text></Text>
+            <Text size="sm" c="dimmed">User ID: <Text span className="mono" c="var(--text)">{currentUser.uid}</Text></Text>
           </Group>
-          <Button onClick={saveProfile} disabled={!username.trim() || !displayName.trim()}>Save</Button>
+          <Group justify="end"><Button onClick={saveProfile} disabled={!username.trim() || !displayName.trim()}>Save changes</Button></Group>
         </Stack>
       </Card>
       <Card withBorder>
-        <Group justify="space-between">
-          <Title order={3}>Personal API keys</Title>
-          <TableControls {...profileKeysTable.controls} searchPlaceholder="Label or prefix…">
-            <Button onClick={openKeyModal} leftSection={<Bi name="plus-lg" />}>Create key</Button>
-          </TableControls>
+        <Group justify="space-between" align="center">
+          <Text component="h2" className="lbl cardTitle">Personal API keys</Text>
+          <Button onClick={openKeyModal} leftSection={<Bi name="plus-lg" />}>New API key</Button>
         </Group>
+        {(keys.data?.length ?? 0) > 5 ? <Group justify="end" mt="sm"><TableControls {...profileKeysTable.controls} searchPlaceholder="Label or prefix…" /></Group> : null}
         <Table mt="md" className="stackTable">
           <Table.Thead><Table.Tr><Table.Th>Label</Table.Th><Table.Th>Prefix</Table.Th><Table.Th /></Table.Tr></Table.Thead>
           <Table.Tbody>{visibleProfileKeys.map((key) => <Table.Tr key={key.id}><Table.Td data-label="Label">{key.label}</Table.Td><Table.Td data-label="Prefix"><Text span size="sm" className="mono">{key.key_prefix}…</Text></Table.Td><Table.Td data-label=""><Button size="xs" color="red" variant="light" onClick={() => setKeyToDelete(key)}>Delete</Button></Table.Td></Table.Tr>)}</Table.Tbody>
@@ -109,7 +108,7 @@ export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAc
         {keys.data && keys.data.length === 0 ? <Text size="sm" c="dimmed" ta="center" py="md">No API keys yet. Create one to call the API from other apps.</Text> : null}
         {profileKeysTable.noMatches ? <NoMatches search={profileKeysTable.search} /> : null}
       </Card>
-      <Modal opened={keyModalOpen} onClose={() => { if (!creatingKey) setKeyModalOpen(false); }} title="Create API key" centered>
+      <Modal opened={keyModalOpen} onClose={() => { if (!creatingKey) setKeyModalOpen(false); }} title="New API key" centered>
         <form onSubmit={(e) => { e.preventDefault(); void createKey(); }}>
           <Stack>
             {keyError ? <ErrorCard message={keyError} /> : null}
