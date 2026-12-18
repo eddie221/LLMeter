@@ -81,12 +81,12 @@ export function SettingsPanel({ currentUser, onSaved }: { currentUser: UserAccou
               <TextInput label="Host" value={settings.host} onChange={(e) => updateSettings({ ...settings, host: e.currentTarget.value })} />
               <NumberInput label="Port" min={1} max={65535} value={settings.port} onChange={(value) => updateSettings({ ...settings, port: Number(value) })} />
             </SimpleGrid>
-            <Switch className="settingsSwitchAfterInputs" color="green" label="Allow non-localhost bind" checked={settings.allow_non_localhost} onChange={(e) => updateSettings({ ...settings, allow_non_localhost: e.currentTarget.checked })} />
+            <Switch className="settingsSwitchAfterInputs" label="Allow non-localhost bind" checked={settings.allow_non_localhost} onChange={(e) => updateSettings({ ...settings, allow_non_localhost: e.currentTarget.checked })} />
           </Card>
 
           <Card withBorder className="settingsSection">
             <Text className="settingsSectionLabel">Access</Text>
-            <Switch color="green" label="Require API key for /v1/ endpoints" description={settings.require_api_key ? 'Clients must send a valid Bearer token. Disable for open access.' : 'Open access - no API key required. Enable to restrict access.'} checked={settings.require_api_key} onChange={(e) => updateSettings({ ...settings, require_api_key: e.currentTarget.checked })} />
+            <Switch label="Require API key for /v1/ endpoints" description={settings.require_api_key ? 'Clients must send a valid Bearer token. Disable for open access.' : 'Open access - no API key required. Enable to restrict access.'} checked={settings.require_api_key} onChange={(e) => updateSettings({ ...settings, require_api_key: e.currentTarget.checked })} />
           </Card>
 
           <Card withBorder className="settingsSection">

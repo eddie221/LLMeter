@@ -97,12 +97,26 @@
   color: var(--text);
 }
 
+/* Off state: a visible track, border and thumb (at least 3:1 against panels). */
+.mantine-Switch-track {
+  background: var(--line-strong);
+  border: 1px solid #6b7380;
+  cursor: pointer;
+}
+
+.mantine-Switch-thumb {
+  background: var(--muted);
+  border-color: var(--muted);
+}
+
+.mantine-Switch-input:checked + .mantine-Switch-track,
 .mantine-Switch-track[data-checked] {
   background: var(--blue);
   border-color: var(--blue);
   box-shadow: 0 0 0 2px rgba(255, 181, 71, 0.2);
 }
 
+.mantine-Switch-input:checked + .mantine-Switch-track .mantine-Switch-thumb,
 .mantine-Switch-track[data-checked] .mantine-Switch-thumb {
   background: var(--accent-ink);
   border-color: var(--accent-ink);

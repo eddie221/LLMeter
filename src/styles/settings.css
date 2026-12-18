@@ -86,25 +86,6 @@
   box-shadow: 0 0 0 2px rgba(255, 181, 71, 0.12);
 }
 
-.settingsPanel .mantine-Switch-track {
-  background: var(--panel-2);
-  border-color: var(--line-strong);
-}
-
-.settingsPanel .mantine-Switch-input:checked + .mantine-Switch-track,
-.settingsPanel .mantine-Switch-track[data-checked] {
-  background: var(--green);
-  border-color: var(--green);
-  box-shadow: none;
-}
-
-.settingsPanel .mantine-Switch-input:checked + .mantine-Switch-track .mantine-Switch-thumb,
-.settingsPanel .mantine-Switch-track[data-checked] .mantine-Switch-thumb {
-  background: #fff;
-  border-color: #fff;
-  box-shadow: none;
-}
-
 .settingsSwitchAfterInputs {
   margin-top: 12px;
 }
