@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LLMeter · Direction C · Ledger</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<script src="data.js"></script>
+<style>
+  :root {
+    --bg: #15110d; --panel: #1d1813; --panel-2: #241e18; --line: #3a3128; --line-soft: #2c251e;
+    --text: #efe6d8; --muted: #b3a592; --brass: #d9b26f; --brass-dim: rgba(217,178,111,.14);
+    --m0: #d9b26f; --m1: #8fb8a8; --m2: #d98f7a; --ok: #9cc79a; --warn: #e3b866; --err: #ec8f80;
+    --serif: 'Instrument Serif', Georgia, serif; --sans: 'Geist', system-ui, sans-serif; --mono: 'Geist Mono', ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 var(--sans); }
+  .app { display: grid; grid-template-columns: 200px 1fr; height: 100vh; }
+  :focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+  .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+  aside { border-right: 1px solid var(--line); padding: 22px 16px; display: flex; flex-direction: column; gap: 2px; }
+  .mark { font: 30px/1 var(--serif); margin: 0 8px 22px; }
+  .mark i { color: var(--brass); }
+  .nav { padding: 7px 8px; color: var(--muted); text-decoration: none; border-radius: 6px; min-height: 32px; display: flex; align-items: center; justify-content: space-between; }
+  .nav.on { color: var(--text); background: var(--panel-2); }
+  .nav.on::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--brass); }
+  .rule { height: 1px; background: var(--line); margin: 12px 8px; }
+  .grow { flex: 1; }
+  .foot { padding: 0 8px; font-size: 13px; color: var(--muted); }
+  .foot b { color: var(--text); font-weight: 500; }
+  .foot .live { color: var(--ok); }
+
+  main { overflow: auto; padding: 26px 36px 36px; }
+  .eyebrow { font: 500 12px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  /* signature 1: the filter is a sentence */
+  .sentence { font: 38px/1.2 var(--serif); margin: 8px 0 0; max-width: 900px; }
+  .sentence .pick { color: var(--brass); border-bottom: 1px dashed rgba(217,178,111,.6); cursor: pointer; font-style: italic; }
+  .tools { display: flex; gap: 8px; margin-top: 14px; }
+  .btn { height: 30px; display: inline-flex; align-items: center; padding: 0 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: 500 13px var(--sans); text-decoration: none; }
+  .btn.brass { background: var(--brass); color: #20170a; border-color: var(--brass); font-weight: 600; }
+
+  .grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 22px; margin-top: 24px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; }
+  .card h2 { margin: 0 0 12px; font: 24px/1 var(--serif); }
+  .card h2 small { font: 500 12px var(--mono); color: var(--muted); letter-spacing: .06em; text-transform: uppercase; margin-left: 8px; }
+
+  /* signature 2: statement with dotted leaders and a double-ruled total */
+  .item { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: baseline; padding: 9px 0; }
+  .item .lead { border-bottom: 1px dotted #5a4c3d; transform: translateY(-4px); }
+  .item .nm { display: flex; align-items: baseline; gap: 8px; }
+  .item .sw { width: 8px; height: 8px; border-radius: 2px; align-self: center; }
+  .item small { display: block; color: var(--muted); font: 12px var(--mono); margin-left: 16px; }
+  .split { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line); margin-top: 6px; font-size: 13px; color: var(--muted); }
+  .split b { display: block; color: var(--text); font: 500 15px var(--mono); }
+  .total { display: flex; justify-content: space-between; align-items: baseline; border-top: 3px double var(--brass); padding-top: 12px; margin-top: 4px; }
+  .total span { font: 500 12px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .total b { font: 52px/1 var(--serif); color: var(--brass); font-weight: 400; }
+
+  .tally .day { display: grid; grid-template-columns: 58px 1fr 54px; gap: 10px; align-items: center; padding: 5px 0; font-size: 13px; }
+  .tally .day span:first-child { color: var(--muted); font: 12px var(--mono); }
+  .tally .bar { height: 14px; display: flex; border-radius: 2px; overflow: hidden; background: var(--line-soft); }
+  .tally .peak span:first-child { color: var(--brass); }
+  .now { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .now .r { display: flex; justify-content: space-between; font-size: 13px; padding: 4px 0; }
+  .now .r em { font-style: normal; color: var(--muted); font-family: var(--mono); font-size: 12px; }
+
+  .journal { margin-top: 22px; }
+  .jr { display: grid; grid-template-columns: 80px 1.2fr 1.4fr 90px 120px; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line-soft); font-size: 13px; align-items: center; }
+  .jr.h { color: var(--muted); font: 500 12px var(--mono); letter-spacing: .06em; text-transform: uppercase; border-top: 0; }
+  .jr .r { text-align: right; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .err { color: var(--err); }
+
+  /* dialog: ticket stub */
+  .scrim { position: fixed; inset: 0; background: rgba(10,8,6,.72); display: none; place-items: center; }
+  .dialog-open .scrim { display: grid; }
+  .ticket { width: 600px; display: grid; grid-template-columns: 1fr 150px; filter: drop-shadow(0 30px 60px rgba(0,0,0,.6)); }
+  .ticket > div { background: #2a231c; padding: 22px 24px; }
+  .stub-main { border-radius: 12px 0 0 12px; border-right: 2px dashed #4a3e31; }
+  .stub-side { border-radius: 0 12px 12px 0; display: flex; flex-direction: column; justify-content: space-between; align-items: center; text-align: center; -webkit-mask: radial-gradient(circle at 0 0, transparent 10px, #000 10.5px) top left / 100% 51% no-repeat, radial-gradient(circle at 0 100%, transparent 10px, #000 10.5px) bottom left / 100% 51% no-repeat; }
+  .ticket h3 { margin: 4px 0 6px; font: 30px/1.1 var(--serif); font-weight: 400; }
+  .ticket p { margin: 0 0 14px; color: var(--muted); font-size: 13px; }
+  .keybox { font: 500 14px/1.6 var(--mono); color: var(--brass); background: #1a1511; border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; word-break: break-all; }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; font-size: 13px; margin-top: 14px; }
+  .kv span { color: var(--muted); }
+  .close { position: absolute; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <div class="mark">LL<i>Meter</i></div>
+    <a class="nav on" href="#">Statement</a>
+    <a class="nav" href="#">Chat</a>
+    <a class="nav" href="#">Queue <span class="num" style="font-size:12px">2</span></a>
+    <a class="nav" href="#">Journal</a>
+    <div class="rule"></div>
+    <a class="nav" href="#">Models</a>
+    <a class="nav" href="#">Skills</a>
+    <a class="nav" href="#">Users &amp; keys</a>
+    <a class="nav" href="#">Settings</a>
+    <div class="grow"></div>
+    <div class="foot"><span class="live">●</span> Open on <b>:1234</b><br>Signed in as <b>root</b></div>
+  </aside>
+
+  <main>
+    <div class="eyebrow">Usage statement · Dec 12 – Dec 18, 2026</div>
+    <h1 class="sentence">Tokens used by <span class="pick" tabindex="0">everyone</span> on <span class="pick" tabindex="0">all models</span> over the <span class="pick" tabindex="0">last 7 days</span>.</h1>
+    <div class="tools"><span class="btn">Refresh</span><span class="btn">Export CSV</span></div>
+
+    <div class="grid">
+      <section class="card">
+        <h2>By model <small>tokens</small></h2>
+        <div id="items"></div>
+        <div class="split" id="split"></div>
+        <div class="total"><span>Total metered</span><b class="num" id="total" style="font-family:var(--serif)"></b></div>
+      </section>
+      <section class="card tally">
+        <h2>Daily tally <small>input | output</small></h2>
+        <div id="days"></div>
+        <div class="now"><div class="eyebrow" style="margin-bottom:6px">Running now</div><div id="now"></div></div>
+      </section>
+    </div>
+
+    <section class="card journal">
+      <h2>Journal <small>latest requests</small></h2>
+      <div class="jr h"><span>Time</span><span>Who</span><span>Model</span><span class="r">Tokens</span><span>Result</span></div>
+      <div id="journal"></div>
+    </section>
+  </main>
+</div>
+
+<div class="scrim">
+  <div class="ticket" role="dialog" aria-modal="true" aria-labelledby="tk-t">
+    <div class="stub-main">
+      <div class="eyebrow">API key issued</div>
+      <h3 id="tk-t">Keep this one safe.</h3>
+      <p>It is shown once. LLMeter keeps a hash, so a lost key can only be replaced, not recovered.</p>
+      <div class="keybox" id="k"></div>
+      <div class="kv"><span>Issued to</span>alice<span>For</span>Claude Code<span>Send as</span><code style="font:12px var(--mono)">Authorization: Bearer &lt;key&gt;</code></div>
+    </div>
+    <div class="stub-side">
+      <div><div class="eyebrow">Prefix</div><div style="font:34px/1 var(--serif);margin-top:6px">7c1e</div></div>
+      <div style="display:grid;gap:8px;width:100%"><span class="btn brass" style="justify-content:center">Copy key</span><span class="btn" style="justify-content:center">Done</span></div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const M = MOCK, $ = (id) => document.getElementById(id);
+  const C = ['var(--m0)', 'var(--m1)', 'var(--m2)'];
+  $('items').innerHTML = M.models.map((m, i) => `<div class="item"><div><div class="nm"><span class="sw" style="background:${C[i]}"></span>${m.name}</div><small>${m.fmt} · ${fmt(m.requests)} req</small></div><span class="lead"></span><span class="num">${fmt(m.tokens)}</span></div>`).join('');
+  $('split').innerHTML = [['Input', fmt(M.totals.input)], ['Output', fmt(M.totals.output)], ['Requests', fmt(M.totals.requests)]].map(([l, v]) => `<div>${l}<b>${v}</b></div>`).join('');
+  $('total').textContent = fmt(M.totals.tokens);
+  const max = Math.max(...M.perDay.map((d) => d[0] + d[1]));
+  $('days').innerHTML = M.perDay.map(([i, o], k) => `<div class="day ${i + o === max ? 'peak' : ''}"><span>${M.days[k]}</span><div class="bar"><i style="width:${i / max * 100}%;background:var(--m0)"></i><i style="width:${o / max * 100}%;background:var(--m1)"></i></div><span class="num" style="text-align:right">${i + o}k</span></div>`).join('');
+  $('now').innerHTML = M.loaded.map((m) => `<div class="r"><span>${m.name}</span><em>${m.state === 'Idle' ? 'idle' : 'answering · ' + m.waiting + ' waiting'}</em></div>`).join('');
+  $('journal').innerHTML = M.recent.map((q) => `<div class="jr"><span class="num" style="color:var(--muted)">${q.time}</span><span>${q.user} <span style="color:var(--muted)">· ${q.key}</span></span><span>${q.model}</span><span class="num r">${fmt(q.tokens)}</span><span class="${q.status === 'ok' ? 'ok' : q.status === 'stopped' ? 'warn' : 'err'}">${q.status === 'ok' ? 'Done' : q.status === 'stopped' ? 'Stopped by user' : 'Refused · queue full'}</span></div>`).join('');
+  $('k').textContent = M.key;
+  showDialogFromQuery();
+</script>
+</body>
+</html>

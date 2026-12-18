@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LLMeter · Direction B · Native</title>
+<script src="data.js"></script>
+<style>
+  :root {
+    --bg: #0f1220; --side: rgba(26, 30, 52, .72); --panel: #171b2d; --panel-2: #1d2238; --line: #272c46; --line-hi: #343a5a;
+    --text: #eceef6; --muted: #a3a9c2; --accent: #8e8cff; --accent-dim: rgba(142,140,255,.16);
+    --m0: #8e8cff; --m1: #4fd1c5; --m2: #f2a65a; --ok: #6ee7a8; --warn: #f2c35a; --err: #ff8a8a;
+    --sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif;
+    --display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Helvetica Neue', sans-serif;
+    --mono: ui-monospace, 'SF Mono', Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; color: var(--text); font: 14px/1.45 var(--sans); background: radial-gradient(1200px 600px at 70% -10%, #1b2150 0%, transparent 60%), var(--bg); }
+  .app { display: grid; grid-template-columns: 228px 1fr; height: 100vh; }
+  :focus-visible { outline: 3px solid rgba(142,140,255,.6); outline-offset: 2px; }
+  .num { font-variant-numeric: tabular-nums; }
+
+  aside { background: var(--side); backdrop-filter: blur(30px) saturate(1.4); border-right: 1px solid rgba(255,255,255,.06); padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; }
+  .lights { display: flex; gap: 8px; padding: 2px 8px 18px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; background: #3a3f5c; }
+  .sec { font-size: 12px; font-weight: 600; color: var(--muted); padding: 12px 10px 4px; }
+  .nav { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 7px; color: var(--text); text-decoration: none; min-height: 30px; }
+  .nav svg { width: 16px; height: 16px; stroke: var(--accent); fill: none; stroke-width: 1.6; }
+  .nav.on { background: rgba(142,140,255,.22); }
+  .grow { flex: 1; }
+  .me { display: flex; align-items: center; gap: 10px; padding: 10px; border-top: 1px solid rgba(255,255,255,.06); margin-top: 8px; }
+  .avatar { width: 30px; height: 30px; border-radius: 50%; background: linear-gradient(135deg, #8e8cff, #4fd1c5); display: grid; place-items: center; font-weight: 700; color: #11132a; }
+  .me small { display: block; color: var(--muted); font-size: 12px; }
+  .srv { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 13px; color: var(--muted); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+
+  main { overflow: auto; }
+  .toolbar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px; padding: 12px 28px; background: rgba(15,18,32,.8); backdrop-filter: blur(20px); border-bottom: 1px solid var(--line); }
+  .toolbar h1 { margin: 0 auto 0 0; font: 700 15px var(--display); }
+  .seg { display: inline-flex; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
+  .seg span { padding: 3px 12px; border-radius: 6px; font-size: 13px; color: var(--muted); }
+  .seg .on { background: #3a3f63; color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.4); }
+  .pop { height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line); font-size: 13px; }
+  .pop::after { content: '⌄'; color: var(--muted); margin-top: -5px; }
+  .icon-btn { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); }
+
+  .content { padding: 26px 28px 32px; }
+  .headline { font: 700 34px/1.1 var(--display); letter-spacing: -.02em; margin: 0; }
+  .headline em { font-style: normal; color: var(--accent); }
+  .sub { color: var(--muted); margin: 8px 0 0; font-size: 15px; }
+  .sub b { color: var(--text); font-weight: 600; }
+
+  /* signature: mirrored token stream */
+  .stream { margin-top: 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px 10px; }
+  .stream-top { display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: var(--muted); }
+  .key { display: flex; gap: 16px; }
+  .key i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  svg text { font: 12px var(--sans); fill: var(--muted); }
+  .facts { display: flex; gap: 0; border-top: 1px solid var(--line); margin-top: 8px; }
+  .fact { flex: 1; padding: 12px 0 4px; }
+  .fact + .fact { border-left: 1px solid var(--line); padding-left: 16px; }
+  .fact span { color: var(--muted); font-size: 12px; }
+  .fact b { display: block; font: 600 18px var(--display); margin-top: 2px; }
+
+  .cols { display: grid; grid-template-columns: 1fr 1.35fr; gap: 16px; margin-top: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; }
+  .card h2 { margin: 0 0 10px; font: 600 15px var(--display); display: flex; justify-content: space-between; align-items: center; }
+  .card h2 a { font: 500 13px var(--sans); color: var(--accent); text-decoration: none; }
+  .lm { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .lm:first-of-type { border-top: 0; }
+  .ring { width: 36px; height: 36px; flex: none; }
+  .lm b { font-weight: 600; font-size: 13px; display: block; }
+  .lm small { color: var(--muted); font-size: 12px; }
+  .pill { margin-left: auto; font-size: 12px; padding: 2px 9px; border-radius: 99px; background: var(--accent-dim); color: #c9c8ff; }
+  .pill.idle { background: #252a44; color: var(--muted); }
+  .req { display: grid; grid-template-columns: 64px 1fr auto; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
+  .req:first-of-type { border-top: 0; }
+  .req .t { color: var(--muted); font-family: var(--mono); font-size: 12px; }
+  .req small { color: var(--muted); display: block; font-size: 12px; }
+  .badge { font-size: 12px; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .err { color: var(--err); }
+
+  /* dialog as a macOS sheet */
+  .scrim { position: fixed; inset: 0; background: rgba(8,10,20,.45); display: none; justify-content: center; align-items: flex-start; }
+  .dialog-open .scrim { display: flex; }
+  .sheet { margin-top: 53px; margin-left: 228px; width: 520px; background: #20253d; border: 1px solid var(--line-hi); border-top: 0; border-radius: 0 0 14px 14px; box-shadow: 0 24px 60px rgba(0,0,0,.55); padding: 22px 24px 18px; }
+  .sheet-icon { width: 44px; height: 44px; border-radius: 12px; background: linear-gradient(135deg, #8e8cff, #4fd1c5); display: grid; place-items: center; color: #11132a; font-size: 22px; font-weight: 800; }
+  .sheet h3 { font: 700 17px var(--display); margin: 12px 0 4px; }
+  .sheet p { margin: 0; color: var(--muted); }
+  .field { display: flex; align-items: center; gap: 8px; margin: 16px 0 12px; padding: 4px 4px 4px 12px; background: #141829; border: 1px solid var(--line-hi); border-radius: 10px; }
+  .field code { flex: 1; font: 13px var(--mono); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .btn { height: 30px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line-hi); background: #2b3150; color: var(--text); font: 500 13px var(--sans); display: inline-flex; align-items: center; }
+  .btn.primary { background: var(--accent); color: #11132a; border-color: transparent; font-weight: 600; }
+  .btn[aria-disabled=true] { opacity: .45; }
+  .meta { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 13px; padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .meta span { color: var(--muted); }
+  .check { display: flex; gap: 8px; align-items: center; margin: 14px 0; font-size: 13px; }
+  .check i { width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--line-hi); background: #141829; }
+  .acts { display: flex; justify-content: flex-end; gap: 8px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="sec">Use</div>
+    <a class="nav on" href="#"><svg viewBox="0 0 16 16"><path d="M1 12c3-6 5 2 7-3s4-6 7-4"/></svg>Overview</a>
+    <a class="nav" href="#"><svg viewBox="0 0 16 16"><path d="M2 3h12v8H6l-4 3z"/></svg>Chat</a>
+    <a class="nav" href="#"><svg viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h6"/></svg>Queue</a>
+    <a class="nav" href="#"><svg viewBox="0 0 16 16"><path d="M3 2h10v12H3zM6 6h4M6 9h4"/></svg>Logs</a>
+    <div class="sec">Manage</div>
+    <a class="nav" href="#"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="4" rx="1"/><rect x="2" y="9" width="12" height="4" rx="1"/></svg>Models</a>
+    <a class="nav" href="#"><svg viewBox="0 0 16 16"><path d="M4 2h8v12l-4-3-4 3z"/></svg>Skills</a>
+    <a class="nav" href="#"><svg viewBox="0 0 16 16"><circle cx="6" cy="6" r="3"/><path d="M1 14c1-3 9-3 10 0"/></svg>Users &amp; keys</a>
+    <div class="grow"></div>
+    <div class="srv"><span class="dot"></span>Serving on 127.0.0.1:1234</div>
+    <div class="me"><div class="avatar">R</div><div>root<small>Administrator</small></div></div>
+  </aside>
+
+  <main>
+    <div class="toolbar">
+      <h1>Overview</h1>
+      <span class="seg"><span>Today</span><span class="on">Week</span><span>Month</span><span>Custom…</span></span>
+      <span class="pop">Everyone</span>
+      <span class="pop">All models</span>
+      <span class="icon-btn" role="button" aria-label="Export CSV">⤓</span>
+    </div>
+    <div class="content">
+      <h2 class="headline"><em id="total"></em> tokens this week</h2>
+      <p class="sub">62% went to <b>qwen3-30b-a3b-instruct</b>. Busiest day was Thursday, Dec 17.</p>
+
+      <section class="stream" aria-label="Tokens per day by model">
+        <div class="stream-top"><span>Output above the line · input below</span><span class="key" id="key"></span></div>
+        <svg id="chart" viewBox="0 0 980 230" width="100%" role="img" aria-label="Tokens per day, Dec 12 to Dec 18"></svg>
+        <div class="facts" id="facts"></div>
+      </section>
+
+      <div class="cols">
+        <section class="card"><h2>Loaded now <a href="#">Load a model</a></h2><div id="loaded"></div></section>
+        <section class="card"><h2>Latest requests <a href="#">All logs</a></h2><div id="recent"></div></section>
+      </div>
+    </div>
+  </main>
+</div>
+
+<div class="scrim">
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sh-t">
+    <div class="sheet-icon">⌘</div>
+    <h3 id="sh-t">Your new API key</h3>
+    <p>This is the only time you can see it. LLMeter stores a hash, not the key.</p>
+    <div class="field"><code id="k"></code><span class="btn primary">Copy</span></div>
+    <div class="meta"><span>Name</span>Claude Code<span>Owner</span>alice<span>Use it as</span><code style="font:12px var(--mono)">Authorization: Bearer &lt;key&gt;</code></div>
+    <div class="check"><i></i>I've stored this key somewhere safe</div>
+    <div class="acts"><span class="btn primary" aria-disabled="true">Done</span></div>
+  </div>
+</div>
+
+<script>
+  const M = MOCK, $ = (id) => document.getElementById(id);
+  $('total').textContent = (M.totals.tokens / 1e6).toFixed(2) + ' million';
+  const C = ['#8e8cff', '#4fd1c5', '#f2a65a'];
+  $('key').innerHTML = M.models.map((m, i) => `<span><i style="background:${C[i]}"></i>${m.name.split('-').slice(0, 2).join('-')}</span>`).join('');
+  // split each day across models by share (mock), draw mirrored stacked smooth areas
+  const share = M.models.map((m) => m.tokens / M.totals.tokens);
+  const W = 980, H = 230, mid = 120, x0 = 30, step = (W - x0 - 20) / 6, sc = 0.36;
+  const xs = M.perDay.map((_, i) => x0 + i * step);
+  const curve = (pts) => pts.map((p, i) => i === 0 ? `M${p[0]},${p[1]}` : `C${(pts[i - 1][0] + p[0]) / 2},${pts[i - 1][1]} ${(pts[i - 1][0] + p[0]) / 2},${p[1]} ${p[0]},${p[1]}`).join(' ');
+  let svg = `<line x1="${x0}" x2="${W - 20}" y1="${mid}" y2="${mid}" stroke="#343a5a"/>`;
+  [0, 1].forEach((side) => {
+    let base = M.perDay.map(() => 0);
+    share.forEach((s, mi) => {
+      const top = M.perDay.map((d, i) => base[i] + d[side === 0 ? 1 : 0] * s);
+      const y = (v) => side === 0 ? mid - v * sc : mid + v * sc;
+      const up = xs.map((x, i) => [x, y(top[i])]), dn = xs.map((x, i) => [x, y(base[i])]).reverse();
+      svg += `<path d="${curve(up)} L${dn[0][0]},${dn[0][1]} ${curve(dn).slice(1)} Z" fill="${C[mi]}" fill-opacity="${side === 0 ? .9 : .45}"/>`;
+      base = top;
+    });
+  });
+  svg += M.days.map((d, i) => `<text x="${xs[i]}" y="${H - 2}" text-anchor="middle">${['Sat','Sun','Mon','Tue','Wed','Thu','Fri'][i]} ${d.slice(4)}</text>`).join('');
+  $('chart').innerHTML = svg;
+  $('facts').innerHTML = [['Requests', fmt(M.totals.requests)], ['Input', fmtK(M.totals.input)], ['Output', fmtK(M.totals.output)], ['Average speed', M.totals.avgTps + ' tok/s'], ['Served from cache', M.totals.cachedPct + '%']].map(([l, v]) => `<div class="fact"><span>${l}</span><b class="num">${v}</b></div>`).join('');
+  const ring = (p, c) => `<svg class="ring" viewBox="0 0 36 36"><circle cx="18" cy="18" r="15" fill="none" stroke="#272c46" stroke-width="4"/><circle cx="18" cy="18" r="15" fill="none" stroke="${c}" stroke-width="4" stroke-linecap="round" stroke-dasharray="${p * 94} 94" transform="rotate(-90 18 18)"/></svg>`;
+  $('loaded').innerHTML = M.loaded.map((m, i) => `<div class="lm">${ring(m.state === 'Idle' ? 0.02 : 0.75, C[i])}<div><b>${m.name}</b><small>${m.ram} · ${m.waiting ? m.waiting + ' waiting' : 'no queue'}</small></div><span class="pill ${m.state === 'Idle' ? 'idle' : ''}">${m.state}</span></div>`).join('');
+  $('recent').innerHTML = M.recent.slice(0, 4).map((q) => `<div class="req"><span class="t">${q.time.slice(0, 5)}</span><div>${q.user} via ${q.key}<small>${q.model} · ${fmt(q.tokens)} tokens</small></div><span class="badge ${q.status === 'ok' ? 'ok' : q.status === 'stopped' ? 'warn' : 'err'}">${q.status === 'ok' ? 'Done' : q.status === 'stopped' ? 'Stopped' : 'Refused'}</span></div>`).join('');
+  $('k').textContent = M.key;
+  showDialogFromQuery();
+</script>
+</body>
+</html>
