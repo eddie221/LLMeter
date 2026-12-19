@@ -203,12 +203,23 @@ export function fileBaseName(path: string) {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
+/**
+ * GGUFs in a model repo that cannot run on their own: speculative-decoding drafters (DFlash,
+ * EAGLE, MTP heads, draft models), LoRA adapters and imatrix data. They are left out of the
+ * download options so every option is a complete model.
+ */
+export function isAuxiliaryGguf(fileName: string) {
+  const base = (fileName.split('/').pop() ?? fileName).toLowerCase();
+  return /(^|[-_. ])(dflash\d*|draft(er)?|eagle\d*|mtp|medusa|lora|adapter|imatrix)([-_. ]|$)/.test(base)
+    || /(^|\/)(dflash|draft|drafter|eagle\d*|mtp)(\/|$)/i.test(fileName);
+}
+
 export function huggingFaceGgufFiles(model: HuggingFaceModel) {
   const files = (model.siblings ?? [])
     .map(file => ({ name: file.rfilename ?? '', size: file.size ?? file.lfs?.size ?? null }))
     .filter(file => {
       const lower = file.name.toLowerCase();
-      return lower.endsWith('.gguf') && !lower.endsWith('.part') && !lower.includes('.part.') && !lower.includes('mmproj');
+      return lower.endsWith('.gguf') && !lower.endsWith('.part') && !lower.includes('.part.') && !lower.includes('mmproj') && !isAuxiliaryGguf(file.name);
     });
   const grouped = new Map<string, HfDownloadOption>();
   for (const file of files) {
