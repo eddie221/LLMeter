@@ -1699,6 +1699,17 @@ fn dashboard(
 }
 
 #[tauri::command]
+#[tracing::instrument(skip_all, fields(requester_user_id))]
+fn usage_detail(
+    state: State<'_, AppState>,
+    requester_user_id: i64,
+    requester_role: String,
+    filter: UsageDetailFilter,
+) -> Result<UsageDetail, String> {
+    state.db.usage_detail(requester_user_id, &requester_role, filter)
+}
+
+#[tauri::command]
 fn get_system_memory() -> serde_json::Value {
     use sysinfo::System;
     let mut sys = System::new();
@@ -1866,6 +1877,7 @@ pub fn run() {
             list_logs,
             queue_status,
             dashboard,
+            usage_detail,
             chat,
             get_system_memory,
             cancel_download,

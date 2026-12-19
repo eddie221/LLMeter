@@ -150,6 +150,10 @@ const webCommands: Record<string, (a: Args) => Promise<unknown>> = {
   dashboard: a => get(`/web/dashboard${query({
     scope: a?.scope, start_ts: a?.startTs, end_ts: a?.endTs, filter_user_id: a?.filterUserId, filter_model: a?.filterModel,
   })}`),
+  usage_detail: a => get(`/web/usage-detail${query({
+    scope: a?.filter?.scope, start_ts: a?.filter?.start_ts, end_ts: a?.filter?.end_ts, filter_user_id: a?.filter?.filter_user_id,
+    models: (a?.filter?.models ?? []).join('\n') || undefined, search: a?.filter?.search || undefined,
+  })}`),
   list_logs: a => get(`/web/logs${query({ search: a?.search })}`),
   queue_status: a => get(`/web/queue${query({ scope: a?.scope })}`),
   list_users: async () => (await get('/web/admin').catch(() => ({ users: [] }))).users,

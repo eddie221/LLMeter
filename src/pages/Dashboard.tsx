@@ -29,6 +29,8 @@ import { modelChartColors } from '../constants';
 import { Header, ErrorCard, NoMatches, TableControls } from '../components/common';
 import { Bi } from '../components/Bi';
 import { useTableState } from '../hooks/useTableState';
+import { UsageDetailModal } from './UsageDetail';
+import type { UsageDetailFocus } from './UsageDetail';
 import { InferenceParamsPanel } from '../components/InferenceParams';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
@@ -288,9 +290,9 @@ export function Metric({ label, value, tone = 'blue', values = [] }: { label: st
   return <Card withBorder className={`metricCard metric-${tone}`}><Text c="dimmed" size="sm">{label}</Text><Title>{value.toLocaleString()}</Title><MetricSparkline values={values} tone={tone} /></Card>;
 }
 
-type DonutSlice = { label: string; value: number; color: string };
+export type DonutSlice = { label: string; value: number; color: string };
 
-function buildSlices(items: { label: string; value: number }[], maxSlices = 5): DonutSlice[] {
+export function buildSlices(items: { label: string; value: number }[], maxSlices = 5): DonutSlice[] {
   const sorted = items.filter(item => item.value > 0).sort((a, b) => b.value - a.value);
   const head = sorted.slice(0, maxSlices);
   const rest = sorted.slice(maxSlices).reduce((sum, item) => sum + item.value, 0);
@@ -298,7 +300,17 @@ function buildSlices(items: { label: string; value: number }[], maxSlices = 5): 
   return all.map((item, index) => ({ ...item, color: modelChartColors[index % modelChartColors.length] }));
 }
 
-export function DonutCard({ title, subtitle, slices, unit = '' }: { title: string; subtitle: string; slices: DonutSlice[]; unit?: string }) {
+export function DonutCard({ title, subtitle, slices, unit = '', onOpen, onSelect, selected = [] }: {
+  title: string;
+  subtitle: string;
+  slices: DonutSlice[];
+  unit?: string;
+  /** Shows a Details button in the card header. */
+  onOpen?: () => void;
+  /** Makes legend rows buttons (e.g. to filter by that model). */
+  onSelect?: (label: string) => void;
+  selected?: string[];
+}) {
   const [active, setActive] = useState<number | null>(null);
   const total = slices.reduce((sum, slice) => sum + slice.value, 0);
   const size = 200;
@@ -316,8 +328,13 @@ export function DonutCard({ title, subtitle, slices, unit = '' }: { title: strin
   let offset = 0;
   return (
     <Card withBorder className="donutCard">
-      <Text component="h2" className="lbl cardTitle">{title}</Text>
-      <Text className="panelSub">{subtitle}</Text>
+      <div className="donutHeader">
+        <div>
+          <Text component="h2" className="lbl cardTitle">{title}</Text>
+          <Text className="panelSub">{subtitle}</Text>
+        </div>
+        {onOpen ? <Button size="compact-sm" variant="default" className="donutDetailsButton" leftSection={<Bi name="arrows-angle-expand" />} onClick={onOpen} aria-label={`Open ${title.toLowerCase()} details`}>Details</Button> : null}
+      </div>
       <div className="donutWrap">
         <svg viewBox={`0 0 ${size} ${size}`} className="donutSvg" role="img" aria-label={title}>
           {ticks}
@@ -338,13 +355,20 @@ export function DonutCard({ title, subtitle, slices, unit = '' }: { title: strin
         </div>
       </div>
       <div className="donutLegend well">
-        {slices.length === 0 ? <Text size="sm" c="dimmed">No usage in this range.</Text> : slices.map((slice, index) => (
-          <div key={slice.label} className={active === index ? 'donutLegendRow active' : 'donutLegendRow'} onMouseEnter={() => setActive(index)} onMouseLeave={() => setActive(null)}>
+        {slices.length === 0 ? <Text size="sm" c="dimmed">No usage in this range.</Text> : slices.map((slice, index) => {
+          const selectable = Boolean(onSelect) && slice.label !== 'Other';
+          const picked = selected.includes(slice.label);
+          const className = ['donutLegendRow', active === index ? 'active' : '', selectable ? 'selectable' : '', picked ? 'picked' : ''].filter(Boolean).join(' ');
+          const content = <>
             <span className="legendSwatch" style={{ background: slice.color }} />
             <span className="donutLegendName" title={slice.label}>{slice.label}</span>
+            {picked ? <Bi name="funnel-fill" className="donutLegendPicked" /> : null}
             <span className="donutLegendValue num">{formatCompact(slice.value)}{unit}</span>
-          </div>
-        ))}
+          </>;
+          return selectable
+            ? <button key={slice.label} type="button" className={className} aria-pressed={picked} onClick={() => onSelect?.(slice.label)} onMouseEnter={() => setActive(index)} onMouseLeave={() => setActive(null)} onFocus={() => setActive(index)} onBlur={() => setActive(null)}>{content}</button>
+            : <div key={slice.label} className={className} onMouseEnter={() => setActive(index)} onMouseLeave={() => setActive(null)}>{content}</div>;
+        })}
       </div>
     </Card>
   );
@@ -489,6 +513,7 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
   const [filterUserId, setFilterUserId] = useState<string | null>(null);
   const [filterModel, setFilterModel] = useState<string | null>(null);
   const [chartTab, setChartTab] = useState<TrendMetric | 'by_model'>('total_tokens');
+  const [detailFocus, setDetailFocus] = useState<UsageDetailFocus | null>(null);
   const { startTs, endTs } = getTimeWindow(timeRange, customStart, customEnd);
   const { data: users } = useAsyncData<UserAccount[]>(
     () => currentUser.role === 'admin' ? invoke('list_users', { requesterRole: currentUser.role }) : Promise.resolve([]),
@@ -624,10 +649,18 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
       <LoadedModelsCard models={queue.data?.models ?? null} />
     </div>
     <SimpleGrid className="metricRail" cols={{ base: 1, sm: 3 }}>
-      <DonutCard title="Requests by model" subtitle={rangeText} slices={requestSlices} />
-      <DonutCard title="Tokens by model" subtitle={rangeText} slices={tokenSlices} />
-      <DonutCard title="Input vs output" subtitle={rangeText} slices={ioSlices} />
+      <DonutCard title="Requests by model" subtitle={rangeText} slices={requestSlices} onOpen={() => setDetailFocus('requests')} />
+      <DonutCard title="Tokens by model" subtitle={rangeText} slices={tokenSlices} onOpen={() => setDetailFocus('tokens')} />
+      <DonutCard title="Input vs output" subtitle={rangeText} slices={ioSlices} onOpen={() => setDetailFocus('io')} />
     </SimpleGrid>
+    <UsageDetailModal
+      opened={detailFocus !== null}
+      onClose={() => setDetailFocus(null)}
+      currentUser={currentUser}
+      users={users ?? []}
+      focus={detailFocus ?? 'tokens'}
+      initial={{ scope, filterUserId, model: filterModel, timeRange, customStart, customEnd }}
+    />
     <Card withBorder className="dailyUsagePanel">
       <Group justify="space-between" align="center" className="dailyUsageHeader">
         <div className="chartTabs">

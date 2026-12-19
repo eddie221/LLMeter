@@ -332,6 +332,61 @@ pub struct TokenUsagePoint {
     pub requests: i64,
 }
 
+/// Filters for the Overview "Usage detail" view. Empty `models` means every model.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UsageDetailFilter {
+    pub scope: Option<String>,
+    pub start_ts: Option<i64>,
+    pub end_ts: Option<i64>,
+    pub filter_user_id: Option<i64>,
+    #[serde(default)]
+    pub models: Vec<String>,
+    pub search: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageDetailModel {
+    pub model: String,
+    pub requests: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub errors: i64,
+    pub avg_tokens_per_second: Option<f64>,
+    pub last_used: i64,
+}
+
+/// One request row of the detail view, without prompt or reply text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageDetailRequest {
+    pub id: i64,
+    pub created_at: i64,
+    pub model: String,
+    pub user_id: i64,
+    pub username: Option<String>,
+    pub display_name: Option<String>,
+    pub endpoint: String,
+    pub api_key_prefix: String,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub status_code: i64,
+    pub tokens_per_second: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageDetail {
+    pub request_count: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub error_count: i64,
+    pub avg_tokens_per_second: Option<f64>,
+    /// Every model in range (before the model filter), so the picker can list them.
+    pub available_models: Vec<String>,
+    pub model_usage: Vec<UsageDetailModel>,
+    pub daily_usage: Vec<TokenUsagePoint>,
+    /// Newest first, at most `USAGE_DETAIL_ROW_LIMIT` rows; `request_count` is the full count.
+    pub requests: Vec<UsageDetailRequest>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelDailyUsagePoint {
     pub day: String,

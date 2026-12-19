@@ -12,6 +12,7 @@
 
 ## Unreleased
 
+- Added a Details button to each Overview donut panel. It opens a "Usage detail" view with its own filters (whose usage, any set of models, time range with custom dates, and a search over prompt, reply, user, API key and endpoint), readouts (requests, tokens, tokens per request, average speed, errors), the three donuts (click a model to filter), a daily trend, a sortable per-model table and the matching requests, plus CSV export. Backed by `usage_detail` / `GET /web/usage-detail`.
 - Fixed MLX models that mlx-lm cannot load (for example an unsupported architecture such as `qwen4_moe`) being reported as loaded. mlx-lm answers `/health` even after its loading thread dies, so the load now waits for a one-token warmup request and fails with mlx-lm's own error instead of leaving chats hanging with the GPU idle.
 - Restyled the whole app in the "Instrument" look: graphite panels, amber accent with cyan and violet for data, IBM Plex Sans/Mono and Barlow Condensed for labels, bundled with the app (no network fonts). The theme lives in `src/theme/index.ts`; colors stay in `src/styles/base.css`.
 - Reworked the Overview: one filter bar (who, model, range), an odometer for total tokens with input/output/request readouts, a Loaded models card with running/queued slots, and the three donut panels (requests by model, tokens by model, input vs output) restyled. Export CSV moved to the page header.

@@ -128,6 +128,7 @@ impl ServerManager {
             .route("/web/login", post(web_login))
             .route("/web/dashboard", get(web_dashboard_data))
             .route("/web/logs", get(web_logs))
+            .route("/web/usage-detail", get(web_usage_detail))
             .route("/web/queue", get(web_queue))
             .route("/web/server", get(web_server_state))
             .route("/web/admin/server/start", post(web_admin_start_server))
@@ -215,6 +216,17 @@ impl ServerManager {
 
 #[derive(Debug, Deserialize)]
 struct LogsQuery {
+    search: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UsageDetailQuery {
+    scope: Option<String>,
+    start_ts: Option<i64>,
+    end_ts: Option<i64>,
+    filter_user_id: Option<i64>,
+    /// Model names separated by newlines; empty means every model.
+    models: Option<String>,
     search: Option<String>,
 }
 
@@ -448,6 +460,43 @@ async fn web_dashboard_data(
         query.filter_model,
     ) {
         Ok(summary) => Json(summary).into_response(),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    }
+}
+
+async fn web_usage_detail(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Query(query): Query<UsageDetailQuery>,
+) -> Response {
+    let auth = match authorize(&state.db, &headers) {
+        Ok(Some(auth)) => auth,
+        Ok(None) => {
+            return api_error(
+                StatusCode::UNAUTHORIZED,
+                "Enter a valid API key to view usage details.",
+            )
+        }
+        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    };
+    let filter = crate::types::UsageDetailFilter {
+        scope: query.scope,
+        start_ts: query.start_ts,
+        end_ts: query.end_ts,
+        filter_user_id: query.filter_user_id,
+        models: query
+            .models
+            .unwrap_or_default()
+            .split('\n')
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(String::from)
+            .collect(),
+        search: query.search,
+    };
+    // `usage_detail` ignores filter_user_id and scope widening for non-admins.
+    match state.db.usage_detail(auth.user_id, &auth.role, filter) {
+        Ok(detail) => Json(detail).into_response(),
         Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
     }
 }
