@@ -4,13 +4,14 @@ import { Bi } from './Bi';
 import type React from 'react';
 import { shownNumberOptions } from '../constants';
 import { invoke, isWeb } from '../lib/backend';
+import type { TableFilterControl } from '../hooks/useTableState';
 
 function TablePager({ page, totalPages, onPageChange }: { page: number; totalPages: number; onPageChange: (page: number) => void }) {
   return (
-    <Group justify="end" gap="sm" className="tablePager">
-      <Button size="xs" variant="light" disabled={page <= 0} onClick={() => onPageChange(page - 1)}>Previous</Button>
-      <Text size="sm" c="dimmed">Page {page + 1} / {totalPages}</Text>
-      <Button size="xs" variant="light" disabled={page >= totalPages - 1} onClick={() => onPageChange(page + 1)}>Next</Button>
+    <Group justify="end" gap="sm" wrap="nowrap" className="tablePager">
+      <Button size="xs" variant="light" disabled={page <= 0} onClick={() => onPageChange(page - 1)} leftSection={<Bi name="chevron-left" />}>Previous</Button>
+      <Text size="sm" c="dimmed" aria-live="polite">Page {page + 1} / {totalPages}</Text>
+      <Button size="xs" variant="light" disabled={page >= totalPages - 1} onClick={() => onPageChange(page + 1)} rightSection={<Bi name="chevron-right" />}>Next</Button>
     </Group>
   );
 }
@@ -25,17 +26,43 @@ type TableControlsProps = {
   search?: string;
   onSearchChange?: (value: string) => void;
   searchPlaceholder?: string;
+  /** Pick-one column filters, drawn before the search box. */
+  filters?: TableFilterControl[];
+  onFilterChange?: (key: string, value: string | null) => void;
+  /** Shown as a "Clear" button while a filter or search is active. */
+  onClearFilters?: () => void;
   /** Row counts; when both are given and differ, "x of y" is shown next to the pager. */
   total?: number;
   matched?: number;
   children?: React.ReactNode;
 };
 
-export function TableControls({ shown, onShownChange, page, totalPages, onPageChange, search, onSearchChange, searchPlaceholder = 'Search', total, matched, children }: TableControlsProps) {
+/**
+ * Filters, search, rows-per-page and Previous / Next for a table.
+ * Every table shows the pager, even with one page, so the controls look the same everywhere.
+ */
+export function TableControls({ shown, onShownChange, page, totalPages, onPageChange, search, onSearchChange, searchPlaceholder = 'Search', filters, onFilterChange, onClearFilters, total, matched, children }: TableControlsProps) {
   const filtered = total !== undefined && matched !== undefined && matched !== total;
   return (
     <Group align="end" gap="sm" className="tableControls">
       {children}
+      {filters && onFilterChange ? filters.map(filter => (
+        <Select
+          key={filter.key}
+          label={filter.label}
+          size="xs"
+          w={140}
+          className="tableFilter"
+          placeholder={filter.allLabel}
+          clearable
+          searchable={filter.options.length > 8}
+          nothingFoundMessage="No matches"
+          data={filter.options}
+          value={filter.value}
+          onChange={(value) => onFilterChange(filter.key, value)}
+          comboboxProps={{ withinPortal: true }}
+        />
+      )) : null}
       {onSearchChange ? (
         <TextInput
           label="Search"
@@ -43,21 +70,26 @@ export function TableControls({ shown, onShownChange, page, totalPages, onPageCh
           w={200}
           className="tableSearch"
           placeholder={searchPlaceholder}
+          leftSection={<Bi name="search" />}
           value={search ?? ''}
           onChange={(event) => onSearchChange(event.currentTarget.value)}
           rightSection={search ? <CloseButton size="sm" aria-label="Clear search" onClick={() => onSearchChange('')} /> : null}
         />
       ) : null}
-      {totalPages > 1 || shown !== '25' ? <Select label="Rows" size="xs" w={96} data={shownNumberOptions} value={shown} onChange={(value) => onShownChange(value ?? '25')} /> : null}
+      {onClearFilters ? <Button size="xs" variant="subtle" onClick={onClearFilters} leftSection={<Bi name="x-lg" />}>Clear</Button> : null}
+      <Select label="Rows" size="xs" w={80} data={shownNumberOptions} value={shown} allowDeselect={false} onChange={(value) => onShownChange(value ?? '25')} />
       {filtered ? <Text size="xs" c="dimmed" className="tableMatchCount">{matched} of {total}</Text> : null}
-      {totalPages > 1 ? <TablePager page={page} totalPages={totalPages} onPageChange={onPageChange} /> : null}
+      <TablePager page={page} totalPages={totalPages} onPageChange={onPageChange} />
     </Group>
   );
 }
 
-/** Shown under a table when a search matches nothing. */
-export function NoMatches({ search }: { search: string }) {
-  return <Text size="sm" c="dimmed" ta="center" py="md">No rows match “{search.trim()}”.</Text>;
+/** Shown under a table when a search or filter matches nothing. */
+export function NoMatches({ search, filtered = false }: { search: string; filtered?: boolean }) {
+  const query = search.trim();
+  if (query && filtered) return <Text size="sm" c="dimmed" ta="center" py="md">No rows match “{query}” with these filters.</Text>;
+  if (query) return <Text size="sm" c="dimmed" ta="center" py="md">No rows match “{query}”.</Text>;
+  return <Text size="sm" c="dimmed" ta="center" py="md">No rows match these filters.</Text>;
 }
 
 export function Header({ title, subtitle, onRefresh, actions }: { title: string; subtitle: string; onRefresh?: () => void; actions?: React.ReactNode }) {

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 
 import type { DashboardScope, RequestStatusFilter, TimeRange, UsageDetail, UsageDetailModel, UserAccount } from '../types';
 import { Bi } from '../components/Bi';
-import { ErrorCard, Segmented, TableControls } from '../components/common';
+import { ErrorCard, NoMatches, Segmented, TableControls } from '../components/common';
 import { timeRangeOptions } from '../constants';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { useTableState } from '../hooks/useTableState';
@@ -132,7 +132,14 @@ export function UsageDetailModal({ opened, onClose, currentUser, users, focus, i
     const cmp = typeof av === 'string' ? av.localeCompare(String(bv)) : av - (bv as number);
     return sort.desc ? -cmp : cmp;
   }), [modelUsage, sort]);
-  const requestTable = useTableState(data?.requests);
+  const modelTable = useTableState(sortedModels, (row) => row.model, {
+    defaultShown: '10',
+    filters: [
+      { key: 'errors', label: 'Errors', value: (row) => (row.errors > 0 ? 'yes' : 'no'), options: [{ value: 'yes', label: 'With errors' }, { value: 'no', label: 'No errors' }] },
+    ],
+  });
+  // Model, user, endpoint and status are filtered on the server (filter row below); search covers the loaded rows.
+  const requestTable = useTableState(data?.requests, (row) => `${row.model} ${userName(row)} ${row.endpoint} ${row.api_key_prefix} ${row.status_code}`);
   const rowFiltersActive = rowModel !== null || rowUser !== null || rowEndpoint !== null || rowStatus !== 'all';
   // A new filter shows its first page.
   const rowFilter = <T,>(set: (value: T) => void) => (value: T) => { set(value); requestTable.controls.onPageChange(0); };
@@ -307,9 +314,12 @@ export function UsageDetailModal({ opened, onClose, currentUser, users, focus, i
         </Card>
 
         <Card withBorder>
-          <Group justify="space-between" align="center">
-            <Text component="h2" className="lbl cardTitle">By model</Text>
-            <Text size="sm" c="dimmed">{modelUsage.length} model{modelUsage.length === 1 ? '' : 's'} · click a name to filter</Text>
+          <Group justify="space-between" align="end">
+            <div>
+              <Text component="h2" className="lbl cardTitle">By model</Text>
+              <Text size="sm" c="dimmed" mt={4}>{modelUsage.length} model{modelUsage.length === 1 ? '' : 's'} · click a name to filter</Text>
+            </div>
+            <TableControls {...modelTable.controls} searchPlaceholder="Model name…" />
           </Group>
           <Table.ScrollContainer minWidth={isPhone ? 0 : 980}>
             <Table mt="md" className="stackTable usageDetailTable">
@@ -328,7 +338,7 @@ export function UsageDetailModal({ opened, onClose, currentUser, users, focus, i
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>
-                {sortedModels.map(row => {
+                {modelTable.rows.map(row => {
                   const total = row.input_tokens + row.output_tokens;
                   const share = totalTokens > 0 ? total / totalTokens : 0;
                   const picked = models.includes(row.model);
@@ -355,6 +365,7 @@ export function UsageDetailModal({ opened, onClose, currentUser, users, focus, i
             </Table>
           </Table.ScrollContainer>
           {data && modelUsage.length === 0 ? <Text size="sm" c="dimmed" ta="center" py="md">No requests match these filters.</Text> : null}
+          {modelTable.noMatches ? <NoMatches search={modelTable.search} filtered={modelTable.filtersActive} /> : null}
         </Card>
 
         <Card withBorder>
@@ -369,7 +380,7 @@ export function UsageDetailModal({ opened, onClose, currentUser, users, focus, i
                     : `${(data?.request_count ?? 0).toLocaleString()} request${data?.request_count === 1 ? '' : 's'}`}
               </Text>
             </div>
-            <TableControls {...requestTable.controls} onSearchChange={undefined} />
+            <TableControls {...requestTable.controls} searchPlaceholder="Model, user, endpoint…" />
           </Group>
           <Group className="filterRail requestFilters" gap="sm" mt="md">
             <Select size="sm" w={220} aria-label="Filter requests by model" placeholder="All models" clearable searchable data={rowModelOptions} value={rowModel} onChange={rowFilter(setRowModel)} />
@@ -416,6 +427,7 @@ export function UsageDetailModal({ opened, onClose, currentUser, users, focus, i
             </Table>
           </Table.ScrollContainer>
           {data && data.requests.length === 0 ? <Text size="sm" c="dimmed" ta="center" py="md">{rowFiltersActive && data.request_count > 0 ? 'No requests match the table filters.' : 'No requests match these filters.'}</Text> : null}
+          {requestTable.noMatches ? <NoMatches search={requestTable.search} /> : null}
         </Card>
       </div>
 

@@ -114,9 +114,18 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
       setAdminDeleteTarget(null);
     }
   };
-  const usersTable = useTableState(users.data, (user) => `${user.id} ${user.username} ${user.display_name} ${user.role} ${user.enabled ? 'enabled' : 'disabled'}`);
+  const usersTable = useTableState(users.data, (user) => `${user.id} ${user.username} ${user.display_name} ${user.role} ${user.enabled ? 'enabled' : 'disabled'}`, {
+    filters: [
+      { key: 'role', label: 'Role', value: (user) => user.role, options: [{ value: 'admin', label: 'Admin' }, { value: 'user', label: 'User' }] },
+      { key: 'enabled', label: 'Enabled', value: (user) => (user.enabled ? 'yes' : 'no'), options: [{ value: 'yes', label: 'Enabled' }, { value: 'no', label: 'Disabled' }] },
+    ],
+  });
   const visibleUsers = usersTable.rows;
-  const apiKeysTable = useTableState(keys.data, (key) => `${key.id} ${key.username ?? ''} ${key.display_name ?? ''} ${key.label} ${key.key_prefix}`);
+  const apiKeysTable = useTableState(keys.data, (key) => `${key.id} ${key.username ?? ''} ${key.display_name ?? ''} ${key.label} ${key.key_prefix}`, {
+    filters: [
+      { key: 'user', label: 'User', value: (key) => key.username ?? `User ${key.user_id}`, allLabel: 'All users' },
+    ],
+  });
   const visibleApiKeys = apiKeysTable.rows;
   const adminDeleteTitle = adminDeleteTarget?.type === 'user' ? 'Delete user' : 'Delete API key';
   const adminDeleteDescription = adminDeleteTarget?.type === 'user'
@@ -193,7 +202,7 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
             })}</Table.Tbody>
           </Table>
         </Table.ScrollContainer>
-        {usersTable.noMatches ? <NoMatches search={usersTable.search} /> : null}
+        {usersTable.noMatches ? <NoMatches search={usersTable.search} filtered={usersTable.filtersActive} /> : null}
       </Card>
       <Card withBorder>
         <Group justify="space-between">
@@ -216,7 +225,7 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
           </Table>
         </Table.ScrollContainer>
         {keys.data && keys.data.length === 0 ? <Text size="sm" c="dimmed" ta="center" py="md">No API keys yet.</Text> : null}
-        {apiKeysTable.noMatches ? <NoMatches search={apiKeysTable.search} /> : null}
+        {apiKeysTable.noMatches ? <NoMatches search={apiKeysTable.search} filtered={apiKeysTable.filtersActive} /> : null}
       </Card>
       <ConfirmModal
         opened={Boolean(adminDeleteTarget)}

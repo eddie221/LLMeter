@@ -17,10 +17,10 @@ import {
 import React, { useState } from 'react';
 
 import type { RequestLogRecord, UserAccount } from '../types';
-import { EmptyState, ErrorCard, Header, TableControls } from '../components/common';
+import { EmptyState, ErrorCard, Header, NoMatches, TableControls } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
-import { paginateRows } from '../lib/pagination';
+import { useTableState } from '../hooks/useTableState';
 import { formatDate } from '../lib/format';
 
 const LOG_MODULE_PALETTE = ['#ffb547', '#5cc8e0', '#c49bff', '#7fd88f', '#ff8a6b', '#f2e05c', '#6f9cff', '#ff7ab8', '#b6e36a', '#4fd1b0'];
@@ -78,12 +78,18 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
   const isPhone = useIsCompact(PHONE_WIDTH);
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<RequestLogRecord | null>(null);
-  const [logsShown, setLogsShown] = useState('25');
-  const [logsPage, setLogsPage] = useState(0);
   const [visibleColumns, setVisibleColumns] = useState<string[]>(['time', 'userId', 'username', 'endpoint', 'model', 'key', 'tokens', 'cached', 'speed', 'status', 'details']);
   const { data, error, reload } = useAsyncData<RequestLogRecord[]>(() => invoke('list_logs', { search, requesterUserId: currentUser.id, requesterRole: currentUser.role }), [search, currentUser.id, currentUser.role]);
-  const logsPageData = paginateRows(data ?? [], logsPage, logsShown);
-  const visibleLogs = logsPageData.rows;
+  // The text search runs on the server (prompts and outputs are too big to ship); the column filters narrow what it returned.
+  const logsTable = useTableState(data, undefined, {
+    filters: [
+      { key: 'user', label: 'User', value: (log) => log.username ?? log.display_name ?? null, allLabel: 'All users' },
+      { key: 'model', label: 'Model', value: (log) => log.model, allLabel: 'All models' },
+      { key: 'endpoint', label: 'Endpoint', value: (log) => log.endpoint, allLabel: 'All endpoints' },
+      { key: 'status', label: 'Status', value: (log) => (log.status_code < 400 ? 'ok' : 'error'), options: [{ value: 'ok', label: 'OK' }, { value: 'error', label: 'Errors' }] },
+    ],
+  });
+  const visibleLogs = logsTable.rows;
   const hasColumn = (key: string) => visibleColumns.includes(key);
   const logColumnOptions = [
     { value: 'time', label: 'Time' },
@@ -103,7 +109,7 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
     <Header title="Logs" subtitle="Search prompts, outputs, token counts, and API key prefixes." onRefresh={reload} />
     {error ? <ErrorCard message={error} /> : null}
     <Group align="end">
-      <TextInput label="Search" placeholder="Prompt, output, model or key prefix" leftSection={<i className="bi bi-search" aria-hidden="true" />} value={search} onChange={(e) => { setSearch(e.currentTarget.value); setLogsPage(0); }} className="grow" />
+      <TextInput label="Search" placeholder="Prompt, output, model or key prefix" leftSection={<i className="bi bi-search" aria-hidden="true" />} value={search} onChange={(e) => { setSearch(e.currentTarget.value); logsTable.controls.onPageChange(0); }} className="grow" />
       <Menu closeOnItemClick={false} position="bottom-end" withinPortal>
         <Menu.Target>
           <Button variant="default" leftSection={<i className="bi bi-layout-three-columns" aria-hidden="true" />}>Columns {visibleColumns.length < logColumnOptions.length ? `(${visibleColumns.length}/${logColumnOptions.length})` : ''}</Button>
@@ -117,7 +123,9 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
           ))}
         </Menu.Dropdown>
       </Menu>
-      <TableControls shown={logsShown} onShownChange={(value) => { setLogsShown(value); setLogsPage(0); }} page={logsPageData.page} totalPages={logsPageData.totalPages} onPageChange={setLogsPage} />
+    </Group>
+    <Group justify="end">
+      <TableControls {...logsTable.controls} />
     </Group>
     <Card withBorder>
       <Table.ScrollContainer minWidth={isPhone ? 0 : 1120} type="native" className="logTableScroll">
@@ -150,7 +158,8 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
           </Table.Tr>)}</Table.Tbody>
         </Table>
 	      </Table.ScrollContainer>
-	      {visibleLogs.length === 0 ? <EmptyState title="No logs found" description={search.trim() ? 'Try a different search term, or clear the search box to see all logs.' : 'Requests and desktop chat executions will appear here after clients call the API or users chat with a model.'} compact /> : null}
+	      {logsTable.noMatches ? <NoMatches search="" filtered /> : null}
+	      {logsTable.total === 0 ? <EmptyState title="No logs found" description={search.trim() ? 'Try a different search term, or clear the search box to see all logs.' : 'Requests and desktop chat executions will appear here after clients call the API or users chat with a model.'} compact /> : null}
 	    </Card>
     <Modal opened={selected !== null} onClose={() => setSelected(null)} title="Request details" size="xl" centered>
       {selected ? <Stack>

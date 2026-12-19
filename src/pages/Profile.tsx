@@ -35,7 +35,9 @@ export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAc
   const [deletingKey, setDeletingKey] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const closeToast = useCallback(() => setToast(null), []);
-  const profileKeysTable = useTableState(keys.data, (key) => `${key.label} ${key.key_prefix}`);
+  const profileKeysTable = useTableState(keys.data, (key) => `${key.label} ${key.key_prefix}`, {
+    filters: [{ key: 'label', label: 'Label', value: (key) => key.label, allLabel: 'All labels' }],
+  });
   const visibleProfileKeys = profileKeysTable.rows;
 
   const saveProfile = async () => {
@@ -100,13 +102,13 @@ export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAc
           <Text component="h2" className="lbl cardTitle">Personal API keys</Text>
           <Button onClick={openKeyModal} leftSection={<Bi name="plus-lg" />}>New API key</Button>
         </Group>
-        {(keys.data?.length ?? 0) > 5 ? <Group justify="end" mt="sm"><TableControls {...profileKeysTable.controls} searchPlaceholder="Label or prefix…" /></Group> : null}
+        <Group justify="end" mt="sm"><TableControls {...profileKeysTable.controls} searchPlaceholder="Label or prefix…" /></Group>
         <Table mt="md" className="stackTable">
           <Table.Thead><Table.Tr><Table.Th>Label</Table.Th><Table.Th>Prefix</Table.Th><Table.Th /></Table.Tr></Table.Thead>
           <Table.Tbody>{visibleProfileKeys.map((key) => <Table.Tr key={key.id}><Table.Td data-label="Label">{key.label}</Table.Td><Table.Td data-label="Prefix"><Text span size="sm" className="mono">{key.key_prefix}…</Text></Table.Td><Table.Td data-label=""><Button size="xs" color="red" variant="light" onClick={() => setKeyToDelete(key)}>Delete</Button></Table.Td></Table.Tr>)}</Table.Tbody>
         </Table>
         {keys.data && keys.data.length === 0 ? <Text size="sm" c="dimmed" ta="center" py="md">No API keys yet. Create one to call the API from other apps.</Text> : null}
-        {profileKeysTable.noMatches ? <NoMatches search={profileKeysTable.search} /> : null}
+        {profileKeysTable.noMatches ? <NoMatches search={profileKeysTable.search} filtered={profileKeysTable.filtersActive} /> : null}
       </Card>
       <Modal opened={keyModalOpen} onClose={() => { if (!creatingKey) setKeyModalOpen(false); }} title="New API key" centered>
         <form onSubmit={(e) => { e.preventDefault(); void createKey(); }}>
