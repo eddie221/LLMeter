@@ -1,4 +1,4 @@
-use crate::db::Db;
+use crate::db::{Db, SOURCE_CLI};
 use crate::model_runtime::ModelRuntime;
 use crate::server::ServerManager;
 use crate::types::{CreateUserRequest, LoginRequest, ModelLoadSettings, SaveSettingsRequest, UserAccount};
@@ -133,6 +133,9 @@ fn authenticate(db: &Db, args: &Args) -> Result<UserAccount, String> {
     let user = db.login(LoginRequest { username, password })?;
     if user.role != "admin" {
         return Err("only admin accounts can use the CLI".into());
+    }
+    if user.must_change_password {
+        return Err("this account has a temporary password; sign in to the app and choose a new one first".into());
     }
     Ok(user)
 }
@@ -482,6 +485,24 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 role: role.to_string(),
             })?;
             println!("created user '{}' (id={})", user.username, user.id);
+            Ok(())
+        }
+
+        // No admin sign-in: this is the way back in when the password is forgotten.
+        // Access to the database file on this computer is the proof of ownership.
+        ("user" | "users", "reset-password") => {
+            let db = open_db(&a)?;
+            let username = a
+                .positional
+                .get(2)
+                .map(String::as_str)
+                .or_else(|| a.get("user", "U"))
+                .ok_or("usage: llmeter user reset-password <username>")?;
+            let temp = db.issue_temporary_password_for(username, "cli", SOURCE_CLI)?;
+            let hours = (temp.expires_at - crate::auth::now_ts() + 1800) / 3600;
+            println!("Temporary password for '{username}': {}", temp.password);
+            println!("It works for {hours} hours. Sign in with it and you will be asked to choose a new password.");
+            println!("Browser sessions for this user were signed out; API keys keep working.");
             Ok(())
         }
 
@@ -967,7 +988,9 @@ fn print_help() {
     println!("    --new-password <p>           Password (required)");
     println!("    --display-name <n>           Display name (optional)");
     println!("    --role         <r>           Role: user | admin  (default: user)");
-    println!("  user delete --id <id>        Delete a user\n");
+    println!("  user delete --id <id>        Delete a user");
+    println!("  user reset-password <name>   Forgotten password: print a one-time temporary password");
+    println!("                               (no admin sign-in needed; run it on the LLMeter computer)\n");
     println!("MODEL COMMANDS");
     println!("  model list                   List imported models");
     println!("    --detail                     Show size, path, max context, type, and HF repo");

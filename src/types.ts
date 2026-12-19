@@ -1,5 +1,9 @@
 export type Page = 'dashboard' | 'chat' | 'models' | 'logs' | 'queue' | 'skills' | 'admin' | 'profile' | 'settings' | 'cli';
-export type UserAccount = { id: number; uid: string; username: string; display_name: string; role: 'admin' | 'user'; enabled: boolean; created_at: number };
+export type UserAccount = { id: number; uid: string; username: string; display_name: string; role: 'admin' | 'user'; enabled: boolean; created_at: number; must_change_password?: boolean };
+export type TemporaryPassword = { password: string; expires_at: number };
+export type RecoveryCodeStatus = { remaining: number; total: number; generated_at: number | null };
+export type RecoveryResetResult = { remaining_codes: number };
+export type AuthEventRecord = { id: number; user_id: number | null; username: string; event: string; actor: string | null; source: string; created_at: number };
 export type LoginResult = { user: UserAccount; api_key: string | null };
 export type ApiKeyRecord = { id: number; user_id: number; username: string | null; display_name: string | null; label: string; key_prefix: string; enabled: boolean; created_at: number };
 export type CreatedApiKey = { record: ApiKeyRecord; secret: string };

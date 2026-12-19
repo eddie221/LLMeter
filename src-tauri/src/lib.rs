@@ -12,7 +12,7 @@ mod skills;
 mod tray;
 mod types;
 
-use crate::db::Db;
+use crate::db::{Db, SOURCE_DESKTOP};
 use crate::model_runtime::ModelRuntime;
 use crate::server::ServerManager;
 use crate::types::*;
@@ -535,6 +535,67 @@ fn login(state: State<'_, AppState>, input: LoginRequest) -> Result<LoginResult,
     };
     tracing::info!(role = %result.user.role, "login success");
     Ok(result)
+}
+
+#[tauri::command]
+#[tracing::instrument(skip_all, fields(username = %input.username), err)]
+fn change_password(state: State<'_, AppState>, input: ChangePasswordRequest) -> Result<UserAccount, String> {
+    state.db.change_password(input, SOURCE_DESKTOP)
+}
+
+#[tauri::command]
+#[tracing::instrument(skip_all, fields(username = %input.username), err)]
+fn reset_password_with_recovery_code(
+    state: State<'_, AppState>,
+    input: RecoveryResetRequest,
+) -> Result<RecoveryResetResult, String> {
+    state.db.reset_password_with_recovery_code(input, SOURCE_DESKTOP)
+}
+
+/// Desktop only (no `/web` route): someone at the computer that runs LLMeter can set a new
+/// admin password without the old one.
+#[tauri::command]
+#[tracing::instrument(skip_all, fields(username = %input.username), err)]
+fn reset_password_on_this_computer(
+    state: State<'_, AppState>,
+    input: LocalResetRequest,
+) -> Result<UserAccount, String> {
+    state.db.reset_admin_password_locally(input)
+}
+
+#[tauri::command]
+#[tracing::instrument(skip_all, fields(user_id, requester_user_id), err)]
+fn admin_reset_password(
+    state: State<'_, AppState>,
+    user_id: i64,
+    requester_user_id: i64,
+    requester_role: String,
+) -> Result<TemporaryPassword, String> {
+    require_admin(&requester_role)?;
+    let actor = state.db.get_user(requester_user_id)?.username;
+    state.db.issue_temporary_password(user_id, &actor, SOURCE_DESKTOP)
+}
+
+#[tauri::command]
+#[tracing::instrument(skip_all, fields(user_id), err)]
+fn generate_recovery_codes(
+    state: State<'_, AppState>,
+    user_id: i64,
+    password: String,
+) -> Result<Vec<String>, String> {
+    state.db.verify_user_password(user_id, &password)?;
+    state.db.generate_recovery_codes(user_id, SOURCE_DESKTOP)
+}
+
+#[tauri::command]
+fn recovery_code_status(state: State<'_, AppState>, user_id: i64) -> Result<RecoveryCodeStatus, String> {
+    state.db.recovery_code_status(user_id)
+}
+
+#[tauri::command]
+fn list_auth_events(state: State<'_, AppState>, requester_role: String) -> Result<Vec<AuthEventRecord>, String> {
+    require_admin(&requester_role)?;
+    state.db.list_auth_events(500)
 }
 
 #[tauri::command]
@@ -1841,6 +1902,13 @@ pub fn run() {
             get_setup_state,
             setup_admin,
             login,
+            change_password,
+            reset_password_with_recovery_code,
+            reset_password_on_this_computer,
+            admin_reset_password,
+            generate_recovery_codes,
+            recovery_code_status,
+            list_auth_events,
             read_chat_attachment,
             open_external_url,
             scan_model_store,

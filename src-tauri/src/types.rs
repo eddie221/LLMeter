@@ -9,6 +9,64 @@ pub struct UserAccount {
     pub role: String,
     pub enabled: bool,
     pub created_at: i64,
+    /// Set after an admin issues a temporary password; the user must pick a new password
+    /// before they can sign in.
+    #[serde(default)]
+    pub must_change_password: bool,
+}
+
+/// Change a password by proving the current one (used after signing in with a temporary
+/// password).
+#[derive(Debug, Clone, Deserialize)]
+pub struct ChangePasswordRequest {
+    pub username: String,
+    pub current_password: String,
+    pub new_password: String,
+}
+
+/// Reset a forgotten password with one of the account's recovery codes.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RecoveryResetRequest {
+    pub username: String,
+    pub code: String,
+    pub new_password: String,
+}
+
+/// Reset an admin password from the desktop app on the computer that runs LLMeter.
+#[derive(Debug, Clone, Deserialize)]
+pub struct LocalResetRequest {
+    pub username: String,
+    pub new_password: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TemporaryPassword {
+    pub password: String,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RecoveryCodeStatus {
+    pub remaining: i64,
+    pub total: i64,
+    pub generated_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RecoveryResetResult {
+    pub remaining_codes: i64,
+}
+
+/// One entry of the password and recovery audit log.
+#[derive(Debug, Clone, Serialize)]
+pub struct AuthEventRecord {
+    pub id: i64,
+    pub user_id: Option<i64>,
+    pub username: String,
+    pub event: String,
+    pub actor: Option<String>,
+    pub source: String,
+    pub created_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

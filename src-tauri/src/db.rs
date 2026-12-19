@@ -1,4 +1,7 @@
-use crate::auth::{generate_secret, hash_password, hash_secret, now_ts, verify_password, PasswordCheck};
+use crate::auth::{
+    generate_recovery_code, generate_secret, generate_temporary_password, hash_password, hash_secret,
+    normalize_recovery_code, now_ts, verify_password, PasswordCheck, RECOVERY_CODE_COUNT,
+};
 use crate::types::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::fs;
@@ -140,6 +143,36 @@ impl Db {
             );",
         )
         .map_err(|err| err.to_string())?;
+        let _ = conn.execute_batch("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;");
+        let _ = conn.execute_batch("ALTER TABLE users ADD COLUMN temp_password_expires_at INTEGER;");
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS recovery_codes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                code_hash TEXT NOT NULL,
+                used_at INTEGER,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_recovery_codes_user ON recovery_codes(user_id);
+            CREATE TABLE IF NOT EXISTS auth_attempts (
+                scope TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                failures INTEGER NOT NULL,
+                first_failure_at INTEGER NOT NULL,
+                locked_until INTEGER,
+                PRIMARY KEY (scope, subject)
+            );
+            CREATE TABLE IF NOT EXISTS auth_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER,
+                username TEXT NOT NULL,
+                event TEXT NOT NULL,
+                actor TEXT,
+                source TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );",
+        )
+        .map_err(|err| err.to_string())?;
         let _ = conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS user_provider_keys (
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -212,11 +245,16 @@ impl Db {
         })
     }
 
+    /// Check a username and password. Repeated failures lock the username for a while
+    /// (see `LOCKOUT_*`), and a temporary password stops working after it expires. A user
+    /// with `must_change_password` is returned as usual; callers must not start a session
+    /// for them until they pick a new password with `change_password`.
     pub fn login(&self, input: LoginRequest) -> Result<UserAccount, String> {
+        self.check_not_locked(ATTEMPT_LOGIN, &input.username)?;
         let conn = self.connect()?;
         let row = conn
             .query_row(
-                "SELECT id, password_salt, password_hash, enabled FROM users WHERE username = ?1",
+                "SELECT id, password_salt, password_hash, enabled, must_change_password, temp_password_expires_at FROM users WHERE username = ?1 AND id > 0",
                 params![input.username],
                 |row| {
                     Ok((
@@ -224,19 +262,22 @@ impl Db {
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, i64>(3)? == 1,
+                        row.get::<_, i64>(4)? == 1,
+                        row.get::<_, Option<i64>>(5)?,
                     ))
                 },
             )
             .optional()
             .map_err(|err| err.to_string())?;
-        let Some((user_id, salt, stored_hash, enabled)) = row else {
+        let Some((user_id, salt, stored_hash, enabled, must_change, temp_expires_at)) = row else {
+            self.record_failure(ATTEMPT_LOGIN, &input.username, None)?;
             return Err("Invalid username or password.".into());
         };
-        if !enabled {
-            return Err("This account is disabled.".into());
-        }
         match verify_password(&input.password, &salt, &stored_hash) {
-            PasswordCheck::Mismatch => return Err("Invalid username or password.".into()),
+            PasswordCheck::Mismatch => {
+                self.record_failure(ATTEMPT_LOGIN, &input.username, Some(user_id))?;
+                return Err("Invalid username or password.".into());
+            }
             PasswordCheck::Match => {}
             PasswordCheck::MatchNeedsRehash => {
                 // Move accounts created before Argon2 to it the first time they sign in.
@@ -248,27 +289,22 @@ impl Db {
                 .map_err(|err| err.to_string())?;
             }
         }
+        if !enabled {
+            return Err("This account is disabled.".into());
+        }
+        if must_change && temp_expires_at.is_some_and(|expires| expires <= now_ts()) {
+            return Err("This temporary password has expired. Ask an admin for a new one.".into());
+        }
+        self.clear_failures(ATTEMPT_LOGIN, &input.username)?;
         self.get_user(user_id)
     }
 
     pub fn list_users(&self) -> Result<Vec<UserAccount>, String> {
         let conn = self.connect()?;
         let mut stmt = conn
-            .prepare("SELECT id, uid, username, display_name, role, enabled, created_at FROM users WHERE id > 0 ORDER BY id")
+            .prepare(&format!("SELECT {USER_COLUMNS} FROM users WHERE id > 0 ORDER BY id"))
             .map_err(|err| err.to_string())?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok(UserAccount {
-                    id: row.get(0)?,
-                    uid: row.get(1)?,
-                    username: row.get(2)?,
-                    display_name: row.get(3)?,
-                    role: row.get(4)?,
-                    enabled: row.get::<_, i64>(5)? == 1,
-                    created_at: row.get(6)?,
-                })
-            })
-            .map_err(|err| err.to_string())?;
+        let rows = stmt.query_map([], user_from_row).map_err(|err| err.to_string())?;
         collect_rows(rows)
     }
 
@@ -315,6 +351,8 @@ impl Db {
         let tx = conn.transaction().map_err(|err| err.to_string())?;
         tx.execute("DELETE FROM api_keys WHERE user_id = ?1", params![user_id])
             .map_err(|err| err.to_string())?;
+        tx.execute("DELETE FROM recovery_codes WHERE user_id = ?1", params![user_id])
+            .map_err(|err| err.to_string())?;
         tx.execute(
             "DELETE FROM request_logs WHERE user_id = ?1",
             params![user_id],
@@ -329,19 +367,9 @@ impl Db {
     pub fn get_user(&self, user_id: i64) -> Result<UserAccount, String> {
         self.connect()?
             .query_row(
-                "SELECT id, uid, username, display_name, role, enabled, created_at FROM users WHERE id = ?1",
+                &format!("SELECT {USER_COLUMNS} FROM users WHERE id = ?1"),
                 params![user_id],
-                |row| {
-                    Ok(UserAccount {
-                        id: row.get(0)?,
-                        uid: row.get(1)?,
-                        username: row.get(2)?,
-                        display_name: row.get(3)?,
-                        role: row.get(4)?,
-                        enabled: row.get::<_, i64>(5)? == 1,
-                        created_at: row.get(6)?,
-                    })
-                },
+                user_from_row,
             )
             .map_err(|err| err.to_string())
     }
@@ -1210,6 +1238,344 @@ impl Db {
 
 }
 
+const USER_COLUMNS: &str = "id, uid, username, display_name, role, enabled, created_at, must_change_password";
+
+fn user_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserAccount> {
+    Ok(UserAccount {
+        id: row.get(0)?,
+        uid: row.get(1)?,
+        username: row.get(2)?,
+        display_name: row.get(3)?,
+        role: row.get(4)?,
+        enabled: row.get::<_, i64>(5)? == 1,
+        created_at: row.get(6)?,
+        must_change_password: row.get::<_, i64>(7)? == 1,
+    })
+}
+
+/// Rate limit buckets, counted per username.
+pub const ATTEMPT_LOGIN: &str = "login";
+pub const ATTEMPT_RECOVERY: &str = "recovery";
+/// Failures allowed inside `LOCKOUT_WINDOW_SECS` before the username is locked.
+pub const LOCKOUT_MAX_FAILURES: i64 = 5;
+pub const LOCKOUT_WINDOW_SECS: i64 = 15 * 60;
+pub const LOCKOUT_SECS: i64 = 15 * 60;
+/// How long a temporary password from an admin works.
+pub const TEMP_PASSWORD_TTL_SECS: i64 = 24 * 60 * 60;
+/// Label of the API key a browser sign-in creates (one per user).
+pub const WEB_SESSION_LABEL: &str = "Web session";
+
+/// Where a password or recovery action came from, for the audit log.
+pub const SOURCE_DESKTOP: &str = "desktop";
+pub const SOURCE_WEB: &str = "web";
+pub const SOURCE_CLI: &str = "cli";
+
+// Forgotten passwords: temporary passwords from an admin, recovery codes, resets on the
+// computer that runs LLMeter, rate limiting and the audit log. Secrets are only ever
+// stored as Argon2 hashes, and every reset signs the user out of the web UI (their
+// "Web session" key is deleted) but leaves their own API keys alone.
+impl Db {
+    fn find_user_id(&self, conn: &Connection, username: &str) -> Result<Option<i64>, String> {
+        conn.query_row(
+            "SELECT id FROM users WHERE username = ?1 AND id > 0",
+            params![username],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| err.to_string())
+    }
+
+    /// Store a new password and clear any temporary-password state, then sign the user
+    /// out of the web UI.
+    fn set_password(&self, conn: &Connection, user_id: i64, password: &str) -> Result<(), String> {
+        let password_hash = hash_password(password)?;
+        conn.execute(
+            "UPDATE users SET password_salt = '', password_hash = ?1, must_change_password = 0, temp_password_expires_at = NULL WHERE id = ?2",
+            params![password_hash, user_id],
+        )
+        .map_err(|err| err.to_string())?;
+        conn.execute(
+            "DELETE FROM api_keys WHERE user_id = ?1 AND label = ?2",
+            params![user_id, WEB_SESSION_LABEL],
+        )
+        .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    fn clear_all_failures(&self, conn: &Connection, username: &str) -> Result<(), String> {
+        conn.execute("DELETE FROM auth_attempts WHERE subject = ?1", params![username])
+            .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    pub fn log_auth_event(
+        &self,
+        user_id: Option<i64>,
+        username: &str,
+        event: &str,
+        actor: Option<&str>,
+        source: &str,
+    ) -> Result<(), String> {
+        tracing::info!(target: "llmeter::auth", username, event, actor, source, "auth event");
+        self.connect()?
+            .execute(
+                "INSERT INTO auth_events (user_id, username, event, actor, source, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![user_id, username, event, actor, source, now_ts()],
+            )
+            .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_auth_events(&self, limit: i64) -> Result<Vec<AuthEventRecord>, String> {
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare("SELECT id, user_id, username, event, actor, source, created_at FROM auth_events ORDER BY id DESC LIMIT ?1")
+            .map_err(|err| err.to_string())?;
+        let rows = stmt
+            .query_map(params![limit], |row| {
+                Ok(AuthEventRecord {
+                    id: row.get(0)?,
+                    user_id: row.get(1)?,
+                    username: row.get(2)?,
+                    event: row.get(3)?,
+                    actor: row.get(4)?,
+                    source: row.get(5)?,
+                    created_at: row.get(6)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        collect_rows(rows)
+    }
+
+    /// Refuse while `subject` is locked out of `scope`.
+    pub fn check_not_locked(&self, scope: &str, subject: &str) -> Result<(), String> {
+        let locked_until: Option<i64> = self
+            .connect()?
+            .query_row(
+                "SELECT locked_until FROM auth_attempts WHERE scope = ?1 AND subject = ?2",
+                params![scope, subject],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| err.to_string())?
+            .flatten();
+        match locked_until {
+            Some(until) if until > now_ts() => {
+                let minutes = ((until - now_ts()) + 59) / 60;
+                Err(format!("Too many failed attempts. Try again in {minutes} minute{}.", if minutes == 1 { "" } else { "s" }))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Count a failed attempt; the failure that reaches `LOCKOUT_MAX_FAILURES` inside the
+    /// window locks the subject for `LOCKOUT_SECS`.
+    pub fn record_failure(&self, scope: &str, subject: &str, user_id: Option<i64>) -> Result<(), String> {
+        let conn = self.connect()?;
+        let now = now_ts();
+        let existing: Option<(i64, i64)> = conn
+            .query_row(
+                "SELECT failures, first_failure_at FROM auth_attempts WHERE scope = ?1 AND subject = ?2",
+                params![scope, subject],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|err| err.to_string())?;
+        let (failures, first_failure_at) = match existing {
+            Some((failures, first)) if first > now - LOCKOUT_WINDOW_SECS => (failures + 1, first),
+            _ => (1, now),
+        };
+        let locked_until = (failures >= LOCKOUT_MAX_FAILURES).then_some(now + LOCKOUT_SECS);
+        // A lock starts a fresh count, so the next lock needs another full set of failures.
+        let (failures, first_failure_at) = if locked_until.is_some() { (0, now) } else { (failures, first_failure_at) };
+        conn.execute(
+            "INSERT INTO auth_attempts (scope, subject, failures, first_failure_at, locked_until) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(scope, subject) DO UPDATE SET failures = excluded.failures, first_failure_at = excluded.first_failure_at,
+             locked_until = COALESCE(excluded.locked_until, auth_attempts.locked_until)",
+            params![scope, subject, failures, first_failure_at, locked_until],
+        )
+        .map_err(|err| err.to_string())?;
+        if locked_until.is_some() {
+            let event = if scope == ATTEMPT_RECOVERY { "recovery_locked" } else { "login_locked" };
+            self.log_auth_event(user_id, subject, event, None, "-")?;
+        }
+        Ok(())
+    }
+
+    pub fn clear_failures(&self, scope: &str, subject: &str) -> Result<(), String> {
+        self.connect()?
+            .execute(
+                "DELETE FROM auth_attempts WHERE scope = ?1 AND subject = ?2",
+                params![scope, subject],
+            )
+            .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    /// Check the password of a signed-in user (for example before showing new recovery
+    /// codes). Failures count toward the login lockout.
+    pub fn verify_user_password(&self, user_id: i64, password: &str) -> Result<(), String> {
+        let user = self.get_user(user_id)?;
+        self.login(LoginRequest { username: user.username, password: password.to_string() })
+            .map(|_| ())
+            .map_err(|err| if err.starts_with("Invalid username") { "Password is incorrect.".into() } else { err })
+    }
+
+    /// Replace a password by proving the current one. This is how a user leaves a
+    /// temporary password behind.
+    pub fn change_password(&self, input: ChangePasswordRequest, source: &str) -> Result<UserAccount, String> {
+        validate_password_strength(&input.new_password)?;
+        if input.new_password == input.current_password {
+            return Err("Choose a password different from the current one.".into());
+        }
+        let user = self.login(LoginRequest { username: input.username.clone(), password: input.current_password })?;
+        let conn = self.connect()?;
+        self.set_password(&conn, user.id, &input.new_password)?;
+        let event = if user.must_change_password { "temporary_password_replaced" } else { "password_changed" };
+        self.log_auth_event(Some(user.id), &user.username, event, Some(&user.username), source)?;
+        self.get_user(user.id)
+    }
+
+    /// Give a user a temporary password that works for `TEMP_PASSWORD_TTL_SECS` and must
+    /// be replaced at the next sign-in. Clears any lockout on the account.
+    pub fn issue_temporary_password(&self, user_id: i64, actor: &str, source: &str) -> Result<TemporaryPassword, String> {
+        if user_id <= 0 {
+            return Err("User not found.".into());
+        }
+        let user = self.get_user(user_id).map_err(|_| "User not found.".to_string())?;
+        let password = generate_temporary_password();
+        let expires_at = now_ts() + TEMP_PASSWORD_TTL_SECS;
+        let conn = self.connect()?;
+        self.set_password(&conn, user_id, &password)?;
+        conn.execute(
+            "UPDATE users SET must_change_password = 1, temp_password_expires_at = ?1 WHERE id = ?2",
+            params![expires_at, user_id],
+        )
+        .map_err(|err| err.to_string())?;
+        self.clear_all_failures(&conn, &user.username)?;
+        self.log_auth_event(Some(user_id), &user.username, "temporary_password_issued", Some(actor), source)?;
+        Ok(TemporaryPassword { password, expires_at })
+    }
+
+    /// Temporary password for a username (the CLI's `user reset-password`).
+    pub fn issue_temporary_password_for(&self, username: &str, actor: &str, source: &str) -> Result<TemporaryPassword, String> {
+        let conn = self.connect()?;
+        let user_id = self
+            .find_user_id(&conn, username)?
+            .ok_or_else(|| format!("No user named '{username}'."))?;
+        self.issue_temporary_password(user_id, actor, source)
+    }
+
+    /// Set a new admin password from the desktop app. Only callable from the desktop app,
+    /// never from the HTTP server: being at the computer is the proof of ownership.
+    pub fn reset_admin_password_locally(&self, input: LocalResetRequest) -> Result<UserAccount, String> {
+        validate_password_strength(&input.new_password)?;
+        let conn = self.connect()?;
+        let user_id = self
+            .find_user_id(&conn, &input.username)?
+            .ok_or_else(|| format!("No user named '{}'.", input.username))?;
+        let user = self.get_user(user_id)?;
+        if user.role != "admin" {
+            return Err("Only admin accounts can be reset on this computer. Ask an admin to reset this account.".into());
+        }
+        self.set_password(&conn, user_id, &input.new_password)?;
+        self.clear_all_failures(&conn, &user.username)?;
+        self.log_auth_event(Some(user_id), &user.username, "password_reset_on_computer", None, SOURCE_DESKTOP)?;
+        self.get_user(user_id)
+    }
+
+    /// Replace a user's recovery codes with `RECOVERY_CODE_COUNT` new ones. The plain codes
+    /// are returned once and only their hashes are kept.
+    pub fn generate_recovery_codes(&self, user_id: i64, source: &str) -> Result<Vec<String>, String> {
+        let user = self.get_user(user_id)?;
+        let codes: Vec<String> = (0..RECOVERY_CODE_COUNT).map(|_| generate_recovery_code()).collect();
+        let hashes = codes
+            .iter()
+            .map(|code| hash_password(&normalize_recovery_code(code)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut conn = self.connect()?;
+        let tx = conn.transaction().map_err(|err| err.to_string())?;
+        tx.execute("DELETE FROM recovery_codes WHERE user_id = ?1", params![user_id])
+            .map_err(|err| err.to_string())?;
+        let now = now_ts();
+        for hash in hashes {
+            tx.execute(
+                "INSERT INTO recovery_codes (user_id, code_hash, used_at, created_at) VALUES (?1, ?2, NULL, ?3)",
+                params![user_id, hash, now],
+            )
+            .map_err(|err| err.to_string())?;
+        }
+        tx.commit().map_err(|err| err.to_string())?;
+        self.log_auth_event(Some(user_id), &user.username, "recovery_codes_generated", Some(&user.username), source)?;
+        Ok(codes)
+    }
+
+    pub fn recovery_code_status(&self, user_id: i64) -> Result<RecoveryCodeStatus, String> {
+        self.connect()?
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(used_at IS NULL), 0), MAX(created_at) FROM recovery_codes WHERE user_id = ?1",
+                params![user_id],
+                |row| {
+                    Ok(RecoveryCodeStatus {
+                        total: row.get(0)?,
+                        remaining: row.get(1)?,
+                        generated_at: row.get(2)?,
+                    })
+                },
+            )
+            .map_err(|err| err.to_string())
+    }
+
+    /// Reset a forgotten password with a recovery code. The code is used up whether or not
+    /// anything else changes, failures count toward a separate recovery lockout, and the
+    /// error never says whether the username exists.
+    pub fn reset_password_with_recovery_code(&self, input: RecoveryResetRequest, source: &str) -> Result<RecoveryResetResult, String> {
+        const WRONG: &str = "Username or recovery code is incorrect.";
+        validate_password_strength(&input.new_password)?;
+        self.check_not_locked(ATTEMPT_RECOVERY, &input.username)?;
+        let conn = self.connect()?;
+        let Some(user_id) = self.find_user_id(&conn, &input.username)? else {
+            self.record_failure(ATTEMPT_RECOVERY, &input.username, None)?;
+            return Err(WRONG.into());
+        };
+        let normalized = normalize_recovery_code(&input.code);
+        let mut stmt = conn
+            .prepare("SELECT id, code_hash FROM recovery_codes WHERE user_id = ?1 AND used_at IS NULL")
+            .map_err(|err| err.to_string())?;
+        let codes = collect_rows(
+            stmt.query_map(params![user_id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+                .map_err(|err| err.to_string())?,
+        )?;
+        drop(stmt);
+        let matched = codes
+            .iter()
+            .find(|(_, hash)| !normalized.is_empty() && verify_password(&normalized, "", hash) == PasswordCheck::Match)
+            .map(|(id, _)| *id);
+        let Some(code_id) = matched else {
+            self.record_failure(ATTEMPT_RECOVERY, &input.username, Some(user_id))?;
+            return Err(WRONG.into());
+        };
+        // Spend the code first so a failure below can never let it be used twice.
+        let spent = conn
+            .execute(
+                "UPDATE recovery_codes SET used_at = ?1 WHERE id = ?2 AND used_at IS NULL",
+                params![now_ts(), code_id],
+            )
+            .map_err(|err| err.to_string())?;
+        if spent == 0 {
+            return Err(WRONG.into());
+        }
+        let user = self.get_user(user_id)?;
+        if !user.enabled {
+            return Err("This account is disabled.".into());
+        }
+        self.set_password(&conn, user_id, &input.new_password)?;
+        self.clear_all_failures(&conn, &user.username)?;
+        self.log_auth_event(Some(user_id), &user.username, "recovery_code_used", None, source)?;
+        Ok(RecoveryResetResult { remaining_codes: self.recovery_code_status(user_id)?.remaining })
+    }
+}
+
 fn validate_role(role: &str) -> Result<(), String> {
     match role {
         "admin" | "user" => Ok(()),
@@ -1671,5 +2037,145 @@ mod usage_detail_tests {
         assert_eq!(beta_rows.request_match_count, 0);
         assert_eq!(beta_rows.input_tokens, 147);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod password_recovery_tests {
+    use super::*;
+
+    const PW: &str = "Str0ng!Passw0rd";
+    const NEW_PW: &str = "N3w!Passw0rd-xyz";
+
+    fn fresh_db(name: &str) -> (Db, i64, i64) {
+        let dir = std::env::temp_dir().join(format!("llmeter-recovery-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::new(dir.join("test.db"), dir.join("models"));
+        db.init().unwrap();
+        let admin = db
+            .setup_admin(SetupAdminRequest { username: "admin".into(), display_name: "Admin".into(), password: PW.into() })
+            .unwrap();
+        let bob = db
+            .create_user(CreateUserRequest { username: "bob".into(), display_name: "Bob".into(), password: PW.into(), role: "user".into() })
+            .unwrap();
+        (db, admin.id, bob.id)
+    }
+
+    fn login(db: &Db, username: &str, password: &str) -> Result<UserAccount, String> {
+        db.login(LoginRequest { username: username.into(), password: password.into() })
+    }
+
+    #[test]
+    fn temporary_password_forces_a_change_and_signs_out_web_sessions() {
+        let (db, _, bob) = fresh_db("temp");
+        db.create_api_key(bob, WEB_SESSION_LABEL.into()).unwrap();
+        let personal = db.create_api_key(bob, "Laptop".into()).unwrap();
+
+        let temp = db.issue_temporary_password(bob, "admin", SOURCE_DESKTOP).unwrap();
+        assert!(login(&db, "bob", PW).is_err(), "old password stops working");
+        let user = login(&db, "bob", &temp.password).unwrap();
+        assert!(user.must_change_password);
+
+        let labels: Vec<String> = db.list_api_keys(Some(bob)).unwrap().into_iter().map(|k| k.label).collect();
+        assert_eq!(labels, vec!["Laptop".to_string()], "web session gone, personal key kept");
+        assert!(db.resolve_api_key(&personal.secret).unwrap().is_some());
+
+        let err = db
+            .change_password(ChangePasswordRequest { username: "bob".into(), current_password: temp.password.clone(), new_password: temp.password.clone() }, SOURCE_WEB)
+            .unwrap_err();
+        assert!(err.contains("different"));
+        let changed = db
+            .change_password(ChangePasswordRequest { username: "bob".into(), current_password: temp.password.clone(), new_password: NEW_PW.into() }, SOURCE_WEB)
+            .unwrap();
+        assert!(!changed.must_change_password);
+        assert!(login(&db, "bob", &temp.password).is_err(), "temporary password is one-time");
+        assert!(!login(&db, "bob", NEW_PW).unwrap().must_change_password);
+
+        let events: Vec<String> = db.list_auth_events(10).unwrap().into_iter().map(|e| e.event).collect();
+        assert_eq!(events, vec!["temporary_password_replaced", "temporary_password_issued"]);
+    }
+
+    #[test]
+    fn expired_temporary_password_is_refused() {
+        let (db, _, bob) = fresh_db("expired");
+        let temp = db.issue_temporary_password(bob, "admin", SOURCE_DESKTOP).unwrap();
+        db.connect().unwrap().execute("UPDATE users SET temp_password_expires_at = 1 WHERE id = ?1", params![bob]).unwrap();
+        assert!(login(&db, "bob", &temp.password).unwrap_err().contains("expired"));
+    }
+
+    #[test]
+    fn recovery_codes_work_once_and_are_stored_hashed() {
+        let (db, _, bob) = fresh_db("codes");
+        assert_eq!(db.recovery_code_status(bob).unwrap().remaining, 0);
+        let codes = db.generate_recovery_codes(bob, SOURCE_WEB).unwrap();
+        assert_eq!(codes.len(), RECOVERY_CODE_COUNT);
+        let stored: Vec<String> = {
+            let conn = db.connect().unwrap();
+            let mut stmt = conn.prepare("SELECT code_hash FROM recovery_codes").unwrap();
+            let rows = stmt.query_map([], |row| row.get(0)).unwrap();
+            rows.map(|r| r.unwrap()).collect()
+        };
+        assert!(stored.iter().all(|hash| hash.starts_with("$argon2id$")));
+        assert!(!stored.iter().any(|hash| codes.iter().any(|code| hash.contains(code.as_str()))));
+
+        let reset = |code: &str, password: &str| {
+            db.reset_password_with_recovery_code(
+                RecoveryResetRequest { username: "bob".into(), code: code.into(), new_password: password.into() },
+                SOURCE_WEB,
+            )
+        };
+        // A weak password is refused before the code is spent.
+        assert!(reset(&codes[0], "short").unwrap_err().starts_with("Password must"));
+        // Typed in capitals with a space instead of the dash still works.
+        let result = reset(&codes[0].to_uppercase().replace('-', " "), NEW_PW).unwrap();
+        assert_eq!(result.remaining_codes, RECOVERY_CODE_COUNT as i64 - 1);
+        assert!(login(&db, "bob", NEW_PW).is_ok());
+        assert!(reset(&codes[0], NEW_PW).is_err(), "a code works only once");
+
+        // New codes replace the old set.
+        let fresh = db.generate_recovery_codes(bob, SOURCE_WEB).unwrap();
+        assert!(reset(&codes[1], NEW_PW).is_err());
+        assert_eq!(db.recovery_code_status(bob).unwrap().remaining, RECOVERY_CODE_COUNT as i64);
+        assert!(reset(&fresh[3], PW).is_ok());
+    }
+
+    #[test]
+    fn repeated_failures_lock_the_username() {
+        let (db, _, bob) = fresh_db("lock");
+        for _ in 0..LOCKOUT_MAX_FAILURES {
+            assert!(login(&db, "bob", "wrong").unwrap_err().starts_with("Invalid"));
+        }
+        // Even the right password is refused while locked.
+        assert!(login(&db, "bob", PW).unwrap_err().starts_with("Too many failed attempts"));
+        // Other users are not affected.
+        assert!(login(&db, "admin", PW).is_ok());
+        // Recovery has its own counter.
+        let codes = db.generate_recovery_codes(bob, SOURCE_WEB).unwrap();
+        for _ in 0..LOCKOUT_MAX_FAILURES {
+            let err = db
+                .reset_password_with_recovery_code(RecoveryResetRequest { username: "bob".into(), code: "aaaaa-aaaaa".into(), new_password: NEW_PW.into() }, SOURCE_WEB)
+                .unwrap_err();
+            assert!(err.starts_with("Username or recovery code"));
+        }
+        let err = db
+            .reset_password_with_recovery_code(RecoveryResetRequest { username: "bob".into(), code: codes[0].clone(), new_password: NEW_PW.into() }, SOURCE_WEB)
+            .unwrap_err();
+        assert!(err.starts_with("Too many failed attempts"));
+        // An admin's temporary password clears the lock.
+        let temp = db.issue_temporary_password(bob, "admin", SOURCE_DESKTOP).unwrap();
+        assert!(login(&db, "bob", &temp.password).is_ok());
+        let events: Vec<String> = db.list_auth_events(20).unwrap().into_iter().map(|e| e.event).collect();
+        assert!(events.contains(&"login_locked".to_string()) && events.contains(&"recovery_locked".to_string()));
+    }
+
+    #[test]
+    fn local_reset_is_for_admins_only() {
+        let (db, _, _) = fresh_db("local");
+        let err = db.reset_admin_password_locally(LocalResetRequest { username: "bob".into(), new_password: NEW_PW.into() }).unwrap_err();
+        assert!(err.contains("Only admin accounts"));
+        db.reset_admin_password_locally(LocalResetRequest { username: "admin".into(), new_password: NEW_PW.into() }).unwrap();
+        assert!(login(&db, "admin", NEW_PW).is_ok());
+        assert!(login(&db, "admin", PW).is_err());
     }
 }

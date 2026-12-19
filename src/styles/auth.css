@@ -168,3 +168,30 @@
   border: 1px solid var(--line-strong);
   color: var(--muted);
 }
+
+/* Text-style secondary action under the main button (Forgot password?, Back to log in). */
+.authLink {
+  align-self: center;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  color: var(--accent);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  min-height: 24px;
+  padding: 2px 6px;
+}
+
+.authLink:hover {
+  text-decoration: underline;
+}
+
+.authCard .mantine-Checkbox-input:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.authCard .mantine-Checkbox-icon {
+  color: var(--accent-ink);
+}

@@ -460,3 +460,32 @@
 .mantine-Button-root[data-variant="light"]:not(:disabled):not([data-disabled]):hover {
   border-color: var(--button-color);
 }
+
+/* Eight recovery codes in two columns. */
+.recoveryCodeGrid {
+  color: var(--accent);
+  display: grid;
+  font-size: 15px;
+  font-weight: 500;
+  gap: 6px 24px;
+  grid-template-columns: repeat(2, max-content);
+  justify-content: center;
+  user-select: all;
+}
+
+/* Profile: account details on the left, recovery codes on the right; stacked on narrow screens. */
+.profileGrid {
+  display: grid;
+  gap: var(--mantine-spacing-md);
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+}
+
+.profileUid {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 900px) {
+  .profileGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
