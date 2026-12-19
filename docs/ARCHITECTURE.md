@@ -42,7 +42,7 @@ Each loaded model runs `max_concurrency` requests at once; the rest wait in orde
 - `POST /web/login`
 - `GET /web/dashboard`
 - `GET /web/logs`
-- `GET /web/usage-detail` (Overview "Usage detail" view: `scope`, `start_ts`, `end_ts`, `filter_user_id` (admins), `models` (newline-separated), `search`; returns totals, per-model and daily usage and the newest 500 matching requests without prompt text)
+- `GET /web/usage-detail` (Overview "Usage detail" view: `scope`, `start_ts`, `end_ts`, `filter_user_id` (admins), `models` (newline-separated), `search`, plus Requests-table-only `request_model`, `request_user_id`, `request_endpoint`, `request_status` (`ok` = below 400, `error` = 400 and up); returns totals, per-model and daily usage, the newest 500 requests that also pass the table filters (without prompt text), `request_match_count`, and the `request_users` / `request_endpoints` choices for those filters)
 - `GET /web/queue` (the caller's queued and running model requests; admins may pass `scope=all`)
 
 Both endpoints require `Authorization: Bearer <api_key>`.

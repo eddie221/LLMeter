@@ -342,6 +342,12 @@ pub struct UsageDetailFilter {
     #[serde(default)]
     pub models: Vec<String>,
     pub search: Option<String>,
+    /// Filters for the Requests table only; the totals, donuts and trend ignore them.
+    pub request_model: Option<String>,
+    pub request_user_id: Option<i64>,
+    pub request_endpoint: Option<String>,
+    /// "ok" (status below 400) or "error" (400 and up); anything else means every status.
+    pub request_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -383,8 +389,19 @@ pub struct UsageDetail {
     pub available_models: Vec<String>,
     pub model_usage: Vec<UsageDetailModel>,
     pub daily_usage: Vec<TokenUsagePoint>,
-    /// Newest first, at most `USAGE_DETAIL_ROW_LIMIT` rows; `request_count` is the full count.
+    /// Newest first after the Requests table filters, at most `USAGE_DETAIL_ROW_LIMIT` rows;
+    /// `request_match_count` is how many rows matched those filters.
     pub requests: Vec<UsageDetailRequest>,
+    pub request_match_count: i64,
+    /// Choices for the Requests table filters, taken from the rows before those filters.
+    pub request_users: Vec<UsageDetailUser>,
+    pub request_endpoints: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UsageDetailUser {
+    pub id: i64,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1052,7 +1052,13 @@ impl Db {
                 },
             )
             .map_err(|err| err.to_string())?;
-        Ok(summarize_usage_detail(collect_rows(rows)?, &filter.models))
+        let table = RequestTableFilter {
+            model: filter.request_model.filter(|m| !m.is_empty()),
+            user_id: filter.request_user_id,
+            endpoint: filter.request_endpoint.filter(|e| !e.is_empty()),
+            status: filter.request_status,
+        };
+        Ok(summarize_usage_detail(collect_rows(rows)?, &filter.models, &table))
     }
 
     pub fn dashboard(
@@ -1240,8 +1246,31 @@ fn validate_password_strength(password: &str) -> Result<(), String> {
 
 pub const USAGE_DETAIL_ROW_LIMIT: usize = 500;
 
+/// Filters that narrow only the Usage detail Requests table.
+#[derive(Default)]
+struct RequestTableFilter {
+    model: Option<String>,
+    user_id: Option<i64>,
+    endpoint: Option<String>,
+    status: Option<String>,
+}
+
+impl RequestTableFilter {
+    fn matches(&self, r: &UsageDetailRequest) -> bool {
+        self.model.as_ref().map_or(true, |m| &r.model == m)
+            && self.user_id.map_or(true, |id| r.user_id == id)
+            && self.endpoint.as_ref().map_or(true, |e| &r.endpoint == e)
+            && match self.status.as_deref() {
+                Some("ok") => r.status_code < 400,
+                Some("error") => r.status_code >= 400,
+                _ => true,
+            }
+    }
+}
+
 /// Applies the model filter and adds up the rows (newest first, each with its local day).
-fn summarize_usage_detail(rows: Vec<(String, UsageDetailRequest)>, models: &[String]) -> UsageDetail {
+/// The Requests table gets the rows that also pass `table`.
+fn summarize_usage_detail(rows: Vec<(String, UsageDetailRequest)>, models: &[String], table: &RequestTableFilter) -> UsageDetail {
     use std::collections::BTreeMap;
     let mut available: Vec<String> = rows.iter().map(|(_, r)| r.model.clone()).collect();
     available.sort();
@@ -1312,8 +1341,22 @@ fn summarize_usage_detail(rows: Vec<(String, UsageDetailRequest)>, models: &[Str
             .cmp(&(a.input_tokens + a.output_tokens))
             .then_with(|| a.model.cmp(&b.model))
     });
+    let mut request_users: Vec<UsageDetailUser> = rows
+        .iter()
+        .map(|(_, r)| UsageDetailUser {
+            id: r.user_id,
+            name: r.display_name.clone().filter(|n| !n.is_empty()).or_else(|| r.username.clone()).unwrap_or_else(|| "Anonymous".into()),
+        })
+        .collect();
+    request_users.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
+    request_users.dedup_by_key(|u| u.id);
+    let mut request_endpoints: Vec<String> = rows.iter().map(|(_, r)| r.endpoint.clone()).collect();
+    request_endpoints.sort();
+    request_endpoints.dedup();
+    let request_count = rows.len() as i64;
+    let matched: Vec<UsageDetailRequest> = rows.into_iter().map(|(_, r)| r).filter(|r| table.matches(r)).collect();
     UsageDetail {
-        request_count: rows.len() as i64,
+        request_count,
         input_tokens: input,
         output_tokens: output,
         error_count: errors,
@@ -1321,7 +1364,10 @@ fn summarize_usage_detail(rows: Vec<(String, UsageDetailRequest)>, models: &[Str
         available_models: available,
         model_usage,
         daily_usage: by_day.into_values().collect(),
-        requests: rows.into_iter().take(USAGE_DETAIL_ROW_LIMIT).map(|(_, r)| r).collect(),
+        request_match_count: matched.len() as i64,
+        requests: matched.into_iter().take(USAGE_DETAIL_ROW_LIMIT).collect(),
+        request_users,
+        request_endpoints,
     }
 }
 
@@ -1601,6 +1647,29 @@ mod usage_detail_tests {
             .unwrap();
         assert_eq!(late.request_count, 1);
         assert_eq!(late.model_usage[0].model, "beta");
+
+        // Requests table filters narrow only the table; totals stay the same.
+        let errors = db
+            .usage_detail(a, "admin", UsageDetailFilter { request_status: Some("error".into()), ..Default::default() })
+            .unwrap();
+        assert_eq!(errors.request_count, 4);
+        assert_eq!(errors.request_match_count, 1);
+        assert_eq!(errors.requests.len(), 1);
+        assert_eq!(errors.requests[0].status_code, 500);
+        assert_eq!(errors.request_users.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), vec!["Admin", "Bob"]);
+        assert_eq!(errors.request_endpoints, vec!["/v1/chat/completions"]);
+
+        let bob_ok = db
+            .usage_detail(a, "admin", UsageDetailFilter { request_user_id: Some(b), request_status: Some("ok".into()), ..Default::default() })
+            .unwrap();
+        assert_eq!(bob_ok.request_match_count, 1);
+        assert_eq!(bob_ok.requests[0].model, "gamma");
+
+        let beta_rows = db
+            .usage_detail(a, "admin", UsageDetailFilter { request_model: Some("beta".into()), request_endpoint: Some("/v1/messages".into()), ..Default::default() })
+            .unwrap();
+        assert_eq!(beta_rows.request_match_count, 0);
+        assert_eq!(beta_rows.input_tokens, 147);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
