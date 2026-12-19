@@ -31,7 +31,20 @@ import { useIsCompact } from '../hooks/useIsCompact';
 import { formatBytes, downloadTextFile } from '../lib/format';
 
 export type ChatMsgAttachment = { name: string; mime: string; size: number; kind: 'text' | 'image' | 'binary'; content: string };
-export type ChatMsgMeta = { model?: string; output_tokens?: number; input_tokens?: number; time_ms?: number; finish_reason?: string; skills?: string[] };
+export type ChatMsgMeta = {
+  model?: string;
+  output_tokens?: number;
+  input_tokens?: number;
+  /** Total time from sending to the last token. */
+  time_ms?: number;
+  /** Time from sending to the first streamed token. */
+  ttft_ms?: number;
+  /** Decode speed reported by the runtime (falls back to output_tokens / time). */
+  tokens_per_second?: number;
+  cached_tokens?: number;
+  finish_reason?: string;
+  skills?: string[];
+};
 export type ChatMsg = { role: 'user' | 'assistant' | 'system'; content: string; attachments?: ChatMsgAttachment[]; timestamp?: number; meta?: ChatMsgMeta };
 export type ChatSession = { id: string; title: string; model: string; systemPrompt: string; messages: ChatMsg[]; createdAt: number; updatedAt: number };
 export type ChatAttachment = { id: string; name: string; mime: string; size: number; kind: 'text' | 'image' | 'binary'; content: string };
@@ -75,6 +88,32 @@ export function chatSessionMarkdown(session: ChatSession) {
     lines.push(message.content || '(empty)', '');
   }
   return lines.join('\n');
+}
+
+const STOP_REASON_LABELS: Record<string, string> = {
+  stop: 'EOS',
+  length: 'Max tokens',
+  stopped: 'Stopped by user',
+  tool_calls: 'Tool call',
+  content_filter: 'Content filter',
+};
+
+export function stopReasonLabel(reason: string) {
+  return STOP_REASON_LABELS[reason] ?? reason;
+}
+
+function formatSeconds(ms: number) {
+  return ms >= 60_000 ? `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s` : `${(ms / 1000).toFixed(2)}s`;
+}
+
+export function chatMsgSpeed(meta: ChatMsgMeta) {
+  if (meta.tokens_per_second && meta.tokens_per_second > 0) return meta.tokens_per_second;
+  if (meta.time_ms && meta.output_tokens) return meta.output_tokens / (meta.time_ms / 1000);
+  return undefined;
+}
+
+export function formatChatClock(timestamp: number) {
+  return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
 export function formatChatTime(timestamp?: number) {
@@ -233,6 +272,30 @@ function skillsPrompt(skills: SkillRecord[]): string {
     'You have the following skills. Follow a skill\'s instructions whenever the request matches its description.',
     ...skills.map(skill => `<skill name="${skill.name}" description="${skill.description.replace(/"/g, "'")}">\n${skill.instructions}\n</skill>`),
   ].join('\n\n');
+}
+
+/** Speed, token count, timing and stop reason of one assistant reply, shown next to its actions. */
+function ChatMsgStats({ meta, endedAt }: { meta?: ChatMsgMeta; endedAt?: number }) {
+  const items: { key: string; icon?: string; text: string; title: string }[] = [];
+  const speed = meta ? chatMsgSpeed(meta) : undefined;
+  if (speed) items.push({ key: 'speed', icon: 'lightning-charge', text: `${speed.toFixed(1)} tok/s`, title: 'Generation speed (tokens per second)' });
+  if (meta?.output_tokens) items.push({ key: 'tokens', text: `${meta.output_tokens.toLocaleString()} tokens`, title: `Output tokens${meta.input_tokens ? ` · ${meta.input_tokens.toLocaleString()} input tokens` : ''}${meta.cached_tokens ? ` (${meta.cached_tokens.toLocaleString()} cached)` : ''}` });
+  if (meta?.time_ms) items.push({ key: 'time', icon: 'stopwatch', text: formatSeconds(meta.time_ms), title: 'Total time from sending to the last token' });
+  if (meta?.ttft_ms) items.push({ key: 'ttft', text: `${formatSeconds(meta.ttft_ms)} to first token`, title: 'Time from sending to the first token' });
+  if (meta?.finish_reason) items.push({ key: 'stop', text: `Stop: ${stopReasonLabel(meta.finish_reason)}`, title: `Stop reason: ${meta.finish_reason}` });
+  if (endedAt) items.push({ key: 'ended', icon: 'clock', text: `Ended ${formatChatClock(endedAt < 10_000_000_000 ? endedAt * 1000 : endedAt)}`, title: `Finished at ${formatChatTime(endedAt)}` });
+  if (meta?.skills?.length) items.push({ key: 'skills', text: `Skills: ${meta.skills.join(', ')}`, title: 'Skills turned on for this reply' });
+  if (items.length === 0) return null;
+  return (
+    <div className="appChatMsgStatRow">
+      {items.map((item, idx) => (
+        <React.Fragment key={item.key}>
+          {idx > 0 && <span className="appChatMsgStatSep" aria-hidden="true">·</span>}
+          <span className="appChatMsgStat" title={item.title}>{item.icon && <Bi name={item.icon} />}{item.text}</span>
+        </React.Fragment>
+      ))}
+    </div>
+  );
 }
 export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAccount; requestedModel?: string }) {
   const isAdmin = currentUser.role === 'admin';
@@ -773,20 +836,29 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
     const requestId = `chat-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     activeRequestIdRef.current = requestId;
     setStreamingText('');
+    const sentAt = Date.now();
+    let firstTokenAt: number | undefined;
     const unlisten = await listen<{ request_id: string; delta: string }>('chat-delta', event => {
-      if (event.payload.request_id === requestId) setStreamingText(prev => prev + event.payload.delta);
+      if (event.payload.request_id !== requestId) return;
+      firstTokenAt ??= Date.now();
+      setStreamingText(prev => prev + event.payload.delta);
     });
     try {
-      const raw = await invoke<{ text: string; output_tokens: number; input_tokens: number; time_ms: number; finish_reason?: string }>('chat', { model: modelAtSend, messages: fullMessages, params: Object.keys(inferParams).length > 0 ? inferParams : null, userId: currentUser.id, requestId });
+      const raw = await invoke<{ text: string; output_tokens: number; input_tokens: number; time_ms: number; tokens_per_second?: number | null; cached_tokens?: number | null; finish_reason?: string }>('chat', { model: modelAtSend, messages: fullMessages, params: Object.keys(inferParams).length > 0 ? inferParams : null, userId: currentUser.id, requestId });
       const assistantMsg: ChatMsg = {
         role: 'assistant',
         content: raw.text,
+        // The reply's end time: shown as "Ended" under the message.
         timestamp: Date.now(),
         meta: {
           model: modelAtSend,
           output_tokens: raw.output_tokens,
           input_tokens: raw.input_tokens,
-          time_ms: raw.time_ms,
+          // A stopped reply reports 0 from the backend, so fall back to the wall time.
+          time_ms: raw.time_ms || Date.now() - sentAt,
+          ttft_ms: firstTokenAt ? firstTokenAt - sentAt : undefined,
+          tokens_per_second: raw.tokens_per_second ?? undefined,
+          cached_tokens: raw.cached_tokens ?? undefined,
           finish_reason: raw.finish_reason,
           skills: skillsAtSend.length ? skillsAtSend.map(skill => skill.name) : undefined,
         },
@@ -1009,24 +1081,16 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                       <div className="appChatAsstContent">
                         <MarkdownView content={msg.content} />
                       </div>
-                      {msg.meta && (
-                        <div className="appChatMsgStatRow">
-                          {msg.meta.time_ms && msg.meta.output_tokens
-                          ? <span><Bi name="lightbulb" /> {(msg.meta.output_tokens / (msg.meta.time_ms / 1000)).toFixed(1)} tok/s</span>
-                          : null}
-                          {msg.meta.output_tokens ? <span>· {msg.meta.output_tokens} tokens</span> : null}
-                          {msg.meta.time_ms ? <span>· {(msg.meta.time_ms / 1000).toFixed(2)}s</span> : null}
-                          {msg.meta.finish_reason ? <span>· Stop: {msg.meta.finish_reason}</span> : null}
-                          {msg.meta.skills?.length ? <span>· Skills: {msg.meta.skills.join(', ')}</span> : null}
+                      <div className="appChatMsgFooter">
+                        <div className="appChatMsgActions">
+                          <button type="button" className="appChatMsgAction" title="Copy" aria-label="Copy message" onClick={() => void navigator.clipboard.writeText(msg.content)}>
+                            <Bi name="copy" />
+                          </button>
+                          <button type="button" className="appChatMsgAction" title="Delete" aria-label="Delete message" onClick={() => updateActiveSession(s => ({ messages: s.messages.filter((_, idx) => idx !== i) }))}>
+                            <Bi name="trash3" />
+                          </button>
                         </div>
-                      )}
-                      <div className="appChatMsgActions">
-                        <button type="button" className="appChatMsgAction" title="Copy" aria-label="Copy message" onClick={() => void navigator.clipboard.writeText(msg.content)}>
-                          <Bi name="copy" />
-                        </button>
-                        <button type="button" className="appChatMsgAction" title="Delete" aria-label="Delete message" onClick={() => updateActiveSession(s => ({ messages: s.messages.filter((_, idx) => idx !== i) }))}>
-                          <Bi name="trash3" />
-                        </button>
+                        <ChatMsgStats meta={msg.meta} endedAt={msg.timestamp} />
                       </div>
                     </div>
                   )

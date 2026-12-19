@@ -259,6 +259,10 @@ pub struct ChatMessageRecord {
     pub role: String,
     pub content: String,
     pub timestamp: Option<i64>,
+    /// Reply stats shown under an assistant message (model, tokens, speed, timing, stop
+    /// reason). Kept as opaque JSON so the frontend can add fields without a Rust change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
