@@ -83,6 +83,7 @@ export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAc
     <Stack>
       <Header title="Profile" subtitle="Your account and your personal API keys." />
       {saveError ? <ErrorCard message={saveError} /> : null}
+      <div className="profileGrid">
       <Card withBorder>
         <Stack>
           <TextInput label="Username" value={username} onChange={e => setUsername(e.currentTarget.value)} />
@@ -91,12 +92,13 @@ export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAc
           {password && <PasswordRules password={password} />}
           <Group>
             <Text size="sm" c="dimmed">Role: <Text span c="var(--text)">{currentUser.role}</Text></Text>
-            <Text size="sm" c="dimmed">User ID: <Text span className="mono" c="var(--text)">{currentUser.uid}</Text></Text>
+            <Text size="sm" c="dimmed" className="profileUid">User ID: <Text span className="mono" c="var(--text)">{currentUser.uid}</Text></Text>
           </Group>
           <Group justify="end"><Button onClick={saveProfile} disabled={!username.trim() || !displayName.trim()}>Save changes</Button></Group>
         </Stack>
       </Card>
       <RecoveryCodesCard currentUser={currentUser} onToast={setToast} />
+      </div>
       <Card withBorder>
         <Group justify="space-between" align="center">
           <Text component="h2" className="lbl cardTitle">Personal API keys</Text>
