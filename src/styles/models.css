@@ -916,3 +916,44 @@
 .fitStar { color: var(--accent); margin-right: 6px; }
 
 .hfFileOptionList { max-height: 300px; }
+
+/* ── What one download brings (model + optional companions) ── */
+.dlBundle {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: grid;
+  overflow: hidden;
+}
+
+.dlBundleTitle {
+  background: var(--panel-3);
+  color: var(--muted);
+  font-family: var(--font-label);
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  padding: 6px 12px;
+  text-transform: uppercase;
+}
+
+.dlBundleRow {
+  align-items: flex-start;
+  border-top: 1px solid var(--line-soft);
+  display: grid;
+  gap: 12px;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  padding: 10px 12px;
+}
+
+.dlBundleOk { color: var(--green); font-size: 16px; justify-self: center; margin-top: 2px; }
+
+.dlBundleText { display: grid; gap: 3px; min-width: 0; }
+.dlBundleText strong { color: var(--text); font-size: 13px; }
+.dlBundleText span { color: var(--muted); font-size: 12px; }
+.dlBundleSelect { margin-top: 4px; max-width: 280px; }
+
+.dlBundleSize {
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+}

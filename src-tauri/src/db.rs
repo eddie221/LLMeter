@@ -643,6 +643,8 @@ impl Db {
                     // Skip auxiliary files (mmproj, vision encoders) — not standalone loadable models
                     let lower_name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
                     if lower_name.contains("mmproj") { continue; }
+                    // A split GGUF runs from its first part; the other parts are not models.
+                    if is_later_split_part(&lower_name) { continue; }
                     // Skip if already tracked
                     let exists: bool = conn
                         .query_row("SELECT 1 FROM models WHERE path = ?1", params![path_str], |_| Ok(true))
@@ -2218,5 +2220,28 @@ mod password_recovery_tests {
         db.reset_admin_password_locally(LocalResetRequest { username: "admin".into(), new_password: NEW_PW.into() }).unwrap();
         assert!(login(&db, "admin", NEW_PW).is_ok());
         assert!(login(&db, "admin", PW).is_err());
+    }
+}
+
+/// `model-00002-of-00003.gguf` and later parts: llama-server opens part 1 and finds the rest.
+pub fn is_later_split_part(file_name: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    let Some(stem) = lower.strip_suffix(".gguf") else { return false };
+    let Some((head, total)) = stem.rsplit_once("-of-") else { return false };
+    let index = head.rsplit(|c: char| !c.is_ascii_digit()).next().unwrap_or("");
+    index.len() == 5 && total.len() == 5 && total.chars().all(|c| c.is_ascii_digit()) && index != "00001"
+}
+
+#[cfg(test)]
+mod split_part_tests {
+    use super::is_later_split_part;
+
+    #[test]
+    fn only_parts_after_the_first_are_skipped() {
+        assert!(!is_later_split_part("Qwen3-235B-Q4_K_M-00001-of-00003.gguf"));
+        assert!(is_later_split_part("Qwen3-235B-Q4_K_M-00002-of-00003.gguf"));
+        assert!(is_later_split_part("model-00003-of-00003.GGUF"));
+        assert!(!is_later_split_part("Qwen3-8B-Q4_K_M.gguf"));
+        assert!(!is_later_split_part("weird-of-model.gguf"));
     }
 }
