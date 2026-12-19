@@ -145,7 +145,16 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
   const visibleUsers = usersTable.rows;
   const apiKeysTable = useTableState(keys.data, (key) => `${key.id} ${key.username ?? ''} ${key.display_name ?? ''} ${key.label} ${key.key_prefix}`);
   const visibleApiKeys = apiKeysTable.rows;
-  const authEventsTable = useTableState(authEvents.data, (e) => `${e.username} ${authEventLabels[e.event] ?? e.event} ${e.actor ?? ''} ${authEventSources[e.source] ?? e.source}`);
+  const [eventUser, setEventUser] = useState<string | null>(null);
+  const [eventType, setEventType] = useState<string | null>(null);
+  const [eventSource, setEventSource] = useState<string | null>(null);
+  const eventFiltersActive = Boolean(eventUser || eventType || eventSource);
+  const eventUserOptions = useMemo(() => [...new Set((authEvents.data ?? []).map((e) => e.username))].sort(), [authEvents.data]);
+  const eventTypeOptions = useMemo(() => [...new Set((authEvents.data ?? []).map((e) => e.event))].map((value) => ({ value, label: authEventLabels[value] ?? value })), [authEvents.data]);
+  const eventSourceOptions = useMemo(() => [...new Set((authEvents.data ?? []).map((e) => e.source))].filter((value) => authEventSources[value]).map((value) => ({ value, label: authEventSources[value] })), [authEvents.data]);
+  const filteredAuthEvents = useMemo(() => (authEvents.data ?? []).filter((e) =>
+    (!eventUser || e.username === eventUser) && (!eventType || e.event === eventType) && (!eventSource || e.source === eventSource)), [authEvents.data, eventUser, eventType, eventSource]);
+  const authEventsTable = useTableState(filteredAuthEvents, (e) => `${e.username} ${authEventLabels[e.event] ?? e.event} ${e.actor ?? ''} ${authEventSources[e.source] ?? e.source}`);
   const adminDeleteTitle = adminDeleteTarget?.type === 'user' ? 'Delete user' : 'Delete API key';
   const adminDeleteDescription = adminDeleteTarget?.type === 'user'
     ? <>Delete user <Text span fw={700}>{adminDeleteTarget.user.username}</Text> ({adminDeleteTarget.user.display_name})?</>
@@ -249,7 +258,12 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
       <Card withBorder>
         <Group justify="space-between">
           <Text component="h2" className="lbl cardTitle">Password activity</Text>
-          <TableControls {...authEventsTable.controls} searchPlaceholder="User, event…" />
+          <TableControls {...authEventsTable.controls} total={authEvents.data?.length ?? 0} searchPlaceholder="User, event…">
+            <Select label="User" size="xs" w={140} clearable placeholder="All users" data={eventUserOptions} value={eventUser} onChange={setEventUser} />
+            <Select label="Event" size="xs" w={220} clearable placeholder="All events" data={eventTypeOptions} value={eventType} onChange={setEventType} />
+            <Select label="From" size="xs" w={130} clearable placeholder="Anywhere" data={eventSourceOptions} value={eventSource} onChange={setEventSource} />
+            {eventFiltersActive ? <Button variant="subtle" size="xs" onClick={() => { setEventUser(null); setEventType(null); setEventSource(null); }} leftSection={<Bi name="x-lg" />}>Clear filters</Button> : null}
+          </TableControls>
         </Group>
         <Table.ScrollContainer minWidth={760}>
           <Table>
@@ -267,6 +281,7 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
         </Table.ScrollContainer>
         {authEvents.data && authEvents.data.length === 0 ? <Text size="sm" c="dimmed" ta="center" py="md">No password resets or lockouts yet.</Text> : null}
         {authEventsTable.noMatches ? <NoMatches search={authEventsTable.search} /> : null}
+        {eventFiltersActive && filteredAuthEvents.length === 0 ? <Text size="sm" c="dimmed" ta="center" py="md">No events match these filters.</Text> : null}
       </Card>
       <ConfirmModal
         opened={Boolean(resetTarget)}
