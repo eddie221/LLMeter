@@ -561,6 +561,13 @@ impl ModelRuntime {
         } else {
             context_length
         };
+        if backend == RuntimeBackend::Mlx && is_mlx_embedding_model(std::path::Path::new(&model.path)) {
+            return Err(format!(
+                "'{}' is an embedding model. MLX models run on mlx-lm, which only generates text and cannot load embedding models. \
+                 Use a GGUF build of this model and load it with 'Enable embeddings' checked.",
+                model.name
+            ));
+        }
         let mut settings = db.get_settings()?;
         if backend == RuntimeBackend::Mlx && settings.mlx_python_path.as_deref().map(str::trim).filter(|p| !p.is_empty()).is_none() {
             settings.mlx_python_path = crate::mlx_env::ensure(db, self).await?
@@ -665,6 +672,15 @@ impl ModelRuntime {
                 }
                 Ok(None) => {}
                 Err(err) => return Err(err.to_string()),
+            }
+            // Newer mlx-lm answers /health with 503 once its loading thread has
+            // died, so a load failure must also end this wait, not only the warmup.
+            if load_error.lock().unwrap().is_some() {
+                sleep(Duration::from_millis(300)).await;
+                let err = load_error.lock().unwrap().clone().unwrap_or_default();
+                let _ = child.kill().await;
+                self.push_log(format!("[{runtime_name}] ERROR — mlx-lm could not load the model: {err}")).await;
+                return Err(mlx_load_error_message(&err));
             }
             if let Ok(resp) = self.client
                 .get(&health_url)
@@ -944,9 +960,11 @@ fn find_free_port() -> Result<u16, String> {
     Ok(port)
 }
 
-/// Spots mlx-lm's model-loading thread dying. mlx-lm prints
-/// `Exception in thread ... (_generate):` followed by a Python traceback; the
-/// last `SomeError: message` line of that traceback is the reason.
+/// Spots mlx-lm's model-loading thread dying. Older mlx-lm prints
+/// `Exception in thread ... (_generate):`, newer releases log
+/// `... ERROR - mlx_lm.server generation thread died: <reason>`; either is
+/// followed by a Python traceback whose last `SomeError: message` line is the
+/// reason.
 #[derive(Default)]
 struct MlxLoadWatch {
     in_traceback: bool,
@@ -958,6 +976,11 @@ impl MlxLoadWatch {
             self.in_traceback = true;
             return None;
         }
+        if let Some((_, reason)) = line.split_once("generation thread died:") {
+            self.in_traceback = true;
+            let reason = reason.trim();
+            return (!reason.is_empty()).then(|| reason.to_string());
+        }
         if !self.in_traceback || line.starts_with(char::is_whitespace) {
             return None;
         }
@@ -967,6 +990,22 @@ impl MlxLoadWatch {
             && (name.ends_with("Error") || name.ends_with("Exception"));
         is_exception.then(|| format!("{name}:{rest}").trim().to_string())
     }
+}
+
+/// True when an MLX folder holds an embedding model (a sentence-transformers
+/// export or an `*Embedding*` architecture). mlx-lm only generates text, so
+/// such a model can never load there.
+fn is_mlx_embedding_model(dir: &std::path::Path) -> bool {
+    if dir.join("modules.json").is_file() || dir.join("config_sentence_transformers.json").is_file() {
+        return true;
+    }
+    let Ok(text) = std::fs::read_to_string(dir.join("config.json")) else { return false };
+    let Ok(config) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
+    let model_type = config["model_type"].as_str().unwrap_or_default().to_ascii_lowercase();
+    let embedding_arch = config["architectures"]
+        .as_array()
+        .is_some_and(|a| a.iter().filter_map(|v| v.as_str()).any(|n| n.contains("Embedding")));
+    model_type.contains("embedding") || embedding_arch
 }
 
 fn mlx_load_error_message(err: &str) -> String {
@@ -1044,6 +1083,40 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(runtime.active.lock().await.get("m").copied(), Some(1));
         drop(held);
+    }
+
+    #[test]
+    fn mlx_load_watch_reads_newer_generation_thread_died_lines() {
+        let log = [
+            "2026-12-19 21:42:24,792 - ERROR - mlx_lm.server generation thread died: Model type embedding_gemma2 not supported.",
+            "Traceback (most recent call last):",
+            "ModuleNotFoundError: No module named 'mlx_lm.models.embedding_gemma2'",
+            "The above exception was the direct cause of the following exception:",
+            "ValueError: Model type embedding_gemma2 not supported.",
+        ];
+        let mut watch = MlxLoadWatch::default();
+        let found: Vec<String> = log.iter().filter_map(|l| watch.feed(l)).collect();
+        assert_eq!(found.first().unwrap(), "Model type embedding_gemma2 not supported.");
+        assert_eq!(found.last().unwrap(), "ValueError: Model type embedding_gemma2 not supported.");
+    }
+
+    #[test]
+    fn embedding_models_are_recognised_in_mlx_folders() {
+        let root = std::env::temp_dir().join(crate::auth::generate_secret("llmeter-embed-test"));
+        let st = root.join("st");
+        let arch = root.join("arch");
+        let llm = root.join("llm");
+        for d in [&st, &arch, &llm] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(st.join("config.json"), r#"{"model_type":"gemma3_text"}"#).unwrap();
+        std::fs::write(st.join("modules.json"), "[]").unwrap();
+        std::fs::write(arch.join("config.json"), r#"{"model_type":"embedding_gemma2","architectures":["EmbeddingGemma2Model"]}"#).unwrap();
+        std::fs::write(llm.join("config.json"), r#"{"model_type":"qwen3","architectures":["Qwen3ForCausalLM"]}"#).unwrap();
+        assert!(is_mlx_embedding_model(&st));
+        assert!(is_mlx_embedding_model(&arch));
+        assert!(!is_mlx_embedding_model(&llm));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
