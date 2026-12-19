@@ -14,6 +14,11 @@ export { TauriEvent };
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 export const isWeb = !isTauri;
 
+/** Label of the desktop window this page runs in (`main`, or `tray` for the menu bar panel). */
+export const windowLabel: string | null = isTauri
+  ? ((window as any).__TAURI_INTERNALS__?.metadata?.currentWindow?.label ?? null)
+  : null;
+
 type Args = Record<string, any> | undefined;
 type Unlisten = () => void;
 

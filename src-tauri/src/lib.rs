@@ -9,6 +9,7 @@ mod mlx_env;
 mod runtime_backend;
 mod server;
 mod skills;
+mod tray;
 mod types;
 
 use crate::db::Db;
@@ -1830,6 +1831,10 @@ pub fn run() {
                     Err(err) => tracing::warn!(error = %err, "local HTTP control service failed"),
                 }
             });
+            // A missing tray (e.g. no status notifier on some Linux desktops) must not stop the app.
+            if let Err(err) = tray::setup(app.handle()) {
+                tracing::warn!(error = %err, "menu bar status icon unavailable");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1885,7 +1890,11 @@ pub fn run() {
             list_skills,
             save_skill,
             delete_skill,
-            get_cli_binary_path
+            get_cli_binary_path,
+            tray::tray_snapshot,
+            tray::tray_open_main,
+            tray::tray_hide,
+            tray::tray_quit
         ])
         .on_window_event(|window, event| {
             // macOS convention: closing the window hides it rather than
