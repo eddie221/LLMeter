@@ -697,13 +697,27 @@
   40% { opacity: 1; transform: scale(1); }
 }
 
+.appChatMsgFooter {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 4px;
+}
 .appChatMsgStatRow {
+  align-items: center;
   color: var(--muted);
   display: flex;
+  flex-wrap: wrap;
   font-size: 12px;
-  gap: 6px;
-  margin-top: 6px;
-  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+  gap: 2px 6px;
+}
+.appChatMsgStat {
+  align-items: center;
+  display: inline-flex;
+  gap: 4px;
+  white-space: nowrap;
 }
 
 .appChatMsgActions {
@@ -1304,8 +1318,8 @@
 .appChatAsstModelLabel { color: var(--blue); font-size: 12px; letter-spacing: 0.02em; text-transform: none; }
 .appChatAsstContent { color: var(--text); max-width: 100%; }
 
-.appChatMsgStatRow { order: 3; }
-.appChatMsgActions { opacity: 1; order: 2; }
+.appChatMsgFooter { order: 2; }
+.appChatMsgActions { opacity: 1; margin-top: 0; }
 .appChatMsgAction { background: rgba(125, 140, 163, 0.08); border-radius: 8px; padding: 5px 8px; }
 
 .appChatComposer { background: transparent; margin-inline: auto; max-width: 880px; padding: 0 24px 18px; width: 100%; }

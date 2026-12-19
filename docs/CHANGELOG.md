@@ -12,6 +12,7 @@
 
 ## Unreleased
 
+- Chat replies now show their stats next to the Copy / Delete buttons: speed (tok/s, the runtime's own figure when it reports one), output tokens, total time, time to first token, stop reason (EOS, Max tokens, Stopped by user, ...) and the time the reply ended. Fixed those stats disappearing after switching chats or reopening the app: saved chat sessions now keep each message's `meta` (`ChatMessageRecord.meta`). Replies saved before this fix only show their end time.
 - Added filters to the Requests table in Usage detail: model, user (admins), endpoint and status (All / OK / Errors), with a Clear filters button. They narrow only that table, not the totals, donuts or trend. The server applies them before the 500-row limit, so the count ("6 of 120 requests") and paging cover every match. Reset clears them too, and the CSV export lists them.
 - Fixed Usage detail sometimes opening empty: `useAsyncData` now reloads when its `enabled` flag turns on, so a view that stays mounted (like this dialog) loads when it opens.
 - The Queue page's Mine / All users switch now uses the same joined segmented control as the Overview and Usage detail time range, instead of two separate buttons. The control is one shared component (`Segmented` in `src/components/common.tsx`, styles in `components.css`), and its keyboard focus ring is drawn inside each button so the group does not clip it.
