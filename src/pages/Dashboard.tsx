@@ -25,8 +25,8 @@ import type {
   TokenUsagePoint,
   UserAccount,
 } from '../types';
-import { modelChartColors } from '../constants';
-import { Header, ErrorCard, NoMatches, TableControls } from '../components/common';
+import { modelChartColors, timeRangeOptions } from '../constants';
+import { Header, ErrorCard, NoMatches, Segmented, TableControls } from '../components/common';
 import { Bi } from '../components/Bi';
 import { useTableState } from '../hooks/useTableState';
 import { UsageDetailModal } from './UsageDetail';
@@ -621,9 +621,7 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
         value={filterModel}
         onChange={setFilterModel}
       />
-      <div className="rangeSegment" role="group" aria-label="Time range">
-        {([['today', 'Today'], ['7d', '7D'], ['30d', '30D'], ['all', 'All'], ['custom', 'Custom']] as [TimeRange, string][]).map(([key, label]) => <button key={key} type="button" className={timeRange === key ? 'active' : ''} aria-pressed={timeRange === key} onClick={() => selectRange(key)}>{label}</button>)}
-      </div>
+      <Segmented<TimeRange> label="Time range" options={timeRangeOptions} value={timeRange} onSelect={selectRange} />
       {timeRange === 'custom' && customStart ? <Text size="sm" c="dimmed">{customStart} → {customEnd || customStart}</Text> : null}
     </Group>
     <Modal opened={customOpen} onClose={() => setCustomOpen(false)} title="Select date range" centered size="auto">

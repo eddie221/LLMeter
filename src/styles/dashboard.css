@@ -575,16 +575,14 @@
 .donutLegendValue { color: var(--muted); font-variant-numeric: tabular-nums; }
 
 /* ── Overview: trend chart panel ── */
-.chartTabs,
-.rangeSegment {
+.chartTabs {
   border: 1px solid var(--line-strong);
   border-radius: 6px;
   display: inline-flex;
   overflow: hidden;
 }
 
-.chartTab,
-.rangeSegment button {
+.chartTab {
   background: transparent;
   border: 0;
   border-right: 1px solid var(--line);
@@ -600,12 +598,9 @@
   white-space: nowrap;
 }
 
-.chartTab:last-child,
-.rangeSegment button:last-child { border-right: 0; }
-.chartTab:hover,
-.rangeSegment button:hover { color: var(--text); }
-.chartTab.active,
-.rangeSegment button.active { background: var(--accent-dim); color: var(--accent); }
+.chartTab:last-child { border-right: 0; }
+.chartTab:hover { color: var(--text); }
+.chartTab.active { background: var(--accent-dim); color: var(--accent); }
 
 .trendBody { padding: 8px 24px 20px; }
 

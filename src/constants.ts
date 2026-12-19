@@ -1,4 +1,13 @@
-import type { ModelLoadSettings, Page } from './types';
+import type { ModelLoadSettings, Page, TimeRange } from './types';
+
+// Options for the time range segmented control (Overview and Usage detail).
+export const timeRangeOptions: Array<{ value: TimeRange; label: string }> = [
+  { value: 'today', label: 'Today' },
+  { value: '7d', label: '7D' },
+  { value: '30d', label: '30D' },
+  { value: 'all', label: 'All' },
+  { value: 'custom', label: 'Custom' },
+];
 
 export const pageLabels: Array<[Page, string]> = [
   ['dashboard', 'Dashboard'],

@@ -131,6 +131,28 @@ export function ErrorCard({ message }: { message: string }) {
   return <Card withBorder className="noticeCard error"><Text>{message}</Text></Card>;
 }
 
+export type SegmentOption<T extends string> = { value: T; label: string };
+
+// Joined buttons for picking one option (time range, whose requests). Clicking the
+// active option still calls onSelect, so "Custom" can reopen its date dialog.
+export function Segmented<T extends string>({ label, options, value, onSelect }: { label: string; options: SegmentOption<T>[]; value: T; onSelect: (value: T) => void }) {
+  return (
+    <div className="segmented" role="group" aria-label={label}>
+      {options.map(option => (
+        <button
+          key={option.value}
+          type="button"
+          className={option.value === value ? 'active' : undefined}
+          aria-pressed={option.value === value}
+          onClick={() => onSelect(option.value)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /**
  * Shows a newly created API key once. The user must close it explicitly
  * (no click-outside / Escape) so the secret is not lost by accident.

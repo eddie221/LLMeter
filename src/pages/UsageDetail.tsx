@@ -4,7 +4,8 @@ import { useEffect, useMemo, useState } from 'react';
 
 import type { DashboardScope, TimeRange, UsageDetail, UsageDetailModel, UserAccount } from '../types';
 import { Bi } from '../components/Bi';
-import { ErrorCard, TableControls } from '../components/common';
+import { ErrorCard, Segmented, TableControls } from '../components/common';
+import { timeRangeOptions } from '../constants';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { useTableState } from '../hooks/useTableState';
 import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
@@ -217,11 +218,12 @@ export function UsageDetailModal({ opened, onClose, currentUser, users, focus, i
             maxDropdownHeight={280}
             nothingFoundMessage="No model in this range"
           />
-          <div className="rangeSegment" role="group" aria-label="Time range">
-            {([['today', 'Today'], ['7d', '7D'], ['30d', '30D'], ['all', 'All'], ['custom', 'Custom']] as [TimeRange, string][]).map(([key, label]) => (
-              <button key={key} type="button" className={timeRange === key ? 'active' : ''} aria-pressed={timeRange === key} onClick={() => { if (key === 'custom') setCustomOpen(true); setTimeRange(key); }}>{label}</button>
-            ))}
-          </div>
+          <Segmented<TimeRange>
+            label="Time range"
+            options={timeRangeOptions}
+            value={timeRange}
+            onSelect={(key) => { if (key === 'custom') setCustomOpen(true); setTimeRange(key); }}
+          />
           <TextInput
             size="sm"
             className="usageDetailSearch"
