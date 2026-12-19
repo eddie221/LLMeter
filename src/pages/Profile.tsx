@@ -19,6 +19,7 @@ import { useAsyncData } from '../hooks/useAsyncData';
 import { useTableState } from '../hooks/useTableState';
 import { PasswordRules } from './Auth';
 import { Bi } from '../components/Bi';
+import { RecoveryCodesCard } from '../components/RecoveryCodes';
 
 export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAccount; onUpdateUser: (u: UserAccount) => void }) {
   const keys = useAsyncData<ApiKeyRecord[]>(() => invoke('list_api_keys', { userId: currentUser.id }), [currentUser.id]);
@@ -95,6 +96,7 @@ export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAc
           <Group justify="end"><Button onClick={saveProfile} disabled={!username.trim() || !displayName.trim()}>Save changes</Button></Group>
         </Stack>
       </Card>
+      <RecoveryCodesCard currentUser={currentUser} onToast={setToast} />
       <Card withBorder>
         <Group justify="space-between" align="center">
           <Text component="h2" className="lbl cardTitle">Personal API keys</Text>

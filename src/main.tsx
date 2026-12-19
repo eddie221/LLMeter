@@ -6,8 +6,12 @@ import { cssVariablesResolver, theme } from './theme';
 import { invoke, isWeb, restoreWebSession, signOut, SIGNED_OUT_EVENT, windowLabel } from './lib/backend';
 import {
   Badge,
+  Button,
   Container,
+  Group,
   MantineProvider,
+  Modal,
+  Stack,
   Text,
 } from '@mantine/core';
 import React, { useEffect, useState } from 'react';
@@ -16,6 +20,7 @@ import { createRoot } from 'react-dom/client';
 import type {
   LoginResult,
   Page,
+  RecoveryCodeStatus,
   ServerStatus,
   UserAccount,
 } from './types';
@@ -23,7 +28,8 @@ import { pageLabels } from './constants';
 import { ErrorCard } from './components/common';
 import { useAsyncData } from './hooks/useAsyncData';
 import { useIsCompact } from './hooks/useIsCompact';
-import { AuthFrame, LoginScreen, SetupScreen } from './pages/Auth';
+import { AuthFrame, ChangePasswordScreen, ForgotPasswordScreen, LoginScreen, SetupScreen } from './pages/Auth';
+import { RecoveryCodesModal } from './components/RecoveryCodes';
 import { ChatPage } from './pages/Chat';
 import { DashboardPage } from './pages/Dashboard';
 import { LogsPage } from './pages/Logs';
@@ -73,32 +79,91 @@ function App() {
     return () => { cancelled = true; window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut); };
   }, []);
 
-  const logout = () => { void signOut(); setCurrentUser(null); };
+  // Signed-out screens: log in, forgot password, or replace a temporary password.
+  const [authView, setAuthView] = useState<'login' | 'forgot'>('login');
+  const [pendingChange, setPendingChange] = useState<{ username: string; password: string } | null>(null);
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
+  const [setupCodes, setSetupCodes] = useState<string[] | null>(null);
+
+  const logout = () => { void signOut(); setCurrentUser(null); setAuthView('login'); setLoginNotice(null); };
 
   const login = async (username: string, password: string) => {
     const result = await invoke<LoginResult>('login', { input: { username, password } });
+    if (result.user.must_change_password) {
+      setPendingChange({ username: result.user.username, password });
+      return;
+    }
+    setLoginNotice(null);
     setCurrentUser(result.user);
     setPage('dashboard');
   };
 
   const setup = async (username: string, displayName: string, password: string) => {
     const user = await invoke<UserAccount>('setup_admin', { input: { username, display_name: displayName, password } });
+    // The first admin gets recovery codes right away, so a forgotten password is never a dead end.
+    try { setSetupCodes(await invoke<string[]>('generate_recovery_codes', { userId: user.id, password })); } catch { /* can be made later in Profile */ }
     setCurrentUser(user);
     setNeedsSetup(false);
     setPage('dashboard');
   };
 
+  const signedOut = needsSetup === false && !currentUser;
   return (
     <MantineProvider theme={theme} cssVariablesResolver={cssVariablesResolver} defaultColorScheme="dark" forceColorScheme="dark">
       {needsSetup === null ? <AuthFrame title="LLMeter"><Text>Loading...</Text>{error ? <ErrorCard message={error} /> : null}</AuthFrame> : null}
       {needsSetup === true ? <SetupScreen onSetup={setup} /> : null}
-      {needsSetup === false && !currentUser ? <LoginScreen onLogin={login} /> : null}
-      {currentUser ? <Shell currentUser={currentUser} page={page} setPage={setPage} onLogout={logout} onUpdateUser={setCurrentUser} /> : null}
+      {signedOut && pendingChange ? (
+        <ChangePasswordScreen
+          username={pendingChange.username}
+          currentPassword={pendingChange.password}
+          onCancel={() => setPendingChange(null)}
+          onDone={async (user, newPassword) => {
+            setPendingChange(null);
+            try { await login(user.username, newPassword); } catch { setLoginNotice('Password changed. Log in with your new password.'); }
+          }}
+        />
+      ) : null}
+      {signedOut && !pendingChange && authView === 'forgot' ? (
+        <ForgotPasswordScreen onBack={() => setAuthView('login')} onDone={(message) => { setLoginNotice(message); setAuthView('login'); }} />
+      ) : null}
+      {signedOut && !pendingChange && authView === 'login' ? <LoginScreen onLogin={login} onForgot={() => { setLoginNotice(null); setAuthView('forgot'); }} notice={loginNotice} /> : null}
+      {currentUser ? <Shell currentUser={currentUser} page={page} setPage={setPage} onLogout={logout} onUpdateUser={setCurrentUser} suppressRecoveryPrompt={Boolean(setupCodes)} /> : null}
+      {currentUser ? <RecoveryCodesModal codes={setupCodes} username={currentUser.username} onClose={() => setSetupCodes(null)} /> : null}
     </MantineProvider>
   );
 }
 
-function Shell({ currentUser, page, setPage, onLogout, onUpdateUser }: { currentUser: UserAccount; page: Page; setPage: (page: Page) => void; onLogout: () => void; onUpdateUser: (u: UserAccount) => void }) {
+const RECOVERY_PROMPT_KEY = 'llmeter.recoveryPromptDismissed';
+
+/** Once per account, suggest recovery codes to anyone who has none. */
+function RecoveryCodesPrompt({ currentUser, onSetUp }: { currentUser: UserAccount; onSetUp: () => void }) {
+  const [open, setOpen] = useState(false);
+  const storageKey = `${RECOVERY_PROMPT_KEY}.${currentUser.uid}`;
+  useEffect(() => {
+    let dismissed = false;
+    try { dismissed = localStorage.getItem(storageKey) === '1'; } catch { /* storage unavailable */ }
+    if (dismissed) return;
+    let cancelled = false;
+    invoke<RecoveryCodeStatus>('recovery_code_status', { userId: currentUser.id })
+      .then((status) => { if (!cancelled && status.total === 0) setOpen(true); })
+      .catch(() => { /* not important enough to show an error */ });
+    return () => { cancelled = true; };
+  }, [storageKey, currentUser.id]);
+  const dismiss = () => { try { localStorage.setItem(storageKey, '1'); } catch { /* storage unavailable */ } setOpen(false); };
+  return (
+    <Modal opened={open} onClose={dismiss} title="Set up recovery codes" centered>
+      <Stack>
+        <Text size="sm">Recovery codes let you reset a forgotten password yourself from the sign-in screen. You have none yet.</Text>
+        <Group justify="end">
+          <Button variant="default" onClick={dismiss}>Not now</Button>
+          <Button onClick={() => { dismiss(); onSetUp(); }}>Set up in Profile</Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}
+
+function Shell({ currentUser, page, setPage, onLogout, onUpdateUser, suppressRecoveryPrompt }: { currentUser: UserAccount; page: Page; setPage: (page: Page) => void; onLogout: () => void; onUpdateUser: (u: UserAccount) => void; suppressRecoveryPrompt: boolean }) {
   // The browser UI is for using and viewing; user admin, the CLI guide and settings stay in the desktop app.
   const showAdminPages = currentUser.role === 'admin' && !isWeb;
   const useNavPages: Page[] = ['dashboard', 'chat', 'queue', 'logs'];
@@ -175,6 +240,7 @@ function Shell({ currentUser, page, setPage, onLogout, onUpdateUser }: { current
           </button>
         </div>
       </nav>
+      {suppressRecoveryPrompt ? null : <RecoveryCodesPrompt currentUser={currentUser} onSetUp={() => goTo('profile')} />}
       <main className="appMain">
         {/* Chat stays mounted so its state persists when switching tabs */}
         <div className={page === 'chat' ? 'fullPageWrapper' : 'fullPageWrapper hidden'}>

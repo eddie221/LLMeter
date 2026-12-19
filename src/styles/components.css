@@ -460,3 +460,15 @@
 .mantine-Button-root[data-variant="light"]:not(:disabled):not([data-disabled]):hover {
   border-color: var(--button-color);
 }
+
+/* Eight recovery codes in two columns. */
+.recoveryCodeGrid {
+  color: var(--accent);
+  display: grid;
+  font-size: 15px;
+  font-weight: 500;
+  gap: 6px 24px;
+  grid-template-columns: repeat(2, max-content);
+  justify-content: center;
+  user-select: all;
+}

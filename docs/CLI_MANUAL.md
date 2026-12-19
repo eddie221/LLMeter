@@ -202,6 +202,23 @@ deleted user id=3
 
 ---
 
+### `user reset-password`
+
+For a forgotten password. Gives the account a one-time temporary password that works for 24 hours; signing in with it asks for a new password. Needs no admin sign-in, because it reads the LLMeter database on this computer directly. The user's browser sessions are signed out; their API keys keep working.
+
+```bash
+llmeter user reset-password <username>
+```
+
+**Output:**
+```
+Temporary password for 'admin': Kp7d-Qm3x-Tz9a-Hb2w
+It works for 24 hours. Sign in with it and you will be asked to choose a new password.
+Browser sessions for this user were signed out; API keys keep working.
+```
+
+---
+
 ## Model Commands
 
 ### `model list`
