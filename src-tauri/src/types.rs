@@ -516,3 +516,13 @@ pub struct HuggingFaceRepoFileRequest {
     pub name: String,
     pub size: Option<u64>,
 }
+
+/// One local model's measured decode speed (`Db::speed_calibration`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SpeedSample {
+    pub model: String,
+    pub format: String,
+    pub size_bytes: i64,
+    pub median_tokens_per_second: f64,
+    pub samples: i64,
+}

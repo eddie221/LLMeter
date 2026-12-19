@@ -179,7 +179,7 @@
   border-right: 1px solid var(--line-soft);
   display: grid;
   gap: 0;
-  grid-template-rows: auto auto auto 1fr;
+  grid-template-rows: auto auto auto auto 1fr;
   padding: 0;
 }
 
@@ -635,4 +635,325 @@
   display: grid;
   gap: 5px;
   min-width: 220px;
+}
+
+/* ── Model fit: machine bar, preference, radar card ── */
+.fitMachineBar {
+  align-items: center;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+}
+
+.fitMachine {
+  align-items: center;
+  color: var(--muted);
+  display: flex;
+  font-size: 13px;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fitMachine strong { color: var(--text); }
+.fitMachine .bi { color: var(--accent); font-size: 16px; }
+.fitCalibration { color: var(--text-soft); }
+
+.fitPreference {
+  display: flex;
+  position: relative;
+}
+
+.fitPreference::before {
+  background: var(--line-strong);
+  content: '';
+  height: 1px;
+  left: 36px;
+  position: absolute;
+  right: 36px;
+  top: 7px;
+}
+
+.fitPreference button {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  font-family: var(--font-label);
+  font-size: 13px;
+  gap: 4px;
+  letter-spacing: 0.04em;
+  min-height: 24px;
+  min-width: 72px;
+  padding: 0 4px;
+  position: relative;
+  text-transform: uppercase;
+}
+
+.fitPreference button:hover { color: var(--text); }
+.fitPreference button.active { color: var(--accent); }
+
+.fitPreferenceTick {
+  background: var(--panel-2);
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  display: block;
+  height: 14px;
+  width: 14px;
+}
+
+.fitPreference button.active .fitPreferenceTick {
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-dim);
+}
+
+.fitFilterRow { padding-top: 6px; padding-bottom: 6px; }
+
+.fitRunsToggle {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  cursor: pointer;
+  display: flex;
+  font-size: 12px;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0;
+}
+
+.fitRunsToggle:hover, .fitRunsToggle.active { color: var(--text); }
+.fitRunsToggle.active .bi { color: var(--accent); }
+
+.fitListLine {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  margin-top: 3px;
+  min-width: 0;
+}
+
+.fitListPick {
+  color: var(--text-soft);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fitBadge {
+  align-items: center;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  display: inline-flex;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  gap: 5px;
+  line-height: 1;
+  padding: 3px 8px;
+  white-space: nowrap;
+}
+
+.fitBadge.compact { border: 0; font-size: 14px; padding: 0; }
+.fitBadge.good { color: var(--green); }
+.fitBadge.tight { color: var(--accent); }
+.fitBadge.no { color: var(--red); }
+.fitBadge.unknown { color: var(--muted); }
+
+.fitPanel {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px 16px;
+}
+
+.fitPanelHead {
+  align-items: flex-start;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.fitPanelEyebrow {
+  color: var(--muted);
+  font-family: var(--font-label);
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.fitPanelTitle {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.fitPanelBody {
+  align-items: center;
+  display: grid;
+  gap: 8px 20px;
+  grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
+}
+
+.fitRadar {
+  height: auto;
+  overflow: visible;
+  width: 100%;
+}
+
+.fitRadarRing { fill: none; stroke: var(--line); stroke-width: 1; }
+.fitRadarSpoke { stroke: var(--line); stroke-width: 1; }
+.fitRadarSpoke.unrated { stroke-dasharray: 3 3; }
+.fitRadarShape { fill-opacity: 0.18; stroke-width: 2; }
+.fitRadarCompare { fill: none; stroke: var(--text-soft); stroke-dasharray: 4 4; stroke-width: 1.5; }
+
+.fitRadarLabel {
+  fill: var(--text);
+  font-family: var(--font-label);
+  font-size: 13px;
+  letter-spacing: 0.06em;
+}
+
+.fitRadarDetail {
+  fill: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  letter-spacing: 0;
+}
+
+.fitPanelStats { display: grid; gap: 12px; min-width: 0; }
+
+.fitPanelReason {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.fitStatGrid {
+  display: grid;
+  gap: 10px 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+}
+
+.fitStatGrid dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.fitStatGrid dd {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.fitStatGrid dd small { color: var(--muted); font-size: 12px; }
+
+.fitMemoryBar {
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  display: flex;
+  height: 12px;
+  overflow: hidden;
+  position: relative;
+}
+
+.fitMemorySeg.weights, .fitMemoryDot.weights { background: var(--accent); }
+.fitMemorySeg.kv, .fitMemoryDot.kv { background: var(--cyan); }
+.fitMemorySeg.runtime, .fitMemoryDot.runtime { background: var(--violet); }
+.fitMemoryDot.free { background: var(--well); border: 1px solid var(--line-strong); }
+
+.fitMemoryOver {
+  border-left: 2px solid var(--red);
+  bottom: 0;
+  position: absolute;
+  top: 0;
+}
+
+.fitMemoryLegend {
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 12px;
+  gap: 4px 12px;
+  margin-top: 6px;
+}
+
+.fitMemoryLegend span { align-items: center; display: inline-flex; gap: 5px; }
+.fitMemoryDot { border-radius: 2px; display: inline-block; height: 8px; width: 8px; }
+
+.fitPanelNote {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 0;
+}
+
+.fitOptionMeta { gap: 12px; }
+
+.fitOptionCell {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  min-width: 64px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.fitStar { color: var(--accent); margin-right: 6px; }
+
+.hfFileOptionList { max-height: 300px; }
+
+/* ── What one download brings (model + optional companions) ── */
+.dlBundle {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: grid;
+  overflow: hidden;
+}
+
+.dlBundleTitle {
+  background: var(--panel-3);
+  color: var(--muted);
+  font-family: var(--font-label);
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  padding: 6px 12px;
+  text-transform: uppercase;
+}
+
+.dlBundleRow {
+  align-items: flex-start;
+  border-top: 1px solid var(--line-soft);
+  display: grid;
+  gap: 12px;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  padding: 10px 12px;
+}
+
+.dlBundleOk { color: var(--green); font-size: 16px; justify-self: center; margin-top: 2px; }
+
+.dlBundleText { display: grid; gap: 3px; min-width: 0; }
+.dlBundleText strong { color: var(--text); font-size: 13px; }
+.dlBundleText span { color: var(--muted); font-size: 12px; }
+.dlBundleSelect { margin-top: 4px; max-width: 280px; }
+
+.dlBundleSize {
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: nowrap;
 }

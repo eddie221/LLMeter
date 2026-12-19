@@ -2,6 +2,7 @@ mod auth;
 mod chat_service;
 pub mod cli;
 mod db;
+mod hardware;
 mod inference;
 mod llama_bundle;
 mod model_runtime;
@@ -792,9 +793,19 @@ async fn download_model(
     download_id: String,
     part_index: usize,
     part_total: usize,
-) -> Result<ModelRecord, String> {
+    // `false` for every part of a split GGUF but the last; the last registers the first part,
+    // which is the file llama-server opens. Absent = register this file.
+    register: Option<bool>,
+    // The first part's file name when this call finishes a split GGUF.
+    primary_file_name: Option<String>,
+    // Which projector to fetch with a vision model; absent = the repo's first one.
+    mmproj_file: Option<String>,
+    // `true` to skip the projector (text-only use, or downloading a drafter).
+    skip_mmproj: Option<bool>,
+) -> Result<Option<ModelRecord>, String> {
     require_admin(&requester_role)?;
     tracing::info!("download_model started");
+    let register = register.unwrap_or(true);
     let parsed = reqwest::Url::parse(&url).map_err(|err| format!("Invalid download URL: {err}"))?;
     if parsed.scheme() != "https" || parsed.host_str() != Some("huggingface.co") {
         return Err("Only HTTPS downloads from huggingface.co are supported.".into());
@@ -841,7 +852,12 @@ async fn download_model(
         }
     };
     let pipeline_tag = meta.pipeline_tag;
-    let mmproj_hf_filename = meta.mmproj_filename;
+    // Projectors are fetched once, with the call that registers the model.
+    let mmproj_hf_filename = if !register || skip_mmproj.unwrap_or(false) {
+        None
+    } else {
+        mmproj_file.filter(|name| !name.is_empty()).or(meta.mmproj_filename)
+    };
 
     let mut response = client
         .get(parsed)
@@ -981,9 +997,19 @@ async fn download_model(
             None
         };
 
+    if !register {
+        let _ = emit_progress("done", downloaded_bytes, total_bytes);
+        tracing::info!(part_index, part_total, "download_model stored a part");
+        return Ok(None);
+    }
+    let model_path = primary_file_name
+        .and_then(|name| sanitize_model_file_name(&name).ok())
+        .map(|name| model_dir.join(name))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| destination.clone());
     let record = if let Some(repo) = hf_repo {
         state.db.import_model_from_hf(
-            destination.to_string_lossy().to_string(),
+            model_path.to_string_lossy().to_string(),
             repo,
             pipeline_tag,
             mmproj_stored_path,
@@ -991,11 +1017,11 @@ async fn download_model(
     } else {
         state
             .db
-            .import_model(destination.to_string_lossy().to_string())?
+            .import_model(model_path.to_string_lossy().to_string())?
     };
     let _ = emit_progress("done", downloaded_bytes, total_bytes);
     tracing::info!(model_id = record.id, model_name = %record.name, "download_model completed");
-    Ok(record)
+    Ok(Some(record))
 }
 
 #[tauri::command]
@@ -1783,6 +1809,16 @@ fn get_system_memory() -> serde_json::Value {
 }
 
 #[tauri::command]
+async fn get_hardware_profile() -> Result<hardware::HardwareProfile, String> {
+    tauri::async_runtime::spawn_blocking(hardware::detect).await.map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn get_speed_calibration(state: State<'_, AppState>) -> Result<Vec<SpeedSample>, String> {
+    state.db.speed_calibration()
+}
+
+#[tauri::command]
 fn cancel_chat(state: State<'_, AppState>, request_id: String) {
     state.runtime.cancel_chat(&request_id);
 }
@@ -1953,6 +1989,8 @@ pub fn run() {
             usage_detail,
             chat,
             get_system_memory,
+            get_hardware_profile,
+            get_speed_calibration,
             cancel_download,
             cancel_chat,
             list_skills,

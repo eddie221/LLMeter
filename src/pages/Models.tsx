@@ -49,6 +49,10 @@ import { useAsyncData } from '../hooks/useAsyncData';
 import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
 import { useTableState } from '../hooks/useTableState';
 import { formatBytes } from '../lib/format';
+import { FitBadge, FitPanel } from '../components/FitRadar';
+import { useMachineFit, useRepoFits, type FitCandidate } from '../hooks/useModelFit';
+import { fetchGgufStructure, PREFERENCES, speedRange, formatContext } from '../lib/modelFit';
+import { rememberAcceleration as rememberLoadAcceleration } from '../components/AccelerationFields';
 import { SettingsPanel } from './Settings';
 import { renderLogLine } from './Logs';
 
@@ -200,12 +204,23 @@ export function fileBaseName(path: string) {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
+/**
+ * GGUFs in a model repo that cannot run on their own: speculative-decoding drafters (DFlash,
+ * EAGLE, MTP heads, draft models), LoRA adapters and imatrix data. They are left out of the
+ * download options so every option is a complete model.
+ */
+export function isAuxiliaryGguf(fileName: string) {
+  const base = (fileName.split('/').pop() ?? fileName).toLowerCase();
+  return /(^|[-_. ])(dflash\d*|draft(er)?|eagle\d*|mtp|medusa|lora|adapter|imatrix)([-_. ]|$)/.test(base)
+    || /(^|\/)(dflash|draft|drafter|eagle\d*|mtp)(\/|$)/i.test(fileName);
+}
+
 export function huggingFaceGgufFiles(model: HuggingFaceModel) {
   const files = (model.siblings ?? [])
     .map(file => ({ name: file.rfilename ?? '', size: file.size ?? file.lfs?.size ?? null }))
     .filter(file => {
       const lower = file.name.toLowerCase();
-      return lower.endsWith('.gguf') && !lower.endsWith('.part') && !lower.includes('.part.') && !lower.includes('mmproj');
+      return lower.endsWith('.gguf') && !lower.endsWith('.part') && !lower.includes('.part.') && !lower.includes('mmproj') && !isAuxiliaryGguf(file.name);
     });
   const grouped = new Map<string, HfDownloadOption>();
   for (const file of files) {
@@ -256,6 +271,65 @@ export function huggingFaceTransformerFiles(model: HuggingFaceModel) {
         && !lower.includes('/.git')
         && !lower.includes('.part.');
     });
+}
+
+/** What the fit estimate needs to know about a repo: its versions, runtime and where its structure is. */
+export function hfFitCandidate(model: HuggingFaceModel): FitCandidate {
+  const id = huggingFaceModelId(model);
+  const siblings = (model.siblings ?? []).map(file => ({ name: file.rfilename ?? '', size: file.size ?? file.lfs?.size ?? null }));
+  const configFile = siblings.find(file => file.name === 'config.json');
+  const configSource = configFile ? { kind: 'config' as const, url: huggingFaceResolveUrl(id, 'config.json'), cacheKey: id } : null;
+  const ggufOptions = huggingFaceGgufFiles(model);
+  if (!model.tags?.includes('mlx') && ggufOptions.length > 0) {
+    const mmproj = siblings.filter(file => /mmproj/i.test(file.name) && file.name.toLowerCase().endsWith('.gguf') && file.size).sort((a, b) => (a.size ?? 0) - (b.size ?? 0))[0];
+    const first = ggufOptions[0].files[0];
+    return {
+      id,
+      backend: 'llama.cpp',
+      options: ggufOptions.map(option => ({ key: option.key, label: option.label, size: option.size, quantName: option.files[0]?.name ?? option.label })),
+      structure: { kind: 'gguf', url: huggingFaceResolveUrl(id, first.name), cacheKey: `${id}/${first.name}` },
+      totalParams: model.gguf?.total ?? null,
+      extraBytes: mmproj?.size ?? 0,
+    };
+  }
+  const weights = siblings.filter(file => file.name.toLowerCase().endsWith('.safetensors'));
+  const weightBytes = weights.length > 0 && weights.every(file => file.size) ? weights.reduce((sum, file) => sum + (file.size ?? 0), 0) : null;
+  if (model.tags?.includes('mlx')) {
+    return { id, backend: 'mlx', options: [{ key: 'mlx', label: 'MLX weights', size: weightBytes, quantName: id }], structure: configSource, totalParams: model.safetensors?.total ?? null, extraBytes: 0 };
+  }
+  // Plain Transformers weights: estimated as the q8_0 GGUF the converter writes (8.5 bits per weight).
+  const params = model.safetensors?.total ?? (weightBytes ? weightBytes / 2 : null);
+  return {
+    id,
+    backend: 'llama.cpp',
+    options: [{ key: 'convert', label: 'Converted to GGUF (q8_0)', size: params ? Math.round(params * 8.5 / 8) : null, quantName: 'Q8_0' }],
+    structure: weights.length > 0 ? configSource : null,
+    totalParams: params,
+    extraBytes: 0,
+  };
+}
+
+/** Vision projectors in a GGUF repo, smallest first (the default pick). */
+export function huggingFaceMmprojFiles(model: HuggingFaceModel) {
+  return (model.siblings ?? [])
+    .map(file => ({ name: file.rfilename ?? '', size: file.size ?? file.lfs?.size ?? null }))
+    .filter(file => /mmproj/i.test(file.name) && file.name.toLowerCase().endsWith('.gguf'))
+    .sort((a, b) => (a.size ?? Infinity) - (b.size ?? Infinity));
+}
+
+/** Speculative-decoding drafters in a GGUF repo (single-file only), smallest first. */
+export function huggingFaceDrafterFiles(model: HuggingFaceModel) {
+  return (model.siblings ?? [])
+    .map(file => ({ name: file.rfilename ?? '', size: file.size ?? file.lfs?.size ?? null }))
+    .filter(file => file.name.toLowerCase().endsWith('.gguf') && isAuxiliaryGguf(file.name) && /dflash|draft|eagle|mtp/i.test(file.name) && !/-\d{5}-of-\d{5}\.gguf$/i.test(file.name))
+    .sort((a, b) => (a.size ?? Infinity) - (b.size ?? Infinity));
+}
+
+/** A drafter llama.cpp can use as `--model-draft`: a plain model of the same family as the target. */
+export function drafterCompatible(drafterArch: string | null, targetArch: string | null) {
+  if (!drafterArch || !targetArch) return false;
+  const family = (arch: string) => arch.toLowerCase().replace(/_?moe$/, '');
+  return family(drafterArch) === family(targetArch);
 }
 
 export async function enrichHuggingFaceFileSizes(model: HuggingFaceModel): Promise<HuggingFaceModel> {
@@ -314,6 +388,12 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const [selectedHfModelId, setSelectedHfModelId] = useState<string | null>(null);
   const [selectedHfFileKey, setSelectedHfFileKey] = useState<string | null>(null);
   const [hfFormatFilter, setHfFormatFilter] = useState<HfFormatFilter>('all');
+  const [hfRunsOnly, setHfRunsOnly] = useState(false);
+  const [hfPreference, setHfPreference] = useState(2);
+  const [hfIncludeMmproj, setHfIncludeMmproj] = useState(true);
+  const [hfMmprojFile, setHfMmprojFile] = useState<string | null>(null);
+  const [hfIncludeDrafter, setHfIncludeDrafter] = useState(false);
+  const [hfDrafterArch, setHfDrafterArch] = useState<string | null | undefined>(undefined);
   const [hfSort, setHfSort] = useState<string>('downloads');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [selectedModelId, setSelectedModelId] = useState<number | null>(null);
@@ -382,7 +462,17 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     catch (err) { setMessage(String(err)); }
   };
 
-  const downloadHuggingFaceModel = async (files: Array<{ url: string; name: string }>, label: string, totalSize: number | null = null) => {
+  /**
+   * Downloads one runnable model: every part of a split GGUF (registered once, as its first
+   * part), the chosen vision projector, and optionally a drafter that is then set as the
+   * model's draft model for its next load.
+   */
+  const downloadHuggingFaceModel = async (
+    files: Array<{ url: string; name: string }>,
+    label: string,
+    totalSize: number | null = null,
+    extras: { mmprojFile: string | null; skipMmproj: boolean; drafter: { url: string; name: string } | null } = { mmprojFile: null, skipMmproj: false, drafter: null },
+  ) => {
     setMessage(null);
     setHfError(null);
     const downloadId = files.map(file => file.url).join('|');
@@ -396,15 +486,34 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     });
     setDownloadsOpen(true);
     try {
+      let record: ModelRecord | null = null;
       for (const [index, file] of files.entries()) {
-        await invoke('download_model', {
+        const last = index === files.length - 1;
+        record = await invoke<ModelRecord | null>('download_model', {
           url: file.url,
           fileName: file.name,
           requesterRole: currentUser.role,
           downloadId,
           partIndex: index + 1,
           partTotal: files.length,
+          register: last,
+          primaryFileName: files[0].name,
+          mmprojFile: extras.mmprojFile,
+          skipMmproj: extras.skipMmproj,
         });
+      }
+      if (record && extras.drafter) {
+        const draft = await invoke<ModelRecord | null>('download_model', {
+          url: extras.drafter.url,
+          fileName: extras.drafter.name,
+          requesterRole: currentUser.role,
+          downloadId: `${downloadId}_draft`,
+          partIndex: 1,
+          partTotal: 1,
+          register: true,
+          skipMmproj: true,
+        });
+        if (draft) rememberLoadAcceleration(record.id, { ...defaultModelLoadSettings, ...savedAcceleration(record.id, defaultModelLoadSettings), draft_model_id: draft.id });
       }
       await reload();
       await modelStore.reload();
@@ -657,12 +766,16 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     JSON.stringify(currentLoadSettings) !== JSON.stringify(selectedLoadedStatus.load_settings ?? defaultModelLoadSettings)
   ));
   const runtimeError = loadedStatuses.find(s => s.error)?.error ?? null;
+  const machineFit = useMachineFit(importOpen);
+  const hfFitCandidates = React.useMemo(() => hfModels.map(hfFitCandidate), [hfModels]);
+  const hfFits = useRepoFits(hfFitCandidates, machineFit.hardware, machineFit.calibration, PREFERENCES[hfPreference].speedWeight);
   const filteredHfModels = React.useMemo(() => hfModels.filter(model => {
+    if (hfRunsOnly && !hfFits.get(huggingFaceModelId(model))?.recommended) return false;
     if (hfFormatFilter === 'gguf') return huggingFaceGgufFiles(model).length > 0;
     if (hfFormatFilter === 'mlx') return model.tags?.includes('mlx') ?? false;
     if (hfFormatFilter === 'transformer') return huggingFaceTransformerFiles(model).length > 0;
     return true;
-  }), [hfModels, hfFormatFilter]);
+  }), [hfModels, hfFormatFilter, hfRunsOnly, hfFits]);
   const selectedHfModel = filteredHfModels.find(model => huggingFaceModelId(model) === selectedHfModelId) ?? filteredHfModels[0] ?? null;
   const selectedHfModelIdValue = selectedHfModel ? huggingFaceModelId(selectedHfModel) : 'unknown';
   const selectedHfFiles = selectedHfModel ? huggingFaceGgufFiles(selectedHfModel) : [];
@@ -670,7 +783,27 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const selectedHfIsMlx = selectedHfModel?.tags?.includes('mlx') ?? false;
   const selectedMlxDownloaded = selectedHfIsMlx && (data ?? []).some(m => m.format === 'mlx' && m.hf_repo === selectedHfModelIdValue);
   const convertDownloadId = `${selectedHfIsMlx ? 'mlx' : 'convert'}:${selectedHfModelIdValue}`;
-  const activeHfFile = selectedHfFiles.find(f => f.key === selectedHfFileKey) ?? selectedHfFiles[0] ?? null;
+  const selectedHfFit = selectedHfModel ? hfFits.get(selectedHfModelIdValue) ?? null : null;
+  const activeHfFile = selectedHfFiles.find(f => f.key === selectedHfFileKey)
+    ?? selectedHfFiles.find(f => f.key === selectedHfFit?.recommended?.key)
+    ?? selectedHfFiles[0] ?? null;
+  const selectedHfMmprojFiles = selectedHfModel && !selectedHfIsMlx ? huggingFaceMmprojFiles(selectedHfModel) : [];
+  const selectedHfDrafter = selectedHfModel && !selectedHfIsMlx ? huggingFaceDrafterFiles(selectedHfModel)[0] ?? null : null;
+  const selectedHfMmproj = selectedHfMmprojFiles.find(file => file.name === hfMmprojFile) ?? selectedHfMmprojFiles[0] ?? null;
+  const drafterUsable = drafterCompatible(hfDrafterArch ?? null, selectedHfFit?.structure?.architecture ?? null);
+  useEffect(() => {
+    // New repo: projector on, drafter off, and read the drafter's header to see if llama.cpp can use it.
+    setHfIncludeMmproj(true);
+    setHfMmprojFile(null);
+    setHfIncludeDrafter(false);
+    setHfDrafterArch(undefined);
+    if (!selectedHfDrafter) return;
+    let cancelled = false;
+    fetchGgufStructure(huggingFaceResolveUrl(selectedHfModelIdValue, selectedHfDrafter.name), `${selectedHfModelIdValue}/${selectedHfDrafter.name}`, null)
+      .then(structure => { if (!cancelled) setHfDrafterArch(structure?.architecture ?? null); });
+    return () => { cancelled = true; };
+  }, [selectedHfModelIdValue, selectedHfDrafter?.name]); // eslint-disable-line react-hooks/exhaustive-deps
+  const activeHfFitOption = selectedHfFit?.options.find(option => option.key === (activeHfFile?.key ?? selectedHfFit.options[0]?.key)) ?? selectedHfFit?.options[0] ?? null;
   const convertProgress = hfDownloadProgress?.download_id === convertDownloadId ? hfDownloadProgress : null;
   const convertProgressValue = convertProgress?.total_bytes ? Math.min(100, Math.round((convertProgress.downloaded_bytes / convertProgress.total_bytes) * 1000) / 10) : null;
   const downloadedModelsByFile = new Map<string, ModelRecord[]>();
@@ -1308,6 +1441,28 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
           </Tabs.Panel>
 
           <Tabs.Panel value="download">
+          <div className="fitMachineBar">
+            <div className="fitMachine">
+              <Bi name="cpu" />
+              {machineFit.hardware ? (
+                <span>
+                  <strong>{machineFit.hardware.chip}</strong>
+                  {` · ${formatBytes(machineFit.hardware.total_memory_bytes)} ${machineFit.hardware.unified_memory ? 'unified' : 'RAM'}`}
+                  {` · ${formatBytes(machineFit.hardware.model_capacity_bytes)} usable for models · ${Math.round(machineFit.hardware.bandwidth_gbps)} GB/s`}
+                  {` · ${machineFit.hardware.backends.join(' + ')}`}
+                  {machineFit.calibration ? <span className="fitCalibration">{(machineFit.calibration.calibrated['llama.cpp'] + machineFit.calibration.calibrated.mlx) > 0 ? ` · speed calibrated from ${machineFit.calibration.calibrated['llama.cpp'] + machineFit.calibration.calibrated.mlx} requests` : ' · speed not calibrated yet'}</span> : null}
+                </span>
+              ) : <span>{machineFit.error ? `Could not read this machine: ${machineFit.error}` : 'Reading this machine…'}</span>}
+            </div>
+            <div className="fitPreference" role="radiogroup" aria-label="Recommend versions that are">
+              {PREFERENCES.map((preference, index) => (
+                <button key={preference.label} type="button" role="radio" aria-checked={hfPreference === index} className={hfPreference === index ? 'active' : undefined} onClick={() => setHfPreference(index)}>
+                  <span className="fitPreferenceTick" aria-hidden="true" />
+                  {preference.label}
+                </button>
+              ))}
+            </div>
+          </div>
           <Card withBorder className="hfModelBrowser">
             <div className="hfBrowserGrid">
               {/* ── Sidebar ── */}
@@ -1350,6 +1505,11 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                   />
                   <ActionIcon variant="subtle" size="sm" onClick={() => loadHuggingFaceModels(hfSearch, hfFormatFilter, hfSort)} loading={hfLoading} title="Refresh" aria-label="Refresh model list"><Bi name="arrow-clockwise" /></ActionIcon>
                 </div>
+                <div className="hfFilterRow fitFilterRow">
+                  <button type="button" className={hfRunsOnly ? 'fitRunsToggle active' : 'fitRunsToggle'} aria-pressed={hfRunsOnly} onClick={() => { setSelectedHfModelId(null); setHfRunsOnly(value => !value); }}>
+                    <Bi name={hfRunsOnly ? 'check-square-fill' : 'square'} /> Only models that run here
+                  </button>
+                </div>
                 {hfError ? <ErrorCard message={hfError} /> : null}
                 <div className="hfModelList">
                   {hfLoading && hfModels.length === 0 ? <Text c="dimmed" size="sm" p="sm">Loading Hugging Face models...</Text> : null}
@@ -1358,6 +1518,8 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                   {filteredHfModels.map(model => {
                     const modelId = huggingFaceModelId(model);
                     const caps = hfCapabilities(model);
+                    const repoFit = hfFits.get(modelId);
+                    const listFit = repoFit?.recommended?.fit ?? repoFit?.options.reduce<typeof repoFit.options[number] | null>((best, option) => (!best || (option.fit.weightsBytes && option.fit.weightsBytes < (best.fit.weightsBytes || Infinity)) ? option : best), null)?.fit ?? null;
                     return (
                       <button key={modelId} type="button" className={modelId === selectedHfModelIdValue ? 'hfModelListItem active' : 'hfModelListItem'} onClick={() => { setSelectedHfModelId(modelId); setSelectedHfFileKey(null); }}>
                         <div className="hfModelAvatar">{hfModelInitial(modelId)}</div>
@@ -1367,6 +1529,10 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                             {(model.author?.includes('google') || model.author?.includes('meta') || model.author?.includes('microsoft') || model.author?.includes('mistralai')) && <span className="hfVerifiedBadge" title="Verified publisher">✓</span>}
                           </div>
                           <span>{hfModelSubtitle(model)}</span>
+                          <span className="fitListLine">
+                            <FitBadge fit={repoFit?.loading && !listFit?.weightsBytes ? null : listFit} />
+                            {repoFit?.recommended ? <span className="fitListPick">{repoFit.options.length > 1 ? `${repoFit.recommended.label} · ` : ''}{speedRange(repoFit.recommended.fit)}</span> : null}
+                          </span>
                         </div>
                         <div className="hfModelCapIcons">
                           {caps.includes('vision') && <span className="hfCapIcon hfCapVision" title="Vision">◉</span>}
@@ -1388,7 +1554,12 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                   const activeDownloadFiles = activeFile?.files.map(part => ({ url: huggingFaceResolveUrl(selectedHfModelIdValue, part.name), name: part.name })) ?? [];
                   const activeDownloadId = activeDownloadFiles.map(p => p.url).join('|');
                   const activeDownloadedModels = activeFile?.files.flatMap(part => downloadedModelsByFile.get(fileBaseName(part.name)) ?? []) ?? [];
-                  const activeIsDownloaded = Boolean(activeFile) && activeFile!.files.every(part => (downloadedModelsByFile.get(fileBaseName(part.name)) ?? []).length > 0);
+                  // A split GGUF is registered as its first part.
+                  const activeIsDownloaded = Boolean(activeFile) && (downloadedModelsByFile.get(fileBaseName(activeFile!.files[0].name)) ?? []).length > 0;
+                  const includeMmproj = hfIncludeMmproj && Boolean(selectedHfMmproj);
+                  const includeDrafter = hfIncludeDrafter && drafterUsable && Boolean(selectedHfDrafter);
+                  const bundleSize = activeFile?.size ? activeFile.size + (includeMmproj ? selectedHfMmproj?.size ?? 0 : 0) + (includeDrafter ? selectedHfDrafter?.size ?? 0 : 0) : null;
+                  const drafterProgress = hfDownloadProgress?.download_id === activeDownloadId + '_draft' ? hfDownloadProgress : null;
                   const activeDeleteId = `delete:${Array.from(new Set(activeDownloadedModels.map(m => m.id))).join(',')}`;
                   const activeProgress = hfDownloadProgress?.download_id === activeDownloadId ? hfDownloadProgress : null;
                   const activeProgressValue = activeProgress?.total_bytes ? Math.min(100, Math.round((activeProgress.downloaded_bytes / activeProgress.total_bytes) * 1000) / 10) : null;
@@ -1416,32 +1587,17 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                         <Text c="dimmed" size="xs">Last updated: {hfLastUpdated(selectedHfModel)}</Text>
                       </Group>
 
-                      {/* Summary */}
-                      <Card withBorder className="hfSummaryCard"><Text size="sm">{hfModelSummary(selectedHfModel)}</Text></Card>
-
-                      {/* Metadata chips */}
-                      <div className="hfMetaChips">
-                        {hfMetadataPills(selectedHfModel).map(pill => (
-                          <span key={`${pill.label}-${pill.value}`} className="hfMetaChip">
-                            <span className="hfMetaChipLabel">{pill.label}</span>
-                            <span className="hfMetaChipValue">{pill.value}</span>
-                          </span>
-                        ))}
-                        <span className="hfMetaChip">
-                          <span className="hfMetaChipLabel">Format</span>
-                          <span className="hfMetaChipValue hfMetaChipHighlight">{selectedHfIsMlx ? 'MLX' : selectedHfFiles.length > 0 ? 'GGUF' : 'HF'}</span>
-                        </span>
-                      </div>
-
-                      {/* Capabilities */}
-                      {caps.length > 0 && (
-                        <Group gap="xs" align="center">
-                          <Text size="xs" c="dimmed" fw={600}>Capabilities:</Text>
-                          {caps.includes('vision') && <Badge color="violet" variant="light">Vision</Badge>}
-                          {caps.includes('tool-use') && <Badge color="orange" variant="light">Tool Use</Badge>}
-                          {caps.includes('reasoning') && <Badge color="cyan" variant="light">Reasoning</Badge>}
-                        </Group>
-                      )}
+                      {/* Fit on this machine */}
+                      {selectedHfFit && activeHfFitOption ? (
+                        <FitPanel
+                          fit={activeHfFitOption.fit}
+                          structure={selectedHfFit.structure}
+                          recommended={selectedHfFit.recommended?.fit ?? null}
+                          loading={selectedHfFit.loading}
+                          optionLabel={activeHfFitOption.label}
+                          recommendedLabel={selectedHfFit.recommended && selectedHfFit.recommended.key !== activeHfFitOption.key ? selectedHfFit.recommended.label : null}
+                        />
+                      ) : null}
 
                       {/* Download panel */}
                       <Card withBorder className="hfDownloadPanel">
@@ -1450,9 +1606,10 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                           <Stack gap="sm">
                             {/* File selector — with RAM compatibility icons */}
                             <div className="hfFileOptionList">
-                              {selectedHfFiles.map(f => {
+                              {[...selectedHfFiles].sort((a, b) => (a.size ?? Infinity) - (b.size ?? Infinity)).map(f => {
                                 const isActive = (activeFile?.key ?? selectedHfFiles[0]?.key) === f.key;
-                                const compat = getCompatibility(f.size, systemMemory.data);
+                                const optionFit = selectedHfFit?.options.find(option => option.key === f.key)?.fit ?? null;
+                                const isRecommended = selectedHfFit?.recommended?.key === f.key;
                                 return (
                                   <button
                                     key={f.key}
@@ -1460,10 +1617,16 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                                     className={`hfFileOption${isActive ? ' active' : ''}`}
                                     onClick={() => setSelectedHfFileKey(f.key)}
                                   >
-                                    <span className="hfFileOptionLabel">{f.label}</span>
-                                    <span className="hfFileOptionMeta">
-                                      {f.size ? <span className="hfFileOptionSize">{formatBytes(f.size)}</span> : null}
-                                      <CompatIcon compat={compat} size={f.size} />
+                                    <span className="hfFileOptionLabel">
+                                      {isRecommended ? <span className="fitStar" title={`Recommended for ${PREFERENCES[hfPreference].label.toLowerCase()}`} aria-label="Recommended">★</span> : null}
+                                      {f.label}
+                                    </span>
+                                    <span className="hfFileOptionMeta fitOptionMeta">
+                                      <span className="fitOptionCell">{f.size ? formatBytes(f.size) : '—'}</span>
+                                      <span className="fitOptionCell" title="Memory needed at 8K context">{optionFit?.totalBytes ? `needs ${formatBytes(optionFit.totalBytes)}` : '—'}</span>
+                                      <span className="fitOptionCell">{optionFit && optionFit.tier !== 'no' ? speedRange(optionFit) : '—'}</span>
+                                      <span className="fitOptionCell">{optionFit?.maxContext ? `${formatContext(optionFit.maxContext)} ctx` : '—'}</span>
+                                      <FitBadge fit={optionFit} compact />
                                     </span>
                                   </button>
                                 );
@@ -1500,13 +1663,62 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                                 )}
                               </Stack>
                             ) : null}
-                            {/* Vision model note */}
-                            {!activeIsDownloaded && !hfDownloading && caps.includes('vision') && (
-                              <Text size="xs" c="dimmed">Vision model: mmproj projector will be downloaded automatically.</Text>
+                            {drafterProgress && (
+                              <div className="hfProgressBlock">
+                                <Group justify="space-between" gap="xs">
+                                  <Text size="xs" className="hfDownloadInfo">{drafterProgress.status === 'done' ? 'Drafter downloaded' : 'Downloading drafter…'}</Text>
+                                  <Text size="xs" c="dimmed">{drafterProgress.total_bytes ? `${Math.min(100, (drafterProgress.downloaded_bytes / drafterProgress.total_bytes) * 100).toFixed(1)}%` : formatBytes(drafterProgress.downloaded_bytes)}</Text>
+                                </Group>
+                                <Progress value={drafterProgress.total_bytes ? (drafterProgress.downloaded_bytes / drafterProgress.total_bytes) * 100 : 100} size="sm" color="cyan" animated={drafterProgress.status === 'downloading'} striped />
+                              </div>
                             )}
+                            {/* What one download brings: always a runnable model, plus optional companions */}
+                            {!activeIsDownloaded && activeFile ? (
+                              <div className="dlBundle">
+                                <div className="dlBundleTitle">This download</div>
+                                <div className="dlBundleRow">
+                                  <Bi name="check-circle-fill" className="dlBundleOk" />
+                                  <div className="dlBundleText">
+                                    <strong>{activeFile.label}</strong>
+                                    <span>{activeFile.files.length > 1 ? `${activeFile.files.length} parts, loaded as one model` : 'Complete model, ready to load'}</span>
+                                  </div>
+                                  <span className="dlBundleSize">{activeFile.size ? formatBytes(activeFile.size) : '—'}</span>
+                                </div>
+                                {selectedHfMmproj ? (
+                                  <div className="dlBundleRow">
+                                    <Switch size="sm" checked={hfIncludeMmproj} onChange={e => setHfIncludeMmproj(e.currentTarget.checked)} aria-label="Include the vision projector" />
+                                    <div className="dlBundleText">
+                                      <strong>Vision projector (mmproj)</strong>
+                                      <span>{hfIncludeMmproj ? 'Lets the model read images. Without it, it runs text-only.' : 'Off: the model runs text-only.'}</span>
+                                      {hfIncludeMmproj && selectedHfMmprojFiles.length > 1 ? (
+                                        <Select size="xs" className="dlBundleSelect" aria-label="Projector precision" allowDeselect={false}
+                                          data={selectedHfMmprojFiles.map(file => ({ value: file.name, label: `${hfDownloadLabel(file.name)}${file.size ? ` · ${formatBytes(file.size)}` : ''}` }))}
+                                          value={selectedHfMmproj.name} onChange={value => setHfMmprojFile(value)} />
+                                      ) : null}
+                                    </div>
+                                    <span className="dlBundleSize">{selectedHfMmproj.size ? formatBytes(selectedHfMmproj.size) : '—'}</span>
+                                  </div>
+                                ) : null}
+                                {selectedHfDrafter ? (
+                                  <div className="dlBundleRow">
+                                    <Switch size="sm" checked={includeDrafter} disabled={!drafterUsable} onChange={e => setHfIncludeDrafter(e.currentTarget.checked)} aria-label="Include the speculative-decoding drafter" />
+                                    <div className="dlBundleText">
+                                      <strong>Speed-up drafter</strong>
+                                      <span>
+                                        {hfDrafterArch === undefined
+                                          ? 'Checking whether llama.cpp can use it…'
+                                          : drafterUsable
+                                            ? `${hfDownloadLabel(selectedHfDrafter.name)}: set as this model's draft model, so it generates faster. Turn it off in Load settings any time.`
+                                            : `${hfDownloadLabel(selectedHfDrafter.name)} is a ${hfDrafterArch ?? 'unknown'} drafter that llama.cpp cannot load as a draft model, so it is not offered.`}
+                                      </span>
+                                    </div>
+                                    <span className="dlBundleSize">{selectedHfDrafter.size ? formatBytes(selectedHfDrafter.size) : '—'}</span>
+                                  </div>
+                                ) : null}
+                              </div>
+                            ) : null}
                             {/* Download / Delete row */}
                             <Stack gap="xs">
-                              {activeFile && activeFile.files.length > 1 && <Text size="xs" c="dimmed">{activeFile.files.length} parts · split download</Text>}
                               <Group gap="xs" style={{ width: '100%' }}>
                                 {activeIsDownloaded ? (
                                   <Button color="red" variant="light" size="sm" loading={hfDownloading === activeDeleteId} disabled={Boolean(hfDownloading) && hfDownloading !== activeDeleteId} onClick={() => deleteDownloadedHuggingFaceModel(activeDownloadedModels, activeFile?.label ?? '')}>Delete</Button>
@@ -1517,11 +1729,15 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                                   size="md"
                                   loading={hfDownloading === activeDownloadId}
                                   disabled={activeIsDownloaded || Boolean(hfDownloading) || !activeFile}
-                                  onClick={() => activeFile && downloadHuggingFaceModel(activeDownloadFiles, activeFile.label, activeFile.size)}
+                                  onClick={() => activeFile && downloadHuggingFaceModel(activeDownloadFiles, activeFile.label, bundleSize, {
+                                    mmprojFile: includeMmproj ? selectedHfMmproj?.name ?? null : null,
+                                    skipMmproj: !includeMmproj,
+                                    drafter: includeDrafter && selectedHfDrafter ? { url: huggingFaceResolveUrl(selectedHfModelIdValue, selectedHfDrafter.name), name: selectedHfDrafter.name } : null,
+                                  })}
                                   className="hfDownloadBtn"
                                   style={{ flex: 1 }}
                                 >
-                                  {activeIsDownloaded ? '✓ Downloaded' : `↓ Download${activeFile?.size ? `  ${formatBytes(activeFile.size)}` : ''}`}
+                                  {activeIsDownloaded ? '✓ Downloaded' : `↓ Download${bundleSize ? `  ${formatBytes(bundleSize)}` : ''}`}
                                 </Button>
                               </Group>
                             </Stack>
@@ -1549,6 +1765,33 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                           </Stack>
                         )}
                       </Card>
+
+                      {/* Summary */}
+                      <Card withBorder className="hfSummaryCard"><Text size="sm">{hfModelSummary(selectedHfModel)}</Text></Card>
+
+                      {/* Metadata chips */}
+                      <div className="hfMetaChips">
+                        {hfMetadataPills(selectedHfModel).map(pill => (
+                          <span key={`${pill.label}-${pill.value}`} className="hfMetaChip">
+                            <span className="hfMetaChipLabel">{pill.label}</span>
+                            <span className="hfMetaChipValue">{pill.value}</span>
+                          </span>
+                        ))}
+                        <span className="hfMetaChip">
+                          <span className="hfMetaChipLabel">Format</span>
+                          <span className="hfMetaChipValue hfMetaChipHighlight">{selectedHfIsMlx ? 'MLX' : selectedHfFiles.length > 0 ? 'GGUF' : 'HF'}</span>
+                        </span>
+                      </div>
+
+                      {/* Capabilities */}
+                      {caps.length > 0 && (
+                        <Group gap="xs" align="center">
+                          <Text size="xs" c="dimmed" fw={600}>Capabilities:</Text>
+                          {caps.includes('vision') && <Badge color="violet" variant="light">Vision</Badge>}
+                          {caps.includes('tool-use') && <Badge color="orange" variant="light">Tool Use</Badge>}
+                          {caps.includes('reasoning') && <Badge color="cyan" variant="light">Reasoning</Badge>}
+                        </Group>
+                      )}
 
                       {/* Tags */}
                       {(selectedHfModel.tags ?? []).length > 0 && (
