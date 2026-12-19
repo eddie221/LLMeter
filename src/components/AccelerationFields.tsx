@@ -36,6 +36,16 @@ export function AccelerationFields({
   const reuseOn = settings.cache_reuse !== null && settings.cache_reuse > 0;
   return (
     <>
+      <NumberInput
+        size={size}
+        label="KV cache lifetime (min)"
+        description="Clear the model's KV cache after this many idle minutes. Leave empty to keep it until the model is ejected."
+        min={1}
+        allowDecimal={false}
+        value={settings.cache_ttl_secs !== null ? Math.max(1, Math.round(settings.cache_ttl_secs / 60)) : ''}
+        onChange={(v) => set({ cache_ttl_secs: v !== '' && Number(v) > 0 ? Number(v) * 60 : null })}
+        disabled={disabled}
+      />
       <Checkbox
         size={size}
         labelPosition="right"
@@ -48,16 +58,6 @@ export function AccelerationFields({
       {reuseOn ? (
         <NumberInput size={size} label="Min reuse chunk (tokens)" min={1} max={8192} allowDecimal={false} value={settings.cache_reuse ?? 256} onChange={(v) => set({ cache_reuse: Number(v) || 256 })} disabled={disabled} />
       ) : null}
-      <NumberInput
-        size={size}
-        label="Clear cache after idle (min)"
-        description="Erase the model's KV cache when no request has used it for this long. Leave empty to keep it."
-        min={1}
-        allowDecimal={false}
-        value={settings.cache_ttl_secs !== null ? Math.max(1, Math.round(settings.cache_ttl_secs / 60)) : ''}
-        onChange={(v) => set({ cache_ttl_secs: v !== '' && Number(v) > 0 ? Number(v) * 60 : null })}
-        disabled={disabled}
-      />
       <NumberInput
         size={size}
         label="Prompt cache RAM (MiB)"
