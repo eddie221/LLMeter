@@ -12,6 +12,7 @@
 
 ## Unreleased
 
+- Fixed MLX models that mlx-lm cannot load (for example an unsupported architecture such as `qwen4_moe`) being reported as loaded. mlx-lm answers `/health` even after its loading thread dies, so the load now waits for a one-token warmup request and fails with mlx-lm's own error instead of leaving chats hanging with the GPU idle.
 - Restyled the whole app in the "Instrument" look: graphite panels, amber accent with cyan and violet for data, IBM Plex Sans/Mono and Barlow Condensed for labels, bundled with the app (no network fonts). The theme lives in `src/theme/index.ts`; colors stay in `src/styles/base.css`.
 - Reworked the Overview: one filter bar (who, model, range), an odometer for total tokens with input/output/request readouts, a Loaded models card with running/queued slots, and the three donut panels (requests by model, tokens by model, input vs output) restyled. Export CSV moved to the page header.
 - Sidebar groups pages into Use and Manage and shows the API server state and address; Server and Admin pages are renamed "Server & models" and "Users & keys", and Admin's create forms moved into "New user" / "New API key" dialogs.
