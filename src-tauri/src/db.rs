@@ -757,6 +757,47 @@ impl Db {
         collect_rows(rows)
     }
 
+    /// Decode speeds measured on this machine, for calibrating the Import Model page's
+    /// estimates: per local model, the median `tokens_per_second` of its last 50 successful
+    /// requests that produced at least 32 tokens (MLX: only prompts under 1K tokens, since
+    /// mlx-lm's speed is wall time and includes prefill).
+    pub fn speed_calibration(&self) -> Result<Vec<SpeedSample>, String> {
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare("SELECT id, name, size_bytes, format FROM models")
+            .map_err(|err| err.to_string())?;
+        let models: Vec<(i64, String, i64, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+            .map_err(|err| err.to_string())?
+            .filter_map(Result::ok)
+            .collect();
+        let mut samples = Vec::new();
+        for (_, name, size_bytes, format) in models {
+            let max_input = if format == "mlx" { 1024 } else { i64::MAX };
+            let mut speeds: Vec<f64> = conn
+                .prepare(
+                    "SELECT tokens_per_second FROM request_logs
+                     WHERE model = ?1 AND status_code = 200 AND tokens_per_second > 0
+                       AND output_tokens >= 32 AND input_tokens <= ?2
+                     ORDER BY id DESC LIMIT 50",
+                )
+                .map_err(|err| err.to_string())?
+                .query_map(params![name, max_input], |row| row.get::<_, f64>(0))
+                .map_err(|err| err.to_string())?
+                .filter_map(Result::ok)
+                .filter(|v| v.is_finite())
+                .collect();
+            if speeds.is_empty() {
+                continue;
+            }
+            speeds.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let mid = speeds.len() / 2;
+            let median = if speeds.len() % 2 == 0 { (speeds[mid - 1] + speeds[mid]) / 2.0 } else { speeds[mid] };
+            samples.push(SpeedSample { model: name, format, size_bytes, median_tokens_per_second: median, samples: speeds.len() as i64 });
+        }
+        Ok(samples)
+    }
+
     pub fn get_model_by_name(&self, name: &str) -> Result<Option<ModelRecord>, String> {
         self.connect()?
             .query_row(

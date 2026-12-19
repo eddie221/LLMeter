@@ -2,6 +2,7 @@ mod auth;
 mod chat_service;
 pub mod cli;
 mod db;
+mod hardware;
 mod inference;
 mod llama_bundle;
 mod model_runtime;
@@ -1783,6 +1784,16 @@ fn get_system_memory() -> serde_json::Value {
 }
 
 #[tauri::command]
+async fn get_hardware_profile() -> Result<hardware::HardwareProfile, String> {
+    tauri::async_runtime::spawn_blocking(hardware::detect).await.map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn get_speed_calibration(state: State<'_, AppState>) -> Result<Vec<SpeedSample>, String> {
+    state.db.speed_calibration()
+}
+
+#[tauri::command]
 fn cancel_chat(state: State<'_, AppState>, request_id: String) {
     state.runtime.cancel_chat(&request_id);
 }
@@ -1953,6 +1964,8 @@ pub fn run() {
             usage_detail,
             chat,
             get_system_memory,
+            get_hardware_profile,
+            get_speed_calibration,
             cancel_download,
             cancel_chat,
             list_skills,

@@ -36,11 +36,14 @@ src/
 ├── constants.ts            # App-wide constants (vision pipeline tags, etc.)
 ├── vite-env.d.ts           # Vite client type references (CSS imports, env vars)
 ├── components/
-│   └── common.tsx          # Shared UI components (ErrorCard, etc.)
+│   ├── common.tsx          # Shared UI components (ErrorCard, etc.)
+│   └── FitRadar.tsx        # Model fit radar, memory bar and fit card (Import Model)
 ├── hooks/
 │   ├── useAsyncData.ts     # Generic async data-loading hook
+│   ├── useModelFit.ts      # Machine profile + per-repo fit estimates for Import Model
 │   └── useTableState.ts    # Filters + search + pagination state for tables (pairs with TableControls)
 ├── lib/
+│   ├── modelFit.ts         # GGUF header / config.json parsing, memory, speed and calibration estimates
 │   └── pagination.ts       # Table pagination and search helpers
 └── styles/                 # Modular CSS (loaded via styles/index.css)
     ├── index.css           # @import barrel for all style modules
@@ -76,6 +79,7 @@ src-tauri/src/
 ├── auth.rs             # Password hashing, JWT-style session tokens, role checks (~50 lines)
 ├── cli.rs              # CLI command dispatch (user/model/key/server subcommands) (~505 lines)
 ├── db.rs               # SQLite via rusqlite — models, users, API keys, sessions, usage (~1 065 lines)
+├── hardware.rs         # Machine profile for model fit: usable memory, bandwidth, runtimes
 ├── inference.rs        # Chat completion request/response types, token helpers (~465 lines)
 ├── llama_bundle.rs     # Resolves bundled llama-server binary path at runtime (~185 lines)
 ├── skills.rs           # SKILL.md parsing for skills (instruction packs added to the system prompt)
