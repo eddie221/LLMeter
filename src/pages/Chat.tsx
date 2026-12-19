@@ -1052,7 +1052,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                     const extracted = hasAttachments ? { text: msg.content, refs: [] as ExtractedAttachmentRef[] } : extractEmbeddedAttachments(msg.content);
                     const displayText = extracted.text;
                     return (
-                      <div key={i} className="appChatMsgRow user" title={formatChatTime(msg.timestamp)}>
+                      <div key={i} className="appChatMsgRow user">
                         <span className="appChatAvatar">{(currentUser.display_name || currentUser.username || '?').charAt(0).toUpperCase()}</span>
                         <div className="appChatUserBubble">
                           {hasAttachments && (
@@ -1073,6 +1073,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                           )}
                           {displayText ? <span>{displayChatContent(displayText)}</span> : null}
                         </div>
+                        {msg.timestamp ? <time className="appChatUserTime" dateTime={new Date(msg.timestamp < 10_000_000_000 ? msg.timestamp * 1000 : msg.timestamp).toISOString()}>{formatChatTime(msg.timestamp)}</time> : null}
                       </div>
                     );
                   })() : (

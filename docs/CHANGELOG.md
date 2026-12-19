@@ -12,6 +12,7 @@
 
 ## Unreleased
 
+- Chat now shows when each of your messages was sent, on the right of the message (date and time). It was already saved with the chat but only visible on hover.
 - Added forgotten-password recovery (no email needed):
   - **Admin reset.** Users & keys has a Reset password button per user. It gives the user a one-time temporary password (works for 24 hours); signing in with it opens a "Choose a new password" screen and no session starts until they do. `admin_reset_password` (desktop only).
   - **Recovery codes.** Profile has a Recovery codes card: 8 one-time codes, shown once, made after entering your password; making new ones cancels the old set. The first admin gets codes right after setup, and anyone without codes is asked once after signing in. "Forgot password?" on the login screen resets a password with a code, in the desktop app and in the browser.

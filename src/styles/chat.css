@@ -1385,6 +1385,16 @@
 
 .appChatUserBubble { color: #fff; font-weight: 600; }
 
+.appChatUserTime {
+  align-self: center;
+  color: var(--muted);
+  flex-shrink: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
 .appChatMsgRow.assistant {
   background: var(--panel-2);
   border: 1px solid var(--line-soft);
