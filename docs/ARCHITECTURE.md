@@ -19,6 +19,10 @@ LLMeter is a Tauri desktop app with a React + TypeScript frontend and a Rust bac
 - `src-tauri/src/skills.rs` parses skills: Claude-style `SKILL.md` text (front matter `name`, `description`, then instructions), stored in the `skills` table. Admins edit them on the Skills page (desktop); everyone can turn them on in Chat, which adds them to the system prompt.
 - `src-tauri/src/auth.rs` centralizes key generation, hashing, timestamps, and approximate token counting. Passwords are stored as Argon2id PHC strings; accounts that still have the old salted SHA-256 hash are re-hashed with Argon2id the next time they sign in.
 
+### Forgotten passwords
+
+`db.rs` (the `impl Db` block after the main one) handles temporary passwords from an admin (`issue_temporary_password`, sets `users.must_change_password` and `temp_password_expires_at`), recovery codes (`recovery_codes` table, Argon2id hashes, `used_at` marks a spent code), the admin-only reset on this computer (`reset_admin_password_locally`, a Tauri command with no `/web` route) and the CLI's `user reset-password`. `login` refuses a locked username (`auth_attempts`: 5 failures in 15 minutes lock it for 15 minutes, separately for passwords and recovery codes) and an expired temporary password. A user who must change their password gets no web session from `/web/login`; they set a new one through `/web/change-password` (desktop: `change_password`) and then sign in. Every reset deletes the user's "Web session" key but not their API keys, and is logged to `auth_events`.
+
 ## Persistence
 
 SQLite is stored under the Tauri app data directory as `llmeter.sqlite`. First launch creates tables for users, API keys, models, request logs, and settings. No default admin is seeded; the first admin is created through setup.

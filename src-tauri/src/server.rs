@@ -1,13 +1,14 @@
 use crate::auth::{now_ts, token_estimate};
-use crate::db::{AuthContext, Db};
+use crate::db::{AuthContext, Db, SOURCE_WEB, WEB_SESSION_LABEL};
 use crate::inference::{
     run_chat, run_chat_with, ChatCompletionRequest, ChatCompletionResponse, ChatMessage,
     ChatMessageContent,
 };
 use crate::model_runtime::{ModelRuntime, TaskOwner};
 use crate::types::{
-    ChatGroupRecord, ChatSessionRecord, CreateUserRequest, LoginRequest, ModelLoadSettings,
-    RequestLogRecord, ServerStatus, SetupAdminRequest, UpdateUserRequest,
+    ChangePasswordRequest, ChatGroupRecord, ChatSessionRecord, CreateUserRequest, LoginRequest,
+    ModelLoadSettings, RecoveryResetRequest, RequestLogRecord, ServerStatus, SetupAdminRequest,
+    UpdateUserRequest,
 };
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Query, State};
@@ -126,6 +127,9 @@ impl ServerManager {
             .route("/web/setup-state", get(web_setup_state))
             .route("/web/setup", post(web_setup))
             .route("/web/login", post(web_login))
+            .route("/web/change-password", post(web_change_password))
+            .route("/web/recovery/reset", post(web_recovery_reset))
+            .route("/web/recovery-codes", get(web_recovery_code_status).post(web_generate_recovery_codes))
             .route("/web/dashboard", get(web_dashboard_data))
             .route("/web/logs", get(web_logs))
             .route("/web/usage-detail", get(web_usage_detail))
@@ -272,6 +276,11 @@ struct WebEjectModelRequest {
 }
 
 #[derive(Debug, Deserialize)]
+struct WebGenerateRecoveryCodesRequest {
+    password: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct WebUpdateProfileRequest {
     username: String,
     display_name: String,
@@ -414,7 +423,7 @@ async fn web_setup(
     Json(payload): Json<SetupAdminRequest>,
 ) -> Response {
     match state.db.setup_admin(payload) {
-        Ok(user) => match state.db.create_api_key(user.id, "Web session".into()) {
+        Ok(user) => match state.db.create_api_key(user.id, WEB_SESSION_LABEL.into()) {
             Ok(key) => Json(json!({ "user": user, "api_key": key.secret })).into_response(),
             Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
         },
@@ -424,15 +433,86 @@ async fn web_setup(
 
 async fn web_login(State(state): State<ApiState>, Json(payload): Json<LoginRequest>) -> Response {
     match state.db.login(payload) {
+        // A temporary password only lets the user choose a new one: no session yet.
+        Ok(user) if user.must_change_password => {
+            Json(json!({ "user": user, "api_key": null })).into_response()
+        }
         Ok(user) => {
             // Replace any existing "Web session" key so they don't accumulate.
-            let _ = state.db.delete_labeled_api_keys(user.id, "Web session");
-            match state.db.create_api_key(user.id, "Web session".into()) {
+            let _ = state.db.delete_labeled_api_keys(user.id, WEB_SESSION_LABEL);
+            match state.db.create_api_key(user.id, WEB_SESSION_LABEL.into()) {
                 Ok(key) => Json(json!({ "user": user, "api_key": key.secret })).into_response(),
                 Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
             }
         }
-        Err(err) => api_error(StatusCode::UNAUTHORIZED, &err),
+        Err(err) => api_error(auth_failure_status(&err), &err),
+    }
+}
+
+/// 429 for a locked-out username, 401 for everything else that fails to sign in.
+fn auth_failure_status(err: &str) -> StatusCode {
+    if err.starts_with("Too many failed attempts") {
+        StatusCode::TOO_MANY_REQUESTS
+    } else {
+        StatusCode::UNAUTHORIZED
+    }
+}
+
+/// Sign-in-free: proves the current (usually temporary) password and sets a new one.
+async fn web_change_password(
+    State(state): State<ApiState>,
+    Json(payload): Json<ChangePasswordRequest>,
+) -> Response {
+    match state.db.change_password(payload, SOURCE_WEB) {
+        Ok(user) => Json(json!({ "user": user })).into_response(),
+        Err(err) if err.starts_with("Password must") || err.starts_with("Choose a password") => {
+            api_error(StatusCode::BAD_REQUEST, &err)
+        }
+        Err(err) => api_error(auth_failure_status(&err), &err),
+    }
+}
+
+/// Sign-in-free: resets a forgotten password with a recovery code.
+async fn web_recovery_reset(
+    State(state): State<ApiState>,
+    Json(payload): Json<RecoveryResetRequest>,
+) -> Response {
+    match state.db.reset_password_with_recovery_code(payload, SOURCE_WEB) {
+        Ok(result) => Json(result).into_response(),
+        Err(err) if err.starts_with("Password must") => api_error(StatusCode::BAD_REQUEST, &err),
+        Err(err) => api_error(auth_failure_status(&err), &err),
+    }
+}
+
+async fn web_recovery_code_status(State(state): State<ApiState>, headers: HeaderMap) -> Response {
+    let auth = match authorize(&state.db, &headers) {
+        Ok(Some(auth)) => auth,
+        Ok(None) => return api_error(StatusCode::UNAUTHORIZED, "Invalid or missing API key."),
+        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    };
+    match state.db.recovery_code_status(auth.user_id) {
+        Ok(status) => Json(status).into_response(),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    }
+}
+
+async fn web_generate_recovery_codes(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Json(payload): Json<WebGenerateRecoveryCodesRequest>,
+) -> Response {
+    let auth = match authorize(&state.db, &headers) {
+        Ok(Some(auth)) => auth,
+        Ok(None) => return api_error(StatusCode::UNAUTHORIZED, "Invalid or missing API key."),
+        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    };
+    // 403 rather than 401 so the browser keeps its session on a mistyped password.
+    if let Err(err) = state.db.verify_user_password(auth.user_id, &payload.password) {
+        return api_error(StatusCode::FORBIDDEN, &err);
+    }
+    match state.db.generate_recovery_codes(auth.user_id, SOURCE_WEB) {
+        Ok(codes) => Json(json!({ "codes": codes })).into_response(),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
     }
 }
 
@@ -944,7 +1024,7 @@ async fn web_me(State(state): State<ApiState>, headers: HeaderMap) -> Response {
 
 async fn web_logout(State(state): State<ApiState>, headers: HeaderMap) -> Response {
     if let Ok(Some(auth)) = authorize(&state.db, &headers) {
-        let _ = state.db.delete_labeled_api_keys(auth.user_id, "Web session");
+        let _ = state.db.delete_labeled_api_keys(auth.user_id, WEB_SESSION_LABEL);
     }
     Json(json!({ "ok": true })).into_response()
 }
@@ -967,7 +1047,7 @@ async fn web_api_keys(State(state): State<ApiState>, headers: HeaderMap) -> Resp
             // Admins can see all keys via the admin panel.
             let visible: Vec<_> = keys
                 .into_iter()
-                .filter(|k| k.label != "Web session")
+                .filter(|k| k.label != WEB_SESSION_LABEL)
                 .collect();
             Json(visible).into_response()
         }

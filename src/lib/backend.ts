@@ -131,9 +131,16 @@ const webCommands: Record<string, (a: Args) => Promise<unknown>> = {
   },
   login: async a => {
     const r = await post('/web/login', a?.input);
-    writeKey(r.api_key);
+    // No key comes back while the account must replace a temporary password.
+    writeKey(r.api_key ?? null);
     return { user: r.user, api_key: null };
   },
+  change_password: async a => (await post('/web/change-password', a?.input)).user,
+  reset_password_with_recovery_code: a => post('/web/recovery/reset', a?.input),
+  recovery_code_status: () => get('/web/recovery-codes'),
+  generate_recovery_codes: async a => (await post('/web/recovery-codes', { password: a?.password })).codes,
+  // Desktop only: resetting without the old password needs to be at the LLMeter computer.
+  reset_password_on_this_computer: notInWeb('reset_password_on_this_computer'),
   get_public_server_status: async () => (await get('/web/server')).server,
   loaded_model_status: async () => (await get('/web/server')).loaded_models,
   list_models: async () => (await get('/web/models')).models,

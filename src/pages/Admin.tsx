@@ -15,16 +15,33 @@ import {
 } from '@mantine/core';
 import { useCallback, useMemo, useState } from 'react';
 
-import type { ApiKeyRecord, CreatedApiKey, UserAccount } from '../types';
+import type { ApiKeyRecord, AuthEventRecord, CreatedApiKey, TemporaryPassword, UserAccount } from '../types';
 import { ApiKeyCreatedModal, ConfirmModal, ErrorCard, Header, NoMatches, StatusToast, TableControls } from '../components/common';
 import { Bi } from '../components/Bi';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { useTableState } from '../hooks/useTableState';
 import { PasswordRules } from './Auth';
+import { TemporaryPasswordModal } from '../components/RecoveryCodes';
+
+const authEventLabels: Record<string, string> = {
+  temporary_password_issued: 'Temporary password issued',
+  temporary_password_replaced: 'Replaced temporary password',
+  password_changed: 'Password changed',
+  password_reset_on_computer: 'Reset on this computer',
+  recovery_code_used: 'Reset with recovery code',
+  recovery_codes_generated: 'New recovery codes',
+  login_locked: 'Locked: too many wrong passwords',
+  recovery_locked: 'Locked: too many wrong recovery codes',
+};
+const authEventSources: Record<string, string> = { desktop: 'Desktop app', web: 'Browser', cli: 'CLI' };
 
 export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
   const users = useAsyncData<UserAccount[]>(() => invoke('list_users', { requesterRole: currentUser.role }), []);
   const keys = useAsyncData<ApiKeyRecord[]>(() => invoke('list_api_keys', { userId: null }), []);
+  const authEvents = useAsyncData<AuthEventRecord[]>(() => invoke('list_auth_events', { requesterRole: currentUser.role }), []);
+  const [resetTarget, setResetTarget] = useState<UserAccount | null>(null);
+  const [resetting, setResetting] = useState(false);
+  const [tempPassword, setTempPassword] = useState<{ user: UserAccount; result: TemporaryPassword } | null>(null);
   const emptyUser = { username: '', display_name: '', password: '', role: 'user' as 'admin' | 'user' };
   const [newUser, setNewUser] = useState(emptyUser);
   const [userDialogOpen, setUserDialogOpen] = useState(false);
@@ -44,7 +61,17 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
   const [editUserError, setEditUserError] = useState<string | null>(null);
   const [savingUser, setSavingUser] = useState(false);
   const userOptions = useMemo(() => (users.data ?? []).map((user) => ({ value: String(user.id), label: `${user.username} (${user.role})` })), [users.data]);
-  const refresh = async () => { await users.reload(); await keys.reload(); };
+  const refresh = async () => { await users.reload(); await keys.reload(); await authEvents.reload(); };
+  const confirmResetPassword = async () => {
+    if (!resetTarget || resetting) return;
+    setError(null);
+    setResetting(true);
+    try {
+      const result = await invoke<TemporaryPassword>('admin_reset_password', { userId: resetTarget.id, requesterUserId: currentUser.id, requesterRole: currentUser.role });
+      setTempPassword({ user: resetTarget, result });
+      await refresh();
+    } catch (err) { setError(String(err)); } finally { setResetting(false); setResetTarget(null); }
+  };
   const canCreateUser = Boolean(newUser.username.trim() && newUser.display_name.trim() && newUser.password);
 
   const createUser = async () => {
@@ -127,6 +154,13 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
     ],
   });
   const visibleApiKeys = apiKeysTable.rows;
+  const authEventsTable = useTableState(authEvents.data, (e) => `${e.username} ${authEventLabels[e.event] ?? e.event} ${e.actor ?? ''} ${authEventSources[e.source] ?? e.source}`, {
+    filters: [
+      { key: 'user', label: 'User', value: (e) => e.username, allLabel: 'All users' },
+      { key: 'event', label: 'Event', value: (e) => e.event, options: [...new Set((authEvents.data ?? []).map((e) => e.event))].map((value) => ({ value, label: authEventLabels[value] ?? value })), allLabel: 'All events' },
+      { key: 'source', label: 'From', value: (e) => e.source, options: Object.entries(authEventSources).map(([value, label]) => ({ value, label })), allLabel: 'Anywhere' },
+    ],
+  });
   const adminDeleteTitle = adminDeleteTarget?.type === 'user' ? 'Delete user' : 'Delete API key';
   const adminDeleteDescription = adminDeleteTarget?.type === 'user'
     ? <>Delete user <Text span fw={700}>{adminDeleteTarget.user.username}</Text> ({adminDeleteTarget.user.display_name})?</>
@@ -148,7 +182,7 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
           <Button leftSection={<Bi name="person-plus" />} onClick={() => { setError(null); setUserDialogOpen(true); }}>New user</Button>
         </>}
       />
-      {error || users.error || keys.error ? <ErrorCard message={error ?? users.error ?? keys.error ?? ''} /> : null}
+      {error || users.error || keys.error || authEvents.error ? <ErrorCard message={error ?? users.error ?? keys.error ?? authEvents.error ?? ''} /> : null}
       <Modal opened={userDialogOpen} onClose={() => { if (!creatingUser) setUserDialogOpen(false); }} title="New user" centered>
         <form onSubmit={(e) => { e.preventDefault(); void createUser(); }}>
           <Stack>
@@ -184,7 +218,7 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
           <Text component="h2" className="lbl cardTitle">Users</Text>
           <TableControls {...usersTable.controls} searchPlaceholder="Name, role…" />
         </Group>
-        <Table.ScrollContainer minWidth={760}>
+        <Table.ScrollContainer minWidth={880}>
           <Table highlightOnHover>
             <Table.Thead><Table.Tr><Table.Th>ID</Table.Th><Table.Th>Username</Table.Th><Table.Th>True name</Table.Th><Table.Th>Role</Table.Th><Table.Th>Enabled</Table.Th><Table.Th>Actions</Table.Th></Table.Tr></Table.Thead>
             <Table.Tbody>{visibleUsers.map((user) => {
@@ -194,9 +228,9 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
                   <Table.Td><Text size="sm" c="dimmed" className="mono">{user.id}</Text></Table.Td>
                   <Table.Td>{user.username}{isSelf ? <Text span size="xs" c="dimmed"> (you)</Text> : null}</Table.Td>
                   <Table.Td>{user.display_name}</Table.Td>
-                  <Table.Td><Badge color={user.role === 'admin' ? 'amber' : 'gray'} variant="outline">{user.role}</Badge></Table.Td>
+                  <Table.Td><Group gap={6} wrap="nowrap"><Badge color={user.role === 'admin' ? 'amber' : 'gray'} variant="outline">{user.role}</Badge>{user.must_change_password ? <Badge color="gray" variant="light" title="Signed in with a temporary password; must choose a new one">Temp password</Badge> : null}</Group></Table.Td>
                   <Table.Td><Switch size="sm" checked={user.enabled} disabled={isSelf} onChange={() => void toggleUser(user)} aria-label={`${user.enabled ? 'Disable' : 'Enable'} ${user.username}`} title={isSelf ? 'You cannot disable your own account' : undefined} /></Table.Td>
-                  <Table.Td><Group gap="xs"><Button size="xs" variant="default" onClick={() => openEditUser(user)} aria-label={`Edit ${user.username}`}>Edit</Button><Button size="xs" color="red" variant="light" disabled={isSelf} title={isSelf ? 'You cannot delete your own account' : undefined} onClick={() => setAdminDeleteTarget({ type: 'user', user })} aria-label={`Delete ${user.username}`}>Delete</Button></Group></Table.Td>
+                  <Table.Td><Group gap="xs"><Button size="xs" variant="default" onClick={() => openEditUser(user)} aria-label={`Edit ${user.username}`}>Edit</Button><Button size="xs" variant="default" disabled={isSelf} title={isSelf ? 'Change your own password in Profile' : undefined} onClick={() => setResetTarget(user)} aria-label={`Reset password for ${user.username}`}>Reset password</Button><Button size="xs" color="red" variant="light" disabled={isSelf} title={isSelf ? 'You cannot delete your own account' : undefined} onClick={() => setAdminDeleteTarget({ type: 'user', user })} aria-label={`Delete ${user.username}`}>Delete</Button></Group></Table.Td>
                 </Table.Tr>
               );
             })}</Table.Tbody>
@@ -227,6 +261,39 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
         {keys.data && keys.data.length === 0 ? <Text size="sm" c="dimmed" ta="center" py="md">No API keys yet.</Text> : null}
         {apiKeysTable.noMatches ? <NoMatches search={apiKeysTable.search} filtered={apiKeysTable.filtersActive} /> : null}
       </Card>
+      <Card withBorder>
+        <Group justify="space-between">
+          <Text component="h2" className="lbl cardTitle">Password activity</Text>
+          <TableControls {...authEventsTable.controls} searchPlaceholder="User, event…" />
+        </Group>
+        <Table.ScrollContainer minWidth={760}>
+          <Table>
+            <Table.Thead><Table.Tr><Table.Th>Time</Table.Th><Table.Th>User</Table.Th><Table.Th>Event</Table.Th><Table.Th>By</Table.Th><Table.Th>From</Table.Th></Table.Tr></Table.Thead>
+            <Table.Tbody>{authEventsTable.rows.map((e) => (
+              <Table.Tr key={e.id}>
+                <Table.Td><Text size="sm" c="dimmed">{new Date(e.created_at * 1000).toLocaleString()}</Text></Table.Td>
+                <Table.Td>{e.username}</Table.Td>
+                <Table.Td>{authEventLabels[e.event] ?? e.event}</Table.Td>
+                <Table.Td>{e.actor ?? '—'}</Table.Td>
+                <Table.Td>{authEventSources[e.source] ?? '—'}</Table.Td>
+              </Table.Tr>
+            ))}</Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
+        {authEvents.data && authEvents.data.length === 0 ? <Text size="sm" c="dimmed" ta="center" py="md">No password resets or lockouts yet.</Text> : null}
+        {authEventsTable.noMatches ? <NoMatches search={authEventsTable.search} filtered={authEventsTable.filtersActive} /> : null}
+      </Card>
+      <ConfirmModal
+        opened={Boolean(resetTarget)}
+        title="Reset password"
+        message={<>Give <Text span fw={700}>{resetTarget?.username}</Text> ({resetTarget?.display_name}) a temporary password?</>}
+        detail="Their current password stops working and their browser sessions are signed out. The temporary password works once, for 24 hours, and they must choose a new password when they sign in. Their API keys keep working."
+        confirmLabel="Reset password"
+        busy={resetting}
+        onConfirm={() => void confirmResetPassword()}
+        onCancel={() => setResetTarget(null)}
+      />
+      <TemporaryPasswordModal result={tempPassword?.result ?? null} username={tempPassword?.user.username ?? ''} onClose={() => setTempPassword(null)} />
       <ConfirmModal
         opened={Boolean(adminDeleteTarget)}
         title={adminDeleteTitle}

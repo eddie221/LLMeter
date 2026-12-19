@@ -1,4 +1,4 @@
-use rand::RngCore;
+use rand::{Rng, RngCore};
 use sha2::{Digest, Sha256};
 
 pub fn now_ts() -> i64 {
@@ -70,6 +70,50 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0_u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// Letters and digits that are hard to misread when copied by hand (no 0/O, 1/l/I).
+const READABLE_LOWER: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+const READABLE_MIXED: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+
+fn random_chars(alphabet: &[u8], count: usize) -> String {
+    let mut rng = rand::rng();
+    (0..count)
+        .map(|_| alphabet[rng.random_range(0..alphabet.len())] as char)
+        .collect()
+}
+
+/// A one-time temporary password such as `Kp7d-Qm3x-Tz9a-Hb2w` (about 92 bits). It always
+/// has an uppercase letter, a lowercase letter, a digit and a symbol, so it passes the
+/// password rules.
+pub fn generate_temporary_password() -> String {
+    loop {
+        let groups: Vec<String> = (0..4).map(|_| random_chars(READABLE_MIXED, 4)).collect();
+        let candidate = groups.join("-");
+        if candidate.chars().any(|c| c.is_ascii_uppercase())
+            && candidate.chars().any(|c| c.is_ascii_lowercase())
+            && candidate.chars().any(|c| c.is_ascii_digit())
+        {
+            return candidate;
+        }
+    }
+}
+
+/// Number of recovery codes made at a time.
+pub const RECOVERY_CODE_COUNT: usize = 8;
+
+/// A recovery code such as `k7m2p-x9qta` (10 characters, about 50 bits).
+pub fn generate_recovery_code() -> String {
+    format!("{}-{}", random_chars(READABLE_LOWER, 5), random_chars(READABLE_LOWER, 5))
+}
+
+/// The form a recovery code is hashed in: lowercase, without spaces or dashes, so
+/// `K7M2P X9QTA` and `k7m2p-x9qta` are the same code.
+pub fn normalize_recovery_code(code: &str) -> String {
+    code.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
 pub fn token_estimate(text: &str) -> i64 {
     let chars = text.chars().count() as i64;
     ((chars + 3) / 4).max(1)
@@ -95,6 +139,25 @@ mod tests {
         assert!(hash.starts_with("$argon2id$"));
         assert_eq!(verify_password("Correct-horse-1", "", &hash), PasswordCheck::Match);
         assert_eq!(verify_password("wrong", "", &hash), PasswordCheck::Mismatch);
+    }
+
+    #[test]
+    fn temporary_passwords_pass_the_rules() {
+        for _ in 0..50 {
+            let password = generate_temporary_password();
+            assert_eq!(password.len(), 19);
+            assert!(password.chars().any(|c| c.is_ascii_uppercase()));
+            assert!(password.chars().any(|c| c.is_ascii_lowercase()));
+            assert!(password.chars().any(|c| c.is_ascii_digit()));
+            assert!(password.contains('-'));
+        }
+    }
+
+    #[test]
+    fn recovery_codes_normalize_case_spaces_and_dashes() {
+        let code = generate_recovery_code();
+        assert_eq!(code.len(), 11);
+        assert_eq!(normalize_recovery_code(&code.to_uppercase().replace('-', " ")), code.replace('-', ""));
     }
 
     #[test]
