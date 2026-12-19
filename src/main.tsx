@@ -3,7 +3,7 @@ import 'bootstrap-icons/font/bootstrap-icons.css';
 import './styles/index.css';
 import { cssVariablesResolver, theme } from './theme';
 
-import { invoke, isWeb, restoreWebSession, signOut, SIGNED_OUT_EVENT } from './lib/backend';
+import { invoke, isWeb, restoreWebSession, signOut, SIGNED_OUT_EVENT, windowLabel } from './lib/backend';
 import {
   Badge,
   Container,
@@ -34,6 +34,7 @@ import { CliPage } from './pages/Cli';
 import { ProfilePage } from './pages/Profile';
 import { ApplicationSettingsPage } from './pages/Settings';
 import { SkillsPage } from './pages/Skills';
+import { TrayPanel } from './pages/TrayPanel';
 
 const navPageIcons: Record<Page, string> = {
   dashboard: 'bi-bar-chart-line',
@@ -211,4 +212,8 @@ function PageView({ page, currentUser, setPage, onUpdateUser, serverStatus, setS
   return <DashboardPage currentUser={currentUser} />;
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+// The menu bar status panel is a second window that loads the same bundle.
+const root = windowLabel === 'tray'
+  ? <MantineProvider theme={theme} cssVariablesResolver={cssVariablesResolver} defaultColorScheme="dark" forceColorScheme="dark"><TrayPanel /></MantineProvider>
+  : <App />;
+createRoot(document.getElementById('root')!).render(root);

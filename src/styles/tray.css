@@ -1,0 +1,198 @@
+/* Menu bar / tray status panel (src/pages/TrayPanel.tsx). Its own small window, 360x520. */
+.trayPanel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-sizing: border-box;
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.trayHeader {
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  justify-content: space-between;
+  padding: 10px 14px;
+}
+
+.trayServerState {
+  align-items: center;
+  display: inline-flex;
+  font-size: 13px;
+  gap: 8px;
+}
+
+.trayBody {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 14px 12px;
+}
+
+.traySection {
+  border-bottom: 1px solid var(--line-soft);
+  padding: 10px 0;
+}
+
+.traySection:last-child {
+  border-bottom: none;
+}
+
+.trayLabel {
+  color: var(--muted);
+  font-family: var(--font-label);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  margin: 0 0 8px;
+  text-transform: uppercase;
+}
+
+.trayRows {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+
+.trayRow {
+  align-items: baseline;
+  display: flex;
+  font-size: 13px;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.trayRow dt {
+  color: var(--muted);
+  flex-shrink: 0;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trayRow dd {
+  margin: 0;
+  text-align: right;
+}
+
+.trayFlag {
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 12px;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+
+.trayFlag--on { color: var(--green); }
+.trayFlag--off { color: var(--text-soft); }
+.trayFlag--warn { color: var(--red-soft); }
+.trayFlag--busy { color: var(--accent); }
+
+.trayModel {
+  background: var(--panel-2);
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+}
+
+.trayModelHead {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.trayModelName {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trayModelMeta {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 4px;
+}
+
+.trayChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+
+.trayChips li {
+  background: var(--panel-3);
+  border-radius: 4px;
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 6px;
+}
+
+.trayQueueTotals {
+  display: flex;
+  font-size: 13px;
+  gap: 16px;
+  margin-bottom: 8px;
+}
+
+.trayQueueTotals strong {
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 16px;
+}
+
+.trayEmpty {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 0;
+}
+
+.trayError,
+.trayErrorText {
+  color: var(--red-soft);
+  font-size: 12px;
+  margin: 4px 0 0;
+  word-break: break-word;
+}
+
+.trayFooter {
+  border-top: 1px solid var(--line);
+  display: flex;
+  gap: 8px;
+  padding: 10px 14px;
+}
+
+.trayButton {
+  align-items: center;
+  background: var(--panel-3);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: var(--text);
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  font-size: 13px;
+  gap: 6px;
+  justify-content: center;
+  min-height: 30px;
+  padding: 0 12px;
+}
+
+.trayButton--primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  flex: 1;
+}
+
+.trayButton:hover { filter: brightness(1.1); }
