@@ -2,9 +2,10 @@ import { invoke } from '../lib/backend';
 import { Badge, Button, Card, Group, Modal, MultiSelect, Select, Table, Text, TextInput } from '@mantine/core';
 import { useEffect, useMemo, useState } from 'react';
 
-import type { DashboardScope, TimeRange, UsageDetail, UsageDetailModel, UserAccount } from '../types';
+import type { DashboardScope, RequestStatusFilter, TimeRange, UsageDetail, UsageDetailModel, UserAccount } from '../types';
 import { Bi } from '../components/Bi';
-import { ErrorCard, TableControls } from '../components/common';
+import { ErrorCard, Segmented, TableControls } from '../components/common';
+import { timeRangeOptions } from '../constants';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { useTableState } from '../hooks/useTableState';
 import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
@@ -70,6 +71,11 @@ export function UsageDetailModal({ opened, onClose, currentUser, users, focus, i
   const [search, setSearch] = useState('');
   const [chartTab, setChartTab] = useState<TrendMetric>('total_tokens');
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: SORT_FOR_FOCUS[focus], desc: true });
+  // Filters for the Requests table only (applied on the server, before its row limit).
+  const [rowModel, setRowModel] = useState<string | null>(null);
+  const [rowUser, setRowUser] = useState<string | null>(null);
+  const [rowEndpoint, setRowEndpoint] = useState<string | null>(null);
+  const [rowStatus, setRowStatus] = useState<RequestStatusFilter>('all');
 
   // Each time the view opens, start from the Overview's current filters.
   useEffect(() => {
@@ -83,6 +89,10 @@ export function UsageDetailModal({ opened, onClose, currentUser, users, focus, i
     setSearchDraft('');
     setSearch('');
     setSort({ key: SORT_FOR_FOCUS[focus], desc: true });
+    setRowModel(null);
+    setRowUser(null);
+    setRowEndpoint(null);
+    setRowStatus('all');
   }, [opened]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -96,9 +106,12 @@ export function UsageDetailModal({ opened, onClose, currentUser, users, focus, i
     () => invoke('usage_detail', {
       requesterUserId: currentUser.id,
       requesterRole: currentUser.role,
-      filter: { scope, start_ts: startTs, end_ts: endTs, filter_user_id: filterUserId ? Number(filterUserId) : null, models, search },
+      filter: {
+        scope, start_ts: startTs, end_ts: endTs, filter_user_id: filterUserId ? Number(filterUserId) : null, models, search,
+        request_model: rowModel, request_user_id: rowUser ? Number(rowUser) : null, request_endpoint: rowEndpoint, request_status: rowStatus,
+      },
     }),
-    [currentUser.id, currentUser.role, scope, startTs, endTs, filterUserId, modelKey, search],
+    [currentUser.id, currentUser.role, scope, startTs, endTs, filterUserId, modelKey, search, rowModel, rowUser, rowEndpoint, rowStatus],
     opened,
   );
 
@@ -120,6 +133,16 @@ export function UsageDetailModal({ opened, onClose, currentUser, users, focus, i
     return sort.desc ? -cmp : cmp;
   }), [modelUsage, sort]);
   const requestTable = useTableState(data?.requests);
+  const rowFiltersActive = rowModel !== null || rowUser !== null || rowEndpoint !== null || rowStatus !== 'all';
+  // A new filter shows its first page.
+  const rowFilter = <T,>(set: (value: T) => void) => (value: T) => { set(value); requestTable.controls.onPageChange(0); };
+  const clearRowFilters = () => { setRowModel(null); setRowUser(null); setRowEndpoint(null); setRowStatus('all'); requestTable.controls.onPageChange(0); };
+  const withCurrent = (values: string[], current: string | null) => (current && !values.includes(current) ? [...values, current] : values);
+  const rowModelOptions = withCurrent(modelUsage.map(m => m.model).sort(), rowModel).map(m => ({ value: m, label: m }));
+  const rowEndpointOptions = withCurrent(data?.request_endpoints ?? [], rowEndpoint).map(e => ({ value: e, label: e }));
+  const rowUserOptions = (data?.request_users ?? []).map(u => ({ value: String(u.id), label: u.name }));
+  if (rowUser && !rowUserOptions.some(o => o.value === rowUser)) rowUserOptions.push({ value: rowUser, label: users.find(u => String(u.id) === rowUser)?.display_name || 'Selected user' });
+  const matchCount = data?.request_match_count ?? 0;
 
   const modelOptions = useMemo(() => Array.from(new Set([...(data?.available_models ?? []), ...models])).map(m => ({ value: m, label: m })), [data?.available_models, models]);
   const toggleModel = (model: string) => {
@@ -146,8 +169,9 @@ export function UsageDetailModal({ opened, onClose, currentUser, users, focus, i
     setTimeRange('all');
     setCustomStart('');
     setCustomEnd('');
+    clearRowFilters();
   };
-  const filtersActive = models.length > 0 || search !== '' || timeRange !== 'all';
+  const filtersActive = models.length > 0 || search !== '' || timeRange !== 'all' || rowFiltersActive;
 
   const exportCsv = () => {
     if (!data) return;
@@ -160,6 +184,13 @@ export function UsageDetailModal({ opened, onClose, currentUser, users, focus, i
       ['Input tokens', data.input_tokens],
       ['Output tokens', data.output_tokens],
       ['Errors', data.error_count],
+      [],
+      ['Requests table filters'],
+      ['Model', rowModel ?? 'All'],
+      ['User', rowUser ? (rowUserOptions.find(o => o.value === rowUser)?.label ?? rowUser) : 'All'],
+      ['Endpoint', rowEndpoint ?? 'All'],
+      ['Status', rowStatus === 'ok' ? 'OK (below 400)' : rowStatus === 'error' ? 'Errors (400 and up)' : 'All'],
+      ['Matching requests', data.request_match_count],
       [],
       ['Model', 'Requests', 'Input tokens', 'Output tokens', 'Total tokens', 'Errors', 'Avg tokens/s', 'Last used'],
       ...sortedModels.map(m => [m.model, m.requests, m.input_tokens, m.output_tokens, m.input_tokens + m.output_tokens, m.errors, m.avg_tokens_per_second?.toFixed(1) ?? '', new Date(m.last_used * 1000).toISOString()]),
@@ -217,11 +248,12 @@ export function UsageDetailModal({ opened, onClose, currentUser, users, focus, i
             maxDropdownHeight={280}
             nothingFoundMessage="No model in this range"
           />
-          <div className="rangeSegment" role="group" aria-label="Time range">
-            {([['today', 'Today'], ['7d', '7D'], ['30d', '30D'], ['all', 'All'], ['custom', 'Custom']] as [TimeRange, string][]).map(([key, label]) => (
-              <button key={key} type="button" className={timeRange === key ? 'active' : ''} aria-pressed={timeRange === key} onClick={() => { if (key === 'custom') setCustomOpen(true); setTimeRange(key); }}>{label}</button>
-            ))}
-          </div>
+          <Segmented<TimeRange>
+            label="Time range"
+            options={timeRangeOptions}
+            value={timeRange}
+            onSelect={(key) => { if (key === 'custom') setCustomOpen(true); setTimeRange(key); }}
+          />
           <TextInput
             size="sm"
             className="usageDetailSearch"
@@ -330,12 +362,26 @@ export function UsageDetailModal({ opened, onClose, currentUser, users, focus, i
             <div>
               <Text component="h2" className="lbl cardTitle">Requests</Text>
               <Text size="sm" c="dimmed" mt={4}>
-                {data && data.request_count > data.requests.length
-                  ? `Newest ${data.requests.length.toLocaleString()} of ${data.request_count.toLocaleString()} shown. Narrow the filters to see older ones.`
-                  : `${(data?.request_count ?? 0).toLocaleString()} request${data?.request_count === 1 ? '' : 's'}`}
+                {data && matchCount > data.requests.length
+                  ? `Newest ${data.requests.length.toLocaleString()} of ${matchCount.toLocaleString()}${rowFiltersActive ? ' matching' : ''} shown. Narrow the filters to see older ones.`
+                  : rowFiltersActive
+                    ? `${matchCount.toLocaleString()} of ${(data?.request_count ?? 0).toLocaleString()} requests`
+                    : `${(data?.request_count ?? 0).toLocaleString()} request${data?.request_count === 1 ? '' : 's'}`}
               </Text>
             </div>
             <TableControls {...requestTable.controls} onSearchChange={undefined} />
+          </Group>
+          <Group className="filterRail requestFilters" gap="sm" mt="md">
+            <Select size="sm" w={220} aria-label="Filter requests by model" placeholder="All models" clearable searchable data={rowModelOptions} value={rowModel} onChange={rowFilter(setRowModel)} />
+            {isAdmin ? <Select size="sm" w={180} aria-label="Filter requests by user" placeholder="All users" clearable searchable data={rowUserOptions} value={rowUser} onChange={rowFilter(setRowUser)} /> : null}
+            <Select size="sm" w={200} aria-label="Filter requests by endpoint" placeholder="All endpoints" clearable data={rowEndpointOptions} value={rowEndpoint} onChange={rowFilter(setRowEndpoint)} />
+            <Segmented<RequestStatusFilter>
+              label="Filter requests by status"
+              options={[{ value: 'all', label: 'All' }, { value: 'ok', label: 'OK' }, { value: 'error', label: 'Errors' }]}
+              value={rowStatus}
+              onSelect={rowFilter(setRowStatus)}
+            />
+            {rowFiltersActive ? <Button variant="subtle" size="sm" onClick={clearRowFilters} leftSection={<Bi name="x-lg" />}>Clear filters</Button> : null}
           </Group>
           <Table.ScrollContainer minWidth={isPhone ? 0 : 980}>
             <Table mt="md" className="stackTable usageDetailTable">
@@ -369,7 +415,7 @@ export function UsageDetailModal({ opened, onClose, currentUser, users, focus, i
               </Table.Tbody>
             </Table>
           </Table.ScrollContainer>
-          {data && data.requests.length === 0 ? <Text size="sm" c="dimmed" ta="center" py="md">No requests match these filters.</Text> : null}
+          {data && data.requests.length === 0 ? <Text size="sm" c="dimmed" ta="center" py="md">{rowFiltersActive && data.request_count > 0 ? 'No requests match the table filters.' : 'No requests match these filters.'}</Text> : null}
         </Card>
       </div>
 

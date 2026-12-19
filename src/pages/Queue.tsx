@@ -1,9 +1,9 @@
 import { invoke } from '../lib/backend';
-import { Badge, Button, Card, Group, SimpleGrid, Stack, Table, Text } from '@mantine/core';
+import { Badge, Card, Group, SimpleGrid, Stack, Table, Text } from '@mantine/core';
 import { useEffect, useState } from 'react';
 
 import type { QueueSnapshot, QueueTask, UserAccount } from '../types';
-import { EmptyState, ErrorCard, Header, NoMatches, TableControls } from '../components/common';
+import { EmptyState, ErrorCard, Header, NoMatches, Segmented, TableControls } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
 import { useTableState } from '../hooks/useTableState';
@@ -51,8 +51,12 @@ export function QueuePage({ currentUser }: { currentUser: UserAccount }) {
     {error ? <ErrorCard message={error} /> : null}
     {isAdmin ? (
       <Group className="filterRail">
-        <Button size="sm" className={scope === 'mine' ? 'filterChip active' : 'filterChip'} aria-pressed={scope === 'mine'} onClick={() => setScope('mine')}>Mine</Button>
-        <Button size="sm" className={scope === 'all' ? 'filterChip active' : 'filterChip'} aria-pressed={scope === 'all'} onClick={() => setScope('all')}>All users</Button>
+        <Segmented<'mine' | 'all'>
+          label="Whose requests"
+          options={[{ value: 'mine', label: 'Mine' }, { value: 'all', label: 'All users' }]}
+          value={scope}
+          onSelect={setScope}
+        />
       </Group>
     ) : null}
 

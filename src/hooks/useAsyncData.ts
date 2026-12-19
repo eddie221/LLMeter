@@ -16,7 +16,8 @@ export function useAsyncData<T>(loader: () => Promise<T>, deps: DependencyList, 
     } finally {
       setLoading(false);
     }
-  }, deps);
+    // `enabled` is a dependency so a mounted view (e.g. a closed modal) loads when it opens.
+  }, [...deps, enabled]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { void reload(); }, [reload]);
   return { data, error, loading, reload, setData };
 }

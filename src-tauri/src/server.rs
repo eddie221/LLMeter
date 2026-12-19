@@ -228,6 +228,10 @@ struct UsageDetailQuery {
     /// Model names separated by newlines; empty means every model.
     models: Option<String>,
     search: Option<String>,
+    request_model: Option<String>,
+    request_user_id: Option<i64>,
+    request_endpoint: Option<String>,
+    request_status: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -493,6 +497,10 @@ async fn web_usage_detail(
             .map(String::from)
             .collect(),
         search: query.search,
+        request_model: query.request_model,
+        request_user_id: query.request_user_id,
+        request_endpoint: query.request_endpoint,
+        request_status: query.request_status,
     };
     // `usage_detail` ignores filter_user_id and scope widening for non-admins.
     match state.db.usage_detail(auth.user_id, &auth.role, filter) {

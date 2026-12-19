@@ -158,6 +158,8 @@ const webCommands: Record<string, (a: Args) => Promise<unknown>> = {
   usage_detail: a => get(`/web/usage-detail${query({
     scope: a?.filter?.scope, start_ts: a?.filter?.start_ts, end_ts: a?.filter?.end_ts, filter_user_id: a?.filter?.filter_user_id,
     models: (a?.filter?.models ?? []).join('\n') || undefined, search: a?.filter?.search || undefined,
+    request_model: a?.filter?.request_model || undefined, request_user_id: a?.filter?.request_user_id ?? undefined,
+    request_endpoint: a?.filter?.request_endpoint || undefined, request_status: a?.filter?.request_status || undefined,
   })}`),
   list_logs: a => get(`/web/logs${query({ search: a?.search })}`),
   queue_status: a => get(`/web/queue${query({ scope: a?.scope })}`),
