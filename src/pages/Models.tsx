@@ -626,7 +626,13 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const loadingStatuses = loadedStatuses.filter(s => s.loading && s.model_name);
   const loadedByName = new Map(activeLoadedStatuses.map(s => [s.model_name as string, s]));
   const loadedBaseIds = new Set(activeLoadedStatuses.map(s => s.model_id as number));
-  const modelsTable = useTableState(data, (model) => `${model.name} ${model.format} ${model.hf_repo ?? ''} ${model.model_type ? pipelineTagToDisplay(model.model_type).label : ''} ${loadedBaseIds.has(model.id) ? 'loaded' : 'unloaded'}`);
+  const modelsTable = useTableState(data, (model) => `${model.name} ${model.format} ${model.hf_repo ?? ''} ${model.model_type ? pipelineTagToDisplay(model.model_type).label : ''} ${loadedBaseIds.has(model.id) ? 'loaded' : 'unloaded'}`, {
+    filters: [
+      { key: 'status', label: 'Status', value: (model) => (loadedBaseIds.has(model.id) ? 'loaded' : 'unloaded'), options: [{ value: 'loaded', label: 'Loaded' }, { value: 'unloaded', label: 'Unloaded' }] },
+      { key: 'type', label: 'Type', value: (model) => (model.model_type ? pipelineTagToDisplay(model.model_type).label : model.hf_repo ? 'Type unknown' : null), allLabel: 'All types' },
+      { key: 'format', label: 'Format', value: (model) => model.format.toUpperCase(), allLabel: 'All formats' },
+    ],
+  });
   const visibleModels = modelsTable.rows;
   const loadedModels = activeLoadedStatuses
     .map(status => {
@@ -1127,7 +1133,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                       </Table.Tbody>
                     </Table>
                   </Table.ScrollContainer>
-                  {modelsTable.noMatches ? <NoMatches search={modelsTable.search} /> : null}
+                  {modelsTable.noMatches ? <NoMatches search={modelsTable.search} filtered={modelsTable.filtersActive} /> : null}
                   {(data?.length ?? 0) === 0 ? <EmptyState title="No imported models" description={isAdmin ? 'Import a local GGUF file, an MLX folder, or download a compatible model from Hugging Face to get started.' : 'No models are available yet. Ask an admin to import or download one.'} compact /> : null}
                 </Card>
               </Stack>

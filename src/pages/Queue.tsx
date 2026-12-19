@@ -23,6 +23,10 @@ function sourceLabel(task: QueueTask) {
   return `${task.endpoint} · key ${task.source}`;
 }
 
+function userLabel(task: QueueTask) {
+  return task.username ?? (task.user_id === 0 ? 'Anonymous' : `User ${task.user_id}`);
+}
+
 export function QueuePage({ currentUser }: { currentUser: UserAccount }) {
   const isPhone = useIsCompact(PHONE_WIDTH);
   const isAdmin = currentUser.role === 'admin';
@@ -43,7 +47,14 @@ export function QueuePage({ currentUser }: { currentUser: UserAccount }) {
   const showAll = isAdmin && scope === 'all';
   const queued = tasks.filter(t => t.state === 'queued');
   const running = tasks.filter(t => t.state === 'running');
-  const tasksTable = useTableState(tasks, (task) => `${task.state} ${task.model} ${task.username ?? ''} ${sourceLabel(task)}`);
+  const tasksTable = useTableState(tasks, (task) => `${task.state} ${task.model} ${task.username ?? ''} ${sourceLabel(task)}`, {
+    filters: [
+      { key: 'state', label: 'Status', value: (task) => task.state, options: [{ value: 'running', label: 'Running' }, { value: 'queued', label: 'Waiting' }] },
+      { key: 'model', label: 'Model', value: (task) => task.model, allLabel: 'All models' },
+      showAll && { key: 'user', label: 'User', value: (task) => userLabel(task), allLabel: 'All users' },
+      { key: 'source', label: 'From', value: (task) => sourceLabel(task) },
+    ],
+  });
   const myModels = showAll ? models : models.filter(m => tasks.some(t => t.model === m.model));
 
   return <Stack>
@@ -113,7 +124,7 @@ export function QueuePage({ currentUser }: { currentUser: UserAccount }) {
                         : <Badge color="orange" variant="light">#{task.position} in line</Badge>}
                     </Table.Td>
                     <Table.Td data-label="Model"><Text size="sm" ff="monospace">{task.model}</Text></Table.Td>
-                    {showAll ? <Table.Td data-label="User">{task.username ?? (task.user_id === 0 ? 'Anonymous' : `User ${task.user_id}`)}</Table.Td> : null}
+                    {showAll ? <Table.Td data-label="User">{userLabel(task)}</Table.Td> : null}
                     <Table.Td data-label="From"><Text size="sm" c="dimmed">{sourceLabel(task)}</Text></Table.Td>
                     <Table.Td data-label="Waited">{formatWait(waited)}</Table.Td>
                     <Table.Td data-label="Running for">{task.started_at ? formatWait(now - task.started_at) : '—'}</Table.Td>
@@ -123,7 +134,7 @@ export function QueuePage({ currentUser }: { currentUser: UserAccount }) {
             </Table.Tbody>
           </Table>
         </Table.ScrollContainer>
-        {tasksTable.noMatches ? <NoMatches search={tasksTable.search} /> : null}
+        {tasksTable.noMatches ? <NoMatches search={tasksTable.search} filtered={tasksTable.filtersActive} /> : null}
       </Card>
     )}
 
