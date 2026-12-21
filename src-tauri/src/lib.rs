@@ -664,6 +664,7 @@ async fn list_models(state: State<'_, AppState>) -> Result<Vec<ModelRecord>, Str
         if loaded_ids.contains(&model.id) {
             model.status = "loaded".into();
         }
+        model.domain = Some(model_runtime::model_domain(model).into());
     }
     Ok(models)
 }

@@ -125,6 +125,10 @@ pub struct ModelRecord {
     pub model_type: Option<String>,
     pub mmproj_path: Option<String>,
     pub pooling_type: Option<String>,
+    /// What the model is for: llm, vlm, embedding, reranker or audio. Filled in when models
+    /// are listed (`model_runtime::model_domain`), not stored.
+    #[serde(default)]
+    pub domain: Option<String>,
 }
 
 /// One request in a model's queue, as shown on the Queue page.

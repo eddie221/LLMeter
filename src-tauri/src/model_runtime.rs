@@ -1052,6 +1052,40 @@ fn is_mlx_embedding_model(dir: &std::path::Path) -> bool {
     model_type.contains("embedding") || embedding_arch
 }
 
+/// What a model is for, shown as its type on the Models page. The model's own files come
+/// first, then what was saved when it was added (projector, Hugging Face task, pooling).
+/// Anything without a sign of being something else is an `llm`.
+pub fn model_domain(model: &ModelRecord) -> &'static str {
+    let dir = std::path::Path::new(&model.path);
+    if dir.is_dir() {
+        if is_mlx_embedding_model(dir) {
+            return "embedding";
+        }
+        let has_vision = std::fs::read_to_string(dir.join("config.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .is_some_and(|config| config["vision_config"].is_object());
+        if has_vision {
+            return "vlm";
+        }
+    }
+    match model.model_type.as_deref() {
+        Some("feature-extraction" | "sentence-similarity") => return "embedding",
+        Some("text-ranking") => return "reranker",
+        Some("automatic-speech-recognition" | "audio-to-audio" | "text-to-speech") => return "audio",
+        Some("image-text-to-text" | "visual-question-answering" | "image-to-text") => return "vlm",
+        _ => {}
+    }
+    if model.mmproj_path.is_some() {
+        return "vlm";
+    }
+    match model.pooling_type.as_deref() {
+        Some("rank") => "reranker",
+        Some("mean" | "cls" | "last") => "embedding",
+        _ => "llm",
+    }
+}
+
 fn mlx_load_error_message(engine: &str, err: &str) -> String {
     if err.contains("No module named 'mlx_vlm") {
         "The Python in Settings → MLX Python path has no mlx-vlm, which embedding models need. Run `pip install mlx-vlm` there, or leave the path blank to use the app's own environment.".into()
@@ -1162,6 +1196,45 @@ mod tests {
         assert!(is_mlx_embedding_model(&st));
         assert!(is_mlx_embedding_model(&arch));
         assert!(!is_mlx_embedding_model(&llm));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn model_domain_comes_from_the_files_then_the_saved_metadata() {
+        let root = std::env::temp_dir().join(crate::auth::generate_secret("llmeter-domain-test"));
+        let folder = |name: &str, config: &str| {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("config.json"), config).unwrap();
+            dir.to_string_lossy().to_string()
+        };
+        let model = |path: String, model_type: Option<&str>, mmproj: Option<&str>| ModelRecord {
+            id: 1,
+            name: "m".into(),
+            path,
+            size_bytes: 0,
+            format: "gguf".into(),
+            status: "ready".into(),
+            context_length_max: None,
+            created_at: 0,
+            hf_repo: None,
+            model_type: model_type.map(Into::into),
+            mmproj_path: mmproj.map(Into::into),
+            pooling_type: None,
+            domain: None,
+        };
+        // An embedding model that also has a vision tower is still an embedding model.
+        let embed = folder("embed", r#"{"model_type":"embedding_gemma2","vision_config":{}}"#);
+        let vision = folder("vision", r#"{"model_type":"gemma4","vision_config":{}}"#);
+        let text = folder("text", r#"{"model_type":"qwen3"}"#);
+        assert_eq!(model_domain(&model(embed, None, None)), "embedding");
+        assert_eq!(model_domain(&model(vision, None, None)), "vlm");
+        assert_eq!(model_domain(&model(text, None, None)), "llm");
+        let gguf = || "/missing/model.gguf".to_string();
+        assert_eq!(model_domain(&model(gguf(), None, None)), "llm");
+        assert_eq!(model_domain(&model(gguf(), None, Some("/p.gguf"))), "vlm");
+        assert_eq!(model_domain(&model(gguf(), Some("sentence-similarity"), None)), "embedding");
+        assert_eq!(model_domain(&model(gguf(), Some("text-ranking"), None)), "reranker");
         let _ = std::fs::remove_dir_all(root);
     }
 

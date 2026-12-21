@@ -1936,6 +1936,7 @@ fn model_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelRecord> {
         model_type: row.get(9).unwrap_or(None),
         mmproj_path: row.get(10).unwrap_or(None),
         pooling_type: row.get(11).unwrap_or(None),
+        domain: None,
     })
 }
 

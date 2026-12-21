@@ -114,34 +114,32 @@ export function CompatIcon({ compat, size: bytes }: { compat: Compat; size: numb
   );
 }
 
-export function pipelineTagToDisplay(tag: string): { label: string; color: string } {
-  switch (tag) {
-    case 'image-text-to-text':
-    case 'visual-question-answering':
-    case 'image-to-text':
-      return { label: 'vision · text+image', color: 'violet' };
-    case 'automatic-speech-recognition':
-    case 'audio-to-audio':
-    case 'text-to-speech':
-      return { label: 'audio', color: 'orange' };
-    case 'feature-extraction':
-    case 'sentence-similarity':
-      return { label: 'embedding', color: 'cyan' };
-    case 'text-ranking':
-      return { label: 'reranker', color: 'pink' };
-    case 'text-generation':
-    case 'text2text-generation':
-    case 'conversational':
-    default:
-      return { label: 'llm · text', color: 'blue' };
-  }
+const DOMAIN_COLORS: Record<string, string> = { llm: 'blue', vlm: 'violet', embedding: 'cyan', reranker: 'pink', audio: 'orange' };
+
+/** What the model is for (llm, vlm, embedding, ...), worked out by the backend from the model's files. */
+export function modelDomain(model: ModelRecord): string {
+  return model.domain ?? 'llm';
+}
+
+/** What the model accepts when LLMeter runs it: images need a GGUF projector, MLX models get text only. */
+export function modelInputs(model: ModelRecord): string {
+  if (modelDomain(model) === 'audio') return 'audio';
+  return model.format !== 'mlx' && model.mmproj_path ? 'text + image' : 'text';
 }
 
 export function ModelTypeBadge({ model }: { model: ModelRecord }) {
-  if (!model.hf_repo) return null;
-  if (!model.model_type) return <Badge color="gray" variant="outline" title="Type unknown — use Refresh to fetch from HuggingFace">type unknown</Badge>;
-  const { label, color } = pipelineTagToDisplay(model.model_type);
-  return <Badge color={color} variant="light">{label}</Badge>;
+  const domain = modelDomain(model);
+  const inputs = modelInputs(model);
+  const textOnlyVision = domain === 'vlm' && inputs === 'text';
+  const title = textOnlyVision
+    ? model.format === 'mlx' ? 'This model can read images, but LLMeter runs MLX models with text input only.' : 'This model can read images once a multimodal projector (mmproj) is set.'
+    : undefined;
+  return (
+    <Group gap={8} wrap="nowrap" title={title}>
+      <Badge color={DOMAIN_COLORS[domain] ?? 'gray'} variant="light" style={{ flexShrink: 0 }}>{domain}</Badge>
+      <Text span size="xs" c="dimmed" style={{ whiteSpace: 'nowrap' }}>{inputs}</Text>
+    </Group>
+  );
 }
 
 export function hfCapabilities(model: HuggingFaceModel): string[] {
@@ -735,10 +733,10 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const loadingStatuses = loadedStatuses.filter(s => s.loading && s.model_name);
   const loadedByName = new Map(activeLoadedStatuses.map(s => [s.model_name as string, s]));
   const loadedBaseIds = new Set(activeLoadedStatuses.map(s => s.model_id as number));
-  const modelsTable = useTableState(data, (model) => `${model.name} ${model.format} ${model.hf_repo ?? ''} ${model.model_type ? pipelineTagToDisplay(model.model_type).label : ''} ${loadedBaseIds.has(model.id) ? 'loaded' : 'unloaded'}`, {
+  const modelsTable = useTableState(data, (model) => `${model.name} ${model.format} ${model.hf_repo ?? ''} ${modelDomain(model)} ${loadedBaseIds.has(model.id) ? 'loaded' : 'unloaded'}`, {
     filters: [
       { key: 'status', label: 'Status', value: (model) => (loadedBaseIds.has(model.id) ? 'loaded' : 'unloaded'), options: [{ value: 'loaded', label: 'Loaded' }, { value: 'unloaded', label: 'Unloaded' }] },
-      { key: 'type', label: 'Type', value: (model) => (model.model_type ? pipelineTagToDisplay(model.model_type).label : model.hf_repo ? 'Type unknown' : null), allLabel: 'All types' },
+      { key: 'type', label: 'Type', value: modelDomain, allLabel: 'All types' },
       { key: 'format', label: 'Format', value: (model) => model.format.toUpperCase(), allLabel: 'All formats' },
     ],
   });
