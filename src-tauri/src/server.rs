@@ -672,10 +672,13 @@ async fn web_admin_stop_server(State(state): State<ApiState>, headers: HeaderMap
 async fn web_models(State(state): State<ApiState>, headers: HeaderMap) -> Response {
     match authorize(&state.db, &headers) {
         Ok(Some(_auth)) => {
-            let models = match state.db.list_models() {
+            let mut models = match state.db.list_models() {
                 Ok(models) => models,
                 Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
             };
+            for model in &mut models {
+                model.domain = Some(crate::model_runtime::model_domain(model).into());
+            }
             let loaded_models = state.runtime.statuses().await;
             Json(json!({ "models": models, "loaded_models": loaded_models })).into_response()
         }

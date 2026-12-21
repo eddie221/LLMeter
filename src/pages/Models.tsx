@@ -114,34 +114,32 @@ export function CompatIcon({ compat, size: bytes }: { compat: Compat; size: numb
   );
 }
 
-export function pipelineTagToDisplay(tag: string): { label: string; color: string } {
-  switch (tag) {
-    case 'image-text-to-text':
-    case 'visual-question-answering':
-    case 'image-to-text':
-      return { label: 'vision · text+image', color: 'violet' };
-    case 'automatic-speech-recognition':
-    case 'audio-to-audio':
-    case 'text-to-speech':
-      return { label: 'audio', color: 'orange' };
-    case 'feature-extraction':
-    case 'sentence-similarity':
-      return { label: 'embedding', color: 'cyan' };
-    case 'text-ranking':
-      return { label: 'reranker', color: 'pink' };
-    case 'text-generation':
-    case 'text2text-generation':
-    case 'conversational':
-    default:
-      return { label: 'llm · text', color: 'blue' };
-  }
+const DOMAIN_COLORS: Record<string, string> = { llm: 'blue', vlm: 'violet', embedding: 'cyan', reranker: 'pink', audio: 'orange' };
+
+/** What the model is for (llm, vlm, embedding, ...), worked out by the backend from the model's files. */
+export function modelDomain(model: ModelRecord): string {
+  return model.domain ?? 'llm';
+}
+
+/** What the model accepts when LLMeter runs it: images need a GGUF projector, MLX models get text only. */
+export function modelInputs(model: ModelRecord): string {
+  if (modelDomain(model) === 'audio') return 'audio';
+  return model.format !== 'mlx' && model.mmproj_path ? 'text + image' : 'text';
 }
 
 export function ModelTypeBadge({ model }: { model: ModelRecord }) {
-  if (!model.hf_repo) return null;
-  if (!model.model_type) return <Badge color="gray" variant="outline" title="Type unknown — use Refresh to fetch from HuggingFace">type unknown</Badge>;
-  const { label, color } = pipelineTagToDisplay(model.model_type);
-  return <Badge color={color} variant="light">{label}</Badge>;
+  const domain = modelDomain(model);
+  const inputs = modelInputs(model);
+  const textOnlyVision = domain === 'vlm' && inputs === 'text';
+  const title = textOnlyVision
+    ? model.format === 'mlx' ? 'This model can read images, but LLMeter runs MLX models with text input only.' : 'This model can read images once a multimodal projector (mmproj) is set.'
+    : undefined;
+  return (
+    <Group gap={8} wrap="nowrap" title={title}>
+      <Badge color={DOMAIN_COLORS[domain] ?? 'gray'} variant="light" style={{ flexShrink: 0 }}>{domain}</Badge>
+      <Text span size="xs" c="dimmed" style={{ whiteSpace: 'nowrap' }}>{inputs}</Text>
+    </Group>
+  );
 }
 
 export function hfCapabilities(model: HuggingFaceModel): string[] {
@@ -735,10 +733,10 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const loadingStatuses = loadedStatuses.filter(s => s.loading && s.model_name);
   const loadedByName = new Map(activeLoadedStatuses.map(s => [s.model_name as string, s]));
   const loadedBaseIds = new Set(activeLoadedStatuses.map(s => s.model_id as number));
-  const modelsTable = useTableState(data, (model) => `${model.name} ${model.format} ${model.hf_repo ?? ''} ${model.model_type ? pipelineTagToDisplay(model.model_type).label : ''} ${loadedBaseIds.has(model.id) ? 'loaded' : 'unloaded'}`, {
+  const modelsTable = useTableState(data, (model) => `${model.name} ${model.format} ${model.hf_repo ?? ''} ${modelDomain(model)} ${loadedBaseIds.has(model.id) ? 'loaded' : 'unloaded'}`, {
     filters: [
       { key: 'status', label: 'Status', value: (model) => (loadedBaseIds.has(model.id) ? 'loaded' : 'unloaded'), options: [{ value: 'loaded', label: 'Loaded' }, { value: 'unloaded', label: 'Unloaded' }] },
-      { key: 'type', label: 'Type', value: (model) => (model.model_type ? pipelineTagToDisplay(model.model_type).label : model.hf_repo ? 'Type unknown' : null), allLabel: 'All types' },
+      { key: 'type', label: 'Type', value: modelDomain, allLabel: 'All types' },
       { key: 'format', label: 'Format', value: (model) => model.format.toUpperCase(), allLabel: 'All formats' },
     ],
   });
@@ -1000,7 +998,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   }, [firstLoadedModelName]);
 
   return (
-    <Stack w="100%">
+    <Stack w="100%" className="modelsPage">
         <Header
           title="Server & models"
           subtitle="Control the local API server, load models into RAM, and manage the model store."
@@ -1009,17 +1007,17 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
         {message ? <StatusToast message={message} onClose={closeMessage} /> : null}
         {error || runtimeError ? <ErrorCard message={error ?? runtimeError ?? ''} /> : null}
 
-        <Tabs defaultValue="server">
+        <Tabs defaultValue="server" className="modelsPageTabs">
           <Tabs.List>
             <Tabs.Tab value="server" leftSection={<Bi name="hdd-network" />}>Server</Tabs.Tab>
             <Tabs.Tab value="models" leftSection={<Bi name="box-seam" />}>Models</Tabs.Tab>
           </Tabs.List>
 
           {/* ── Server tab ── */}
-          <Tabs.Panel value="server" pt="md">
-            <Group align="flex-start" gap="md" wrap="nowrap">
+          <Tabs.Panel value="server" pt="md" className="modelsPagePanel">
+            <Group align="flex-start" gap="md" wrap="nowrap" className="modelsPageColumns">
               {/* ── Left column ── */}
-              <Stack style={{ flex: 1, minWidth: 0 }}>
+              <Stack className="modelsPageScroll" style={{ flex: 1, minWidth: 0 }}>
                 {isAdmin && (
                   <Card withBorder p="md" className="serverControlCard">
                     <Group justify="space-between">
@@ -1148,7 +1146,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
 
               {/* ── Right column: model settings panel ── */}
               {isAdmin && selectedIsLoaded && (
-                <Box w={290} style={{ flexShrink: 0 }}>
+                <Box w={290} className="modelsPageScroll" style={{ flexShrink: 0 }}>
                   <Card withBorder p={0} style={{ overflow: 'hidden' }}>
                     {/* Header */}
                     <Box px="md" pt="sm" pb="xs" style={{ borderBottom: '1px solid var(--mantine-color-dark-4)', background: 'rgba(0,0,0,0.18)' }}>
@@ -1240,16 +1238,16 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
           </Tabs.Panel>
 
           {/* ── Models tab ── */}
-          <Tabs.Panel value="models" pt="md">
-            <Group align="flex-start" gap="md" wrap="nowrap" style={{ width: '100%' }}>
-              <Stack style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
+          <Tabs.Panel value="models" pt="md" className="modelsPagePanel">
+            <Group align="flex-start" gap="md" wrap="nowrap" className="modelsPageColumns" style={{ width: '100%' }}>
+              <Stack className="modelsPageList" style={{ flex: 1, minWidth: 0 }}>
                 <Group justify="space-between" align="center">
                   <Text component="h2" className="lbl cardTitle">Available models</Text>
                   <TableControls {...modelsTable.controls} searchPlaceholder="Name, type, status…">
                     {isAdmin && <Button size="xs" leftSection={<Bi name="download" />} onClick={() => setImportOpen(true)}>Import model</Button>}
                   </TableControls>
                 </Group>
-                <Card withBorder>
+                <Card withBorder className="modelsPageListCard">
                   <Table.ScrollContainer minWidth={isPhone ? 0 : 600}>
                     <Table highlightOnHover className="stackTable">
                       <Table.Thead><Table.Tr><Table.Th>Name</Table.Th><Table.Th>Type / Inputs</Table.Th><Table.Th>Status</Table.Th><Table.Th>Size</Table.Th>{isAdmin ? <Table.Th>Action</Table.Th> : null}</Table.Tr></Table.Thead>
@@ -1272,7 +1270,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
               </Stack>
 
               {isAdmin && selectedModel && (
-                <Stack w={320} style={{ flexShrink: 0 }}>
+                <Stack w={320} className="modelsPageSettings" style={{ flexShrink: 0 }}>
                   <Card withBorder p={0} className="loadSettingsCard">
                     <Stack gap="md">
                       <div className="loadSettingsIntro">
