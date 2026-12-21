@@ -11,6 +11,16 @@ static SETUP_LOCK: Mutex<()> = Mutex::const_new(());
 /// Startup and first model load share the same setup operation. Python also
 /// locks across processes so a desktop and daemon cannot install concurrently.
 pub async fn ensure(db: &Db, runtime: &ModelRuntime) -> Result<Option<PathBuf>, String> {
+    prepare(db.mlx_env_dir(), "mlx-lm", runtime).await
+}
+
+/// Adds mlx-vlm, which runs embedding models, to the same venv. Separate from `ensure`
+/// so that chat models still load when only this install fails.
+pub async fn ensure_embeddings(db: &Db, runtime: &ModelRuntime) -> Result<Option<PathBuf>, String> {
+    prepare(db.mlx_env_dir(), "mlx-vlm", runtime).await
+}
+
+async fn prepare(env_dir: PathBuf, package: &str, runtime: &ModelRuntime) -> Result<Option<PathBuf>, String> {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         runtime
             .push_log("[MLX] Setup skipped: requires macOS on Apple Silicon.".into())
@@ -18,7 +28,6 @@ pub async fn ensure(db: &Db, runtime: &ModelRuntime) -> Result<Option<PathBuf>, 
         return Ok(None);
     }
     let _guard = SETUP_LOCK.lock().await;
-    let env_dir = db.mlx_env_dir();
     runtime
         .push_log(format!("[MLX] Checking Python venv: {}", env_dir.display()))
         .await;
@@ -27,6 +36,7 @@ pub async fn ensure(db: &Db, runtime: &ModelRuntime) -> Result<Option<PathBuf>, 
     command
         .args(["-u", "-c", SETUP_SCRIPT])
         .arg(&env_dir)
+        .arg(package)
         .env_remove("PYTHONHOME")
         .env_remove("PYTHONPATH")
         .env("PIP_REQUIRE_VIRTUALENV", "true")
@@ -66,7 +76,11 @@ pub async fn ensure(db: &Db, runtime: &ModelRuntime) -> Result<Option<PathBuf>, 
 
 pub fn start_background(db: Db, runtime: ModelRuntime) {
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = ensure(&db, &runtime).await {
+        let mut result = ensure(&db, &runtime).await;
+        if result.is_ok() {
+            result = ensure_embeddings(&db, &runtime).await;
+        }
+        if let Err(error) = result {
             tracing::warn!(%error, "MLX initialization failed");
             runtime.push_log(format!("[MLX] {error}")).await;
         }

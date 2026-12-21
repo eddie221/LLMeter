@@ -29,6 +29,7 @@ impl Db {
         }
     }
 
+    /// The one Python venv for every MLX model: mlx-lm (chat) and mlx-vlm (embeddings).
     pub fn mlx_env_dir(&self) -> PathBuf {
         self.path.parent().unwrap_or_else(|| Path::new(".")).join("python-envs").join("mlx")
     }

@@ -1,3 +1,4 @@
+use crate::child_guard::ChildGuard;
 use crate::db::Db;
 use crate::runtime_backend::{launch_command, RuntimeBackend};
 use crate::types::{LoadedModelStatus, ModelLoadSettings, ModelRecord, QueueModelSummary, QueueSnapshot, QueueTask};
@@ -106,6 +107,8 @@ pub struct ModelRuntime {
     cache_cleared: Arc<Mutex<HashMap<String, std::time::Instant>>>,
     logs: Arc<Mutex<Vec<String>>>,
     tasks: Arc<std::sync::Mutex<TaskRegistry>>,
+    /// Turns true once, when the app quits: stops loads in progress and refuses new ones.
+    shutdown: Arc<tokio::sync::watch::Sender<bool>>,
     pub client: reqwest::Client,
 }
 
@@ -122,6 +125,7 @@ impl Default for ModelRuntime {
             cache_cleared: Arc::new(Mutex::new(HashMap::new())),
             logs: Arc::new(Mutex::new(Vec::new())),
             tasks: Arc::new(std::sync::Mutex::new(TaskRegistry::default())),
+            shutdown: Arc::new(tokio::sync::watch::channel(false).0),
             client: reqwest::Client::new(),
         }
     }
@@ -135,6 +139,8 @@ struct LoadedModel {
     n_threads: Option<u32>,
     load_settings: Option<ModelLoadSettings>,
     child: Child,
+    /// Held only for its effect: stops `child` if LLMeter dies without shutting down.
+    _guard: ChildGuard,
     backend: RuntimeBackend,
     /// Request slots (llama-server `--parallel`), the size of this model's request gate.
     slots: usize,
@@ -506,7 +512,8 @@ impl ModelRuntime {
             .load_settings
             .as_ref()
             .map(|s| s.enable_embeddings)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || loaded.backend == RuntimeBackend::MlxEmbeddings;
         if !enabled {
             return Err(format!(
                 "Model '{model_name}' was not loaded with embeddings enabled. Reload it with 'Enable embeddings' checked."
@@ -527,7 +534,13 @@ impl ModelRuntime {
             .get_model_by_id(model_id)?
             .ok_or_else(|| format!("Unknown model id {model_id}."))?;
         let runtime_name = self.reserve_runtime_name(&model).await;
-        let result = self.load_model_inner(model, runtime_name.clone(), context_length, n_threads, load_settings, db).await;
+        let mut shutdown = self.shutdown.subscribe();
+        let result = tokio::select! {
+            biased;
+            // Dropping the load also kills the model process it started (kill_on_drop).
+            _ = shutdown.wait_for(|quitting| *quitting) => Err("LLMeter is shutting down.".to_string()),
+            result = self.load_model_inner(model, runtime_name.clone(), context_length, n_threads, load_settings, db) => result,
+        };
         self.loading.lock().await.remove(&runtime_name);
         result
     }
@@ -552,22 +565,39 @@ impl ModelRuntime {
         let backend = if std::path::Path::new(&model.path).is_dir()
             && std::path::Path::new(&model.path).join("config.json").is_file()
         {
-            RuntimeBackend::Mlx
+            if is_mlx_embedding_model(std::path::Path::new(&model.path)) {
+                RuntimeBackend::MlxEmbeddings
+            } else {
+                RuntimeBackend::Mlx
+            }
         } else {
             RuntimeBackend::for_format(&model.format)?
         };
         let effective_context_length = if backend == RuntimeBackend::Mlx {
             model.context_length_max.or(context_length)
+        } else if backend == RuntimeBackend::MlxEmbeddings {
+            let max = crate::runtime_backend::MLX_EMBEDDINGS_MAX_TOKENS;
+            Some(model.context_length_max.map_or(max, |n| n.min(max)))
         } else {
             context_length
         };
+        let mut load_settings = load_settings;
         let mut settings = db.get_settings()?;
-        if backend == RuntimeBackend::Mlx && settings.mlx_python_path.as_deref().map(str::trim).filter(|p| !p.is_empty()).is_none() {
-            settings.mlx_python_path = crate::mlx_env::ensure(db, self).await?
-                .map(|p| p.to_string_lossy().into_owned());
+        if backend == RuntimeBackend::MlxEmbeddings {
+            if let Some(s) = load_settings.as_mut() {
+                s.enable_embeddings = true;
+            }
+        }
+        if backend != RuntimeBackend::LlamaCpp && settings.mlx_python_path.as_deref().map(str::trim).filter(|p| !p.is_empty()).is_none() {
+            let python = if backend == RuntimeBackend::MlxEmbeddings {
+                crate::mlx_env::ensure_embeddings(db, self).await?
+            } else {
+                crate::mlx_env::ensure(db, self).await?
+            };
+            settings.mlx_python_path = python.map(|p| p.to_string_lossy().into_owned());
         }
         let draft_model_path = match load_settings.as_ref().and_then(|s| s.draft_model_id) {
-            Some(_) if backend == RuntimeBackend::Mlx => None,
+            Some(_) if backend != RuntimeBackend::LlamaCpp => None,
             Some(draft_id) => {
                 let draft = db
                     .get_model_by_id(draft_id)?
@@ -593,7 +623,9 @@ impl ModelRuntime {
                 runtime_name,
                 executable.display(),
                 args.iter()
-                    .map(|a| if a.contains(' ') {
+                    .map(|a| if a.contains('\n') {
+                        "<serve_embeddings.py>".to_string()
+                    } else if a.contains(' ') {
                         format!("\"{a}\"")
                     } else {
                         a.clone()
@@ -611,6 +643,7 @@ impl ModelRuntime {
         let mut child = cmd
             .spawn()
             .map_err(|err| format!("Failed to start {engine} process: {err}. For MLX, configure a Python environment with mlx-lm installed."))?;
+        let guard = ChildGuard::new(child.id());
 
         // Drain stderr into the shared log buffer on a background task.
         // For MLX it also watches for the model failing to load: mlx-lm loads
@@ -621,7 +654,7 @@ impl ModelRuntime {
             let logs = self.logs.clone();
             let model_name = runtime_name.clone();
             let load_error = load_error.clone();
-            let watch_mlx = backend == RuntimeBackend::Mlx;
+            let watch_mlx = backend != RuntimeBackend::LlamaCpp;
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 let mut watch = MlxLoadWatch::default();
@@ -657,6 +690,13 @@ impl ModelRuntime {
             }
             match child.try_wait() {
                 Ok(Some(exit)) => {
+                    // Let the last stderr lines arrive: they may say why it exited.
+                    sleep(Duration::from_millis(300)).await;
+                    let reason = load_error.lock().unwrap().clone();
+                    if let Some(err) = reason {
+                        self.push_log(format!("[{runtime_name}] ERROR — {engine} could not load the model: {err}")).await;
+                        return Err(mlx_load_error_message(engine, &err));
+                    }
                     self.push_log(format!("[{runtime_name}] ERROR — {engine} exited prematurely: {exit}")).await;
                     return Err(format!(
                         "{engine} exited with {exit}. \
@@ -665,6 +705,15 @@ impl ModelRuntime {
                 }
                 Ok(None) => {}
                 Err(err) => return Err(err.to_string()),
+            }
+            // Newer mlx-lm answers /health with 503 once its loading thread has
+            // died, so a load failure must also end this wait, not only the warmup.
+            if load_error.lock().unwrap().is_some() {
+                sleep(Duration::from_millis(300)).await;
+                let err = load_error.lock().unwrap().clone().unwrap_or_default();
+                let _ = child.kill().await;
+                self.push_log(format!("[{runtime_name}] ERROR — mlx-lm could not load the model: {err}")).await;
+                return Err(mlx_load_error_message(engine, &err));
             }
             if let Ok(resp) = self.client
                 .get(&health_url)
@@ -699,7 +748,7 @@ impl ModelRuntime {
                     let err = load_error.lock().unwrap().clone().unwrap_or_default();
                     let _ = child.kill().await;
                     self.push_log(format!("[{runtime_name}] ERROR — mlx-lm could not load the model: {err}")).await;
-                    return Err(mlx_load_error_message(&err));
+                    return Err(mlx_load_error_message(engine, &err));
                 }
                 if let Ok(Some(exit)) = child.try_wait() {
                     self.push_log(format!("[{runtime_name}] ERROR — {engine} exited prematurely: {exit}")).await;
@@ -727,7 +776,7 @@ impl ModelRuntime {
         tracing::info!("[{}] model ready on port {}", runtime_name, port);
         self.push_log(format!("[{runtime_name}] Ready — model loaded on :{port}")).await;
         // llama.cpp serves `max_concurrency` requests at once (matching --parallel); mlx-lm one.
-        let slots = if backend == RuntimeBackend::Mlx { 1 } else { settings.concurrency() };
+        let slots = if backend != RuntimeBackend::LlamaCpp { 1 } else { settings.concurrency() };
         self.gates.lock().await.insert(runtime_name.clone(), Arc::new(Semaphore::new(slots)));
         self.last_used.lock().await.insert(runtime_name.clone(), std::time::Instant::now());
         let mut inner = self.inner.lock().await;
@@ -741,6 +790,7 @@ impl ModelRuntime {
                 n_threads,
                 load_settings,
                 child,
+                _guard: guard,
                 backend,
                 slots,
             },
@@ -785,7 +835,13 @@ impl ModelRuntime {
 
     /// Kills every loaded model process, even ones mid-request. For shutdown only: unlike
     /// `eject_model`, it never refuses because a model is busy, so nothing is left running.
+    /// Models still loading are stopped too. Safe to call more than once.
     pub async fn shutdown_all(&self) {
+        self.shutdown.send_replace(true);
+        let start = std::time::Instant::now();
+        while !self.loading.lock().await.is_empty() && start.elapsed() < Duration::from_secs(3) {
+            sleep(Duration::from_millis(20)).await;
+        }
         let mut loaded: Vec<LoadedModel> =
             self.inner.lock().await.drain().map(|(_, loaded)| loaded).collect();
         self.last_used.lock().await.clear();
@@ -944,9 +1000,11 @@ fn find_free_port() -> Result<u16, String> {
     Ok(port)
 }
 
-/// Spots mlx-lm's model-loading thread dying. mlx-lm prints
-/// `Exception in thread ... (_generate):` followed by a Python traceback; the
-/// last `SomeError: message` line of that traceback is the reason.
+/// Spots mlx-lm's model-loading thread dying. Older mlx-lm prints
+/// `Exception in thread ... (_generate):`, newer releases log
+/// `... ERROR - mlx_lm.server generation thread died: <reason>`; either is
+/// followed by a Python traceback whose last `SomeError: message` line is the
+/// reason.
 #[derive(Default)]
 struct MlxLoadWatch {
     in_traceback: bool,
@@ -957,6 +1015,15 @@ impl MlxLoadWatch {
         if line.starts_with("Exception in thread") && line.contains("_generate") {
             self.in_traceback = true;
             return None;
+        }
+        // Printed by python/serve_embeddings.py before it exits.
+        if let Some(reason) = line.strip_prefix("embedding model load failed:") {
+            return Some(reason.trim().to_string());
+        }
+        if let Some((_, reason)) = line.split_once("generation thread died:") {
+            self.in_traceback = true;
+            let reason = reason.trim();
+            return (!reason.is_empty()).then(|| reason.to_string());
         }
         if !self.in_traceback || line.starts_with(char::is_whitespace) {
             return None;
@@ -969,11 +1036,29 @@ impl MlxLoadWatch {
     }
 }
 
-fn mlx_load_error_message(err: &str) -> String {
-    if err.contains("not supported") && err.contains("Model type") {
-        format!("mlx-lm does not support this model's architecture ({err}). Try a GGUF build of the model with llama.cpp, or a model mlx-lm supports.")
+/// True when an MLX folder holds an embedding model (a sentence-transformers
+/// export or an `*Embedding*` architecture). mlx-lm only generates text, so
+/// these run on mlx-vlm instead.
+fn is_mlx_embedding_model(dir: &std::path::Path) -> bool {
+    if dir.join("modules.json").is_file() || dir.join("config_sentence_transformers.json").is_file() {
+        return true;
+    }
+    let Ok(text) = std::fs::read_to_string(dir.join("config.json")) else { return false };
+    let Ok(config) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
+    let model_type = config["model_type"].as_str().unwrap_or_default().to_ascii_lowercase();
+    let embedding_arch = config["architectures"]
+        .as_array()
+        .is_some_and(|a| a.iter().filter_map(|v| v.as_str()).any(|n| n.contains("Embedding")));
+    model_type.contains("embedding") || embedding_arch
+}
+
+fn mlx_load_error_message(engine: &str, err: &str) -> String {
+    if err.contains("No module named 'mlx_vlm") {
+        "The Python in Settings → MLX Python path has no mlx-vlm, which embedding models need. Run `pip install mlx-vlm` there, or leave the path blank to use the app's own environment.".into()
+    } else if err.contains("not supported") && err.contains("Model type") {
+        format!("{engine} does not support this model's architecture ({err}). Try a GGUF build of the model with llama.cpp, or a model {engine} supports.")
     } else {
-        format!("mlx-lm could not load the model: {err}")
+        format!("{engine} could not load the model: {err}")
     }
 }
 
@@ -1047,6 +1132,40 @@ mod tests {
     }
 
     #[test]
+    fn mlx_load_watch_reads_newer_generation_thread_died_lines() {
+        let log = [
+            "2026-12-19 21:42:24,792 - ERROR - mlx_lm.server generation thread died: Model type embedding_gemma2 not supported.",
+            "Traceback (most recent call last):",
+            "ModuleNotFoundError: No module named 'mlx_lm.models.embedding_gemma2'",
+            "The above exception was the direct cause of the following exception:",
+            "ValueError: Model type embedding_gemma2 not supported.",
+        ];
+        let mut watch = MlxLoadWatch::default();
+        let found: Vec<String> = log.iter().filter_map(|l| watch.feed(l)).collect();
+        assert_eq!(found.first().unwrap(), "Model type embedding_gemma2 not supported.");
+        assert_eq!(found.last().unwrap(), "ValueError: Model type embedding_gemma2 not supported.");
+    }
+
+    #[test]
+    fn embedding_models_are_recognised_in_mlx_folders() {
+        let root = std::env::temp_dir().join(crate::auth::generate_secret("llmeter-embed-test"));
+        let st = root.join("st");
+        let arch = root.join("arch");
+        let llm = root.join("llm");
+        for d in [&st, &arch, &llm] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(st.join("config.json"), r#"{"model_type":"gemma3_text"}"#).unwrap();
+        std::fs::write(st.join("modules.json"), "[]").unwrap();
+        std::fs::write(arch.join("config.json"), r#"{"model_type":"embedding_gemma2","architectures":["EmbeddingGemma2Model"]}"#).unwrap();
+        std::fs::write(llm.join("config.json"), r#"{"model_type":"qwen3","architectures":["Qwen3ForCausalLM"]}"#).unwrap();
+        assert!(is_mlx_embedding_model(&st));
+        assert!(is_mlx_embedding_model(&arch));
+        assert!(!is_mlx_embedding_model(&llm));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn mlx_load_watch_reports_the_last_exception_of_the_load_traceback() {
         let log = [
             "Exception in thread Thread-1 (_generate):",
@@ -1062,7 +1181,7 @@ mod tests {
         let mut watch = MlxLoadWatch::default();
         let found: Vec<String> = log.iter().filter_map(|l| watch.feed(l)).collect();
         assert_eq!(found.last().unwrap(), "ValueError: Model type qwen4_moe not supported.");
-        assert!(mlx_load_error_message(found.last().unwrap()).contains("does not support this model's architecture"));
+        assert!(mlx_load_error_message("mlx-lm", found.last().unwrap()).contains("does not support this model's architecture"));
 
         // Warnings and log lines outside a load traceback are ignored.
         let mut quiet = MlxLoadWatch::default();
@@ -1124,6 +1243,88 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port')+1])), Ha
         assert!(err.contains("does not support this model's architecture"), "{err}");
         assert!(runtime.statuses().await.iter().all(|s| !s.loaded));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Real model, real mlx-vlm. Run with a folder that has (or will get) the managed venv:
+    /// LLMETER_TEST_EMBED_MODEL=<mlx folder> LLMETER_TEST_ENV_ROOT=<dir> cargo test real_mlx_embedding -- --ignored
+    #[tokio::test]
+    #[ignore = "needs an MLX embedding model and mlx-vlm"]
+    async fn real_mlx_embedding_model_loads_and_embeds() {
+        let root = std::path::PathBuf::from(std::env::var("LLMETER_TEST_ENV_ROOT").unwrap());
+        let db_file = root.join(format!("{}.sqlite", crate::auth::generate_secret("embed-test")));
+        let db = Db::new(db_file.clone(), root.join("store"));
+        db.init().unwrap();
+        let model = db.import_model(std::env::var("LLMETER_TEST_EMBED_MODEL").unwrap()).unwrap();
+        let runtime = ModelRuntime::new();
+        runtime.load_model(&db, model.id, None, None, None).await.unwrap();
+        assert!(runtime.prepare_chat_payload(&model.name, serde_json::json!({"messages":[]})).await.is_err());
+        let url = runtime.embeddings_endpoint_for(&model.name).await.unwrap();
+        let body: serde_json::Value = reqwest::Client::new().post(url)
+            .json(&serde_json::json!({"model": model.name, "input": [
+                "task: search result | query: Which planet is known as the Red Planet?",
+                "title: none | text: Mars is known as the Red Planet.",
+                "title: none | text: Venus is often called Earth's twin."]}))
+            .send().await.unwrap().json().await.unwrap();
+        runtime.eject_model(None).await.unwrap();
+        let _ = std::fs::remove_file(db_file);
+        let vector = |i: usize| -> Vec<f64> {
+            body["data"][i]["embedding"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect()
+        };
+        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+        let (query, mars, venus) = (vector(0), vector(1), vector(2));
+        println!("dims={} mars={:.4} venus={:.4} usage={}", query.len(), dot(&query, &mars), dot(&query, &venus), body["usage"]);
+        assert!(dot(&query, &mars) > dot(&query, &venus));
+        assert_eq!(body["model"], model.name);
+    }
+
+    // Quitting while a model is still loading used to leave its process running.
+    #[tokio::test]
+    async fn shutdown_stops_a_model_that_is_still_loading() {
+        let root = std::env::temp_dir().join(crate::auth::generate_secret("llmeter-quit-test"));
+        std::fs::create_dir_all(&root).unwrap();
+        let gguf = root.join("model.gguf");
+        std::fs::write(&gguf, "test weights").unwrap();
+        let pid_file = root.join("pid");
+        let executable = root.join("never-ready");
+        std::fs::write(&executable, format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n", pid_file.display())).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let db = Db::new(root.join("test.sqlite"), root.join("store"));
+        db.init().unwrap();
+        let settings = db.get_settings().unwrap();
+        db.save_settings(SaveSettingsRequest {
+            host: settings.host, port: settings.port, default_model: None,
+            llama_cpp_path: Some(executable.to_string_lossy().into()),
+            mlx_python_path: None,
+            hf_convert_script_path: settings.hf_convert_script_path,
+            allow_non_localhost: false, require_api_key: true,
+            anthropic_api_key: None, inference_defaults: None, max_concurrency: None,
+            max_queue_length: None, queue_timeout_secs: None,
+        }).unwrap();
+        let model = db.import_model(gguf.to_string_lossy().into()).unwrap();
+        let runtime = ModelRuntime::new();
+        let load = tokio::spawn({
+            let (runtime, db) = (runtime.clone(), db.clone());
+            async move { runtime.load_model(&db, model.id, None, None, None).await }
+        });
+        let read_pid = || std::fs::read_to_string(&pid_file).ok().filter(|s| s.ends_with('\n'));
+        for _ in 0..500 {
+            if read_pid().is_some() { break; }
+            sleep(Duration::from_millis(20)).await;
+        }
+        let pid = read_pid().expect("the model process never started");
+        let alive = || std::process::Command::new("kill").args(["-0", pid.trim()])
+            .stderr(Stdio::null()).status().unwrap().success();
+        assert!(alive());
+
+        runtime.shutdown_all().await;
+        assert!(load.await.unwrap().unwrap_err().contains("shutting down"));
+        for _ in 0..100 {
+            if !alive() { break; }
+            sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!alive(), "the loading model process survived shutdown");
+        assert!(runtime.load_model(&db, model.id, None, None, None).await.is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     // Exercise actual child processes and HTTP routing without model downloads or GPU use.

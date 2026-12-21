@@ -123,7 +123,7 @@ export function SettingsPanel({ currentUser, onSaved }: { currentUser: UserAccou
             />
             <TextInput
               label="MLX Python path"
-              description="Optional override. On Apple Silicon, the app creates a private venv and installs mlx-lm automatically at startup."
+              description="Optional override. On Apple Silicon, the app creates a private venv and installs mlx-lm and mlx-vlm (embedding models) automatically at startup."
               placeholder="Leave blank to use the app-managed MLX venv"
               value={settings.mlx_python_path ?? ''}
               onChange={(e) => updateSettings({ ...settings, mlx_python_path: e.currentTarget.value.trim() || null })}

@@ -267,7 +267,7 @@ async fn daemon_main(db_path: PathBuf) -> Result<(), String> {
     Ok(())
 }
 
-async fn wait_for_shutdown_signal() -> Result<(), String> {
+pub(crate) async fn wait_for_shutdown_signal() -> Result<(), String> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
