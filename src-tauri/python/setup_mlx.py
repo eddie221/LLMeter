@@ -1,6 +1,8 @@
-"""Prepare LLMeter's private MLX venvs. Also usable as a standalone setup command.
+"""Prepare LLMeter's private MLX venv. Also usable as a standalone setup command.
 
-usage: setup_mlx.py ENV_DIR [mlx-lm | mlx-vlm]   (mlx-vlm runs embedding models)
+usage: setup_mlx.py ENV_DIR [mlx-lm | mlx-vlm]
+
+Both packages share the one venv: mlx-lm runs chat models, mlx-vlm embedding models.
 """
 from pathlib import Path
 import platform

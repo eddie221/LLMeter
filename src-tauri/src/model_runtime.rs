@@ -572,16 +572,17 @@ impl ModelRuntime {
         let mut load_settings = load_settings;
         let mut settings = db.get_settings()?;
         if backend == RuntimeBackend::MlxEmbeddings {
-            // Always the managed venv: a custom MLX Python path is for mlx-lm.
-            settings.mlx_python_path = crate::mlx_env::ensure_embeddings(db, self).await?
-                .map(|p| p.to_string_lossy().into_owned());
             if let Some(s) = load_settings.as_mut() {
                 s.enable_embeddings = true;
             }
         }
-        if backend == RuntimeBackend::Mlx && settings.mlx_python_path.as_deref().map(str::trim).filter(|p| !p.is_empty()).is_none() {
-            settings.mlx_python_path = crate::mlx_env::ensure(db, self).await?
-                .map(|p| p.to_string_lossy().into_owned());
+        if backend != RuntimeBackend::LlamaCpp && settings.mlx_python_path.as_deref().map(str::trim).filter(|p| !p.is_empty()).is_none() {
+            let python = if backend == RuntimeBackend::MlxEmbeddings {
+                crate::mlx_env::ensure_embeddings(db, self).await?
+            } else {
+                crate::mlx_env::ensure(db, self).await?
+            };
+            settings.mlx_python_path = python.map(|p| p.to_string_lossy().into_owned());
         }
         let draft_model_path = match load_settings.as_ref().and_then(|s| s.draft_model_id) {
             Some(_) if backend != RuntimeBackend::LlamaCpp => None,
@@ -1032,7 +1033,9 @@ fn is_mlx_embedding_model(dir: &std::path::Path) -> bool {
 }
 
 fn mlx_load_error_message(engine: &str, err: &str) -> String {
-    if err.contains("not supported") && err.contains("Model type") {
+    if err.contains("No module named 'mlx_vlm") {
+        "The Python in Settings → MLX Python path has no mlx-vlm, which embedding models need. Run `pip install mlx-vlm` there, or leave the path blank to use the app's own environment.".into()
+    } else if err.contains("not supported") && err.contains("Model type") {
         format!("{engine} does not support this model's architecture ({err}). Try a GGUF build of the model with llama.cpp, or a model {engine} supports.")
     } else {
         format!("{engine} could not load the model: {err}")

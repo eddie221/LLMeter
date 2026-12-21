@@ -44,7 +44,7 @@ class SetupMlxTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec('fcntl'), 'requires file locking')
     def test_embedding_runtime_updates_pip_then_installs_mlx_vlm(self):
         with tempfile.TemporaryDirectory() as folder:
-            env = Path(folder) / 'mlx-embeddings'
+            env = Path(folder) / 'mlx'
             (env / 'bin').mkdir(parents=True)
             (env / 'bin/python').touch()
             with patch.object(setup_mlx, 'supports_mlx', return_value=True), \

@@ -14,9 +14,10 @@ pub async fn ensure(db: &Db, runtime: &ModelRuntime) -> Result<Option<PathBuf>, 
     prepare(db.mlx_env_dir(), "mlx-lm", runtime).await
 }
 
-/// The mlx-vlm venv for embedding models, installed the first time one is loaded.
+/// Adds mlx-vlm, which runs embedding models, to the same venv. Separate from `ensure`
+/// so that chat models still load when only this install fails.
 pub async fn ensure_embeddings(db: &Db, runtime: &ModelRuntime) -> Result<Option<PathBuf>, String> {
-    prepare(db.mlx_embeddings_env_dir(), "mlx-vlm", runtime).await
+    prepare(db.mlx_env_dir(), "mlx-vlm", runtime).await
 }
 
 async fn prepare(env_dir: PathBuf, package: &str, runtime: &ModelRuntime) -> Result<Option<PathBuf>, String> {
@@ -75,7 +76,11 @@ async fn prepare(env_dir: PathBuf, package: &str, runtime: &ModelRuntime) -> Res
 
 pub fn start_background(db: Db, runtime: ModelRuntime) {
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = ensure(&db, &runtime).await {
+        let mut result = ensure(&db, &runtime).await;
+        if result.is_ok() {
+            result = ensure_embeddings(&db, &runtime).await;
+        }
+        if let Err(error) = result {
             tracing::warn!(%error, "MLX initialization failed");
             runtime.push_log(format!("[MLX] {error}")).await;
         }
