@@ -43,7 +43,7 @@ import type {
 } from '../types';
 import { defaultModelLoadSettings } from '../constants';
 import { Bi } from '../components/Bi';
-import { AccelerationFields, rememberAcceleration, savedAcceleration } from '../components/AccelerationFields';
+import { AccelerationFields, ReasoningEffortField, rememberAcceleration, savedAcceleration } from '../components/AccelerationFields';
 import { ConfirmModal, EmptyState, ErrorCard, Header, LoadSettingsSection, NoMatches, StatusToast, TableControls } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
@@ -1203,6 +1203,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                             <Checkbox size="xs" labelPosition="right" label="Limit Response Length" checked={loadSettings.limit_response_length} onChange={(e) => setLoadSettings({ ...loadSettings, limit_response_length: e.currentTarget.checked })} disabled={loadControlsDisabled} />
                             {loadSettings.limit_response_length ? <NumberInput size="xs" label="Max Tokens" min={1} max={131072} value={loadSettings.max_tokens ?? 2048} onChange={(v) => setLoadSettings({ ...loadSettings, max_tokens: Number(v) || 2048 })} disabled={loadControlsDisabled} /> : null}
                             <Select size="xs" label="Context Overflow" data={[{ value: 'truncate_middle', label: 'Truncate Middle' }, { value: 'truncate_start', label: 'Truncate Start' }, { value: 'error', label: 'Error' }]} value={loadSettings.context_overflow} onChange={(value) => setLoadSettings({ ...loadSettings, context_overflow: value ?? 'truncate_middle' })} disabled={loadControlsDisabled} />
+                            <ReasoningEffortField size="xs" settings={loadSettings} onChange={setLoadSettings} disabled={loadControlsDisabled || isEmbeddingModel} />
                             <Divider label="Sampling" labelPosition="left" my={4} />
                             <NumberInput size="xs" label="Top K" min={0} max={1000} value={loadSettings.top_k ?? 40} onChange={(v) => setLoadSettings({ ...loadSettings, top_k: Number(v) || 0 })} disabled={loadControlsDisabled} />
                             <Checkbox size="xs" labelPosition="right" label="Repeat Penalty" checked={loadSettings.repeat_penalty_enabled} onChange={(e) => setLoadSettings({ ...loadSettings, repeat_penalty_enabled: e.currentTarget.checked })} disabled={loadControlsDisabled} />
@@ -1284,6 +1285,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                         <Checkbox labelPosition="right" label="Limit Response Length" checked={loadSettings.limit_response_length} onChange={(e) => setLoadSettings({ ...loadSettings, limit_response_length: e.currentTarget.checked })} disabled={loadControlsDisabled} />
                         {loadSettings.limit_response_length ? <NumberInput label="Max Tokens" min={1} max={131072} value={loadSettings.max_tokens ?? 2048} onChange={(v) => setLoadSettings({ ...loadSettings, max_tokens: Number(v) || 2048 })} disabled={loadControlsDisabled} /> : null}
                         <Select label="Context Overflow" data={[{ value: 'truncate_middle', label: 'Truncate Middle' }, { value: 'truncate_start', label: 'Truncate Start' }, { value: 'error', label: 'Error' }]} value={loadSettings.context_overflow} onChange={(value) => setLoadSettings({ ...loadSettings, context_overflow: value ?? 'truncate_middle' })} disabled={loadControlsDisabled} />
+                        <ReasoningEffortField settings={loadSettings} onChange={setLoadSettings} disabled={loadControlsDisabled || isEmbeddingModel} />
                         <TextInput label="Stop Strings" placeholder="Enter a string and press Enter" value={stopStringInput} disabled={loadControlsDisabled} onChange={(e) => setStopStringInput(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); const value = stopStringInput.trim(); if (value && !loadSettings.stop_strings.includes(value)) { setLoadSettings({ ...loadSettings, stop_strings: [...loadSettings.stop_strings, value] }); setStopStringInput(''); } } }} />
                         {loadSettings.stop_strings.length > 0 ? <Group gap="xs">{loadSettings.stop_strings.map(stop => <Badge key={stop} variant="light" color="gray" style={{ cursor: 'pointer' }} onClick={() => setLoadSettings({ ...loadSettings, stop_strings: loadSettings.stop_strings.filter(item => item !== stop) })}>{stop} ×</Badge>)}</Group> : null}
                         <NumberInput label="Context Length" description={selectedModel?.context_length_max ? `Token window size (--ctx-size), max ${selectedModel.context_length_max.toLocaleString()}` : 'Token window size (--ctx-size). Max unknown; using safe fallback.'} min={512} max={contextLengthMax} value={contextLength} onChange={(v) => typeof v === 'number' && setContextLength(v)} onBlur={() => setClampedContextLength(contextLength)} disabled={loadControlsDisabled || isMlxModel} />
@@ -1407,6 +1409,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                 value={pickedSettings.lifetime_secs !== null ? Math.round(pickedSettings.lifetime_secs / 60) : ''}
                 onChange={(v) => setPickedSettings({ ...pickedSettings, lifetime_secs: v !== '' && Number(v) > 0 ? Number(v) * 60 : null })}
               />
+              <ReasoningEffortField settings={pickedSettings} onChange={setPickedSettings} disabled={modelLoading || pickedSettings.enable_embeddings} />
               <Divider label="KV cache and acceleration" labelPosition="left" />
               <AccelerationFields settings={pickedSettings} onChange={setPickedSettings} disabled={modelLoading} isMlx={pickedIsMlx} draftCandidates={pickedDraftCandidates} />
               </Stack>

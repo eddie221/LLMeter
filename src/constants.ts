@@ -50,6 +50,7 @@ export const defaultModelLoadSettings: ModelLoadSettings = {
   enable_embeddings: false,
   pooling: null,
   lifetime_secs: null,
+  reasoning_effort: null,
   flash_attention: null,
   cache_reuse: 256,
   cache_type_k: null,
