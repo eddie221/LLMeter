@@ -1797,7 +1797,7 @@ async fn embeddings(
     {
         Ok(r) => r,
         Err(err) => {
-            let msg = format!("Failed to call llama-server: {err}");
+            let msg = format!("Failed to call the model process: {err}");
             state.runtime.push_log(format!("< 500 ERROR  {msg}")).await;
             let _ = state.db.add_log(&RequestLogRecord {
                 id: 0,

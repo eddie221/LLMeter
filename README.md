@@ -98,8 +98,10 @@ The manager invokes `python -m mlx_lm server --model <folder> --host 127.0.0.1
 or unsupported architectures will fail to load and report runtime logs. Python and MLX weights are not bundled in the desktop build; mlx-lm is installed
 automatically into the private venv.
 
-This MLX integration supports text chat. Images, embeddings and GGUF projectors
-are not supported. MLX uses the model's maximum context from `config.json` and
+This MLX integration supports text chat and text embeddings. Images and GGUF projectors
+are not supported. Embedding models run on [mlx-vlm](https://github.com/Blaizzy/mlx-vlm) in a
+separate managed venv (`<app-data>/python-envs/mlx-embeddings`, about 1 GB), installed the first
+time one is loaded, and serve `/v1/embeddings` only. Add the model's own task prefixes to the input. MLX uses the model's maximum context from `config.json` and
 its server-side prompt KV cache; the llama.cpp CPU-thread control has no MLX equivalent.
 The model configuration governs MLX context capacity. Sampling defaults are
 applied by Rust, with explicit request values taking precedence. Use a current

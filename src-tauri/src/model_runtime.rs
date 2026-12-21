@@ -506,7 +506,8 @@ impl ModelRuntime {
             .load_settings
             .as_ref()
             .map(|s| s.enable_embeddings)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || loaded.backend == RuntimeBackend::MlxEmbeddings;
         if !enabled {
             return Err(format!(
                 "Model '{model_name}' was not loaded with embeddings enabled. Reload it with 'Enable embeddings' checked."
@@ -552,29 +553,38 @@ impl ModelRuntime {
         let backend = if std::path::Path::new(&model.path).is_dir()
             && std::path::Path::new(&model.path).join("config.json").is_file()
         {
-            RuntimeBackend::Mlx
+            if is_mlx_embedding_model(std::path::Path::new(&model.path)) {
+                RuntimeBackend::MlxEmbeddings
+            } else {
+                RuntimeBackend::Mlx
+            }
         } else {
             RuntimeBackend::for_format(&model.format)?
         };
         let effective_context_length = if backend == RuntimeBackend::Mlx {
             model.context_length_max.or(context_length)
+        } else if backend == RuntimeBackend::MlxEmbeddings {
+            let max = crate::runtime_backend::MLX_EMBEDDINGS_MAX_TOKENS;
+            Some(model.context_length_max.map_or(max, |n| n.min(max)))
         } else {
             context_length
         };
-        if backend == RuntimeBackend::Mlx && is_mlx_embedding_model(std::path::Path::new(&model.path)) {
-            return Err(format!(
-                "'{}' is an embedding model. MLX models run on mlx-lm, which only generates text and cannot load embedding models. \
-                 Use a GGUF build of this model and load it with 'Enable embeddings' checked.",
-                model.name
-            ));
-        }
+        let mut load_settings = load_settings;
         let mut settings = db.get_settings()?;
+        if backend == RuntimeBackend::MlxEmbeddings {
+            // Always the managed venv: a custom MLX Python path is for mlx-lm.
+            settings.mlx_python_path = crate::mlx_env::ensure_embeddings(db, self).await?
+                .map(|p| p.to_string_lossy().into_owned());
+            if let Some(s) = load_settings.as_mut() {
+                s.enable_embeddings = true;
+            }
+        }
         if backend == RuntimeBackend::Mlx && settings.mlx_python_path.as_deref().map(str::trim).filter(|p| !p.is_empty()).is_none() {
             settings.mlx_python_path = crate::mlx_env::ensure(db, self).await?
                 .map(|p| p.to_string_lossy().into_owned());
         }
         let draft_model_path = match load_settings.as_ref().and_then(|s| s.draft_model_id) {
-            Some(_) if backend == RuntimeBackend::Mlx => None,
+            Some(_) if backend != RuntimeBackend::LlamaCpp => None,
             Some(draft_id) => {
                 let draft = db
                     .get_model_by_id(draft_id)?
@@ -600,7 +610,9 @@ impl ModelRuntime {
                 runtime_name,
                 executable.display(),
                 args.iter()
-                    .map(|a| if a.contains(' ') {
+                    .map(|a| if a.contains('\n') {
+                        "<serve_embeddings.py>".to_string()
+                    } else if a.contains(' ') {
                         format!("\"{a}\"")
                     } else {
                         a.clone()
@@ -628,7 +640,7 @@ impl ModelRuntime {
             let logs = self.logs.clone();
             let model_name = runtime_name.clone();
             let load_error = load_error.clone();
-            let watch_mlx = backend == RuntimeBackend::Mlx;
+            let watch_mlx = backend != RuntimeBackend::LlamaCpp;
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 let mut watch = MlxLoadWatch::default();
@@ -664,6 +676,13 @@ impl ModelRuntime {
             }
             match child.try_wait() {
                 Ok(Some(exit)) => {
+                    // Let the last stderr lines arrive: they may say why it exited.
+                    sleep(Duration::from_millis(300)).await;
+                    let reason = load_error.lock().unwrap().clone();
+                    if let Some(err) = reason {
+                        self.push_log(format!("[{runtime_name}] ERROR — {engine} could not load the model: {err}")).await;
+                        return Err(mlx_load_error_message(engine, &err));
+                    }
                     self.push_log(format!("[{runtime_name}] ERROR — {engine} exited prematurely: {exit}")).await;
                     return Err(format!(
                         "{engine} exited with {exit}. \
@@ -680,7 +699,7 @@ impl ModelRuntime {
                 let err = load_error.lock().unwrap().clone().unwrap_or_default();
                 let _ = child.kill().await;
                 self.push_log(format!("[{runtime_name}] ERROR — mlx-lm could not load the model: {err}")).await;
-                return Err(mlx_load_error_message(&err));
+                return Err(mlx_load_error_message(engine, &err));
             }
             if let Ok(resp) = self.client
                 .get(&health_url)
@@ -715,7 +734,7 @@ impl ModelRuntime {
                     let err = load_error.lock().unwrap().clone().unwrap_or_default();
                     let _ = child.kill().await;
                     self.push_log(format!("[{runtime_name}] ERROR — mlx-lm could not load the model: {err}")).await;
-                    return Err(mlx_load_error_message(&err));
+                    return Err(mlx_load_error_message(engine, &err));
                 }
                 if let Ok(Some(exit)) = child.try_wait() {
                     self.push_log(format!("[{runtime_name}] ERROR — {engine} exited prematurely: {exit}")).await;
@@ -743,7 +762,7 @@ impl ModelRuntime {
         tracing::info!("[{}] model ready on port {}", runtime_name, port);
         self.push_log(format!("[{runtime_name}] Ready — model loaded on :{port}")).await;
         // llama.cpp serves `max_concurrency` requests at once (matching --parallel); mlx-lm one.
-        let slots = if backend == RuntimeBackend::Mlx { 1 } else { settings.concurrency() };
+        let slots = if backend != RuntimeBackend::LlamaCpp { 1 } else { settings.concurrency() };
         self.gates.lock().await.insert(runtime_name.clone(), Arc::new(Semaphore::new(slots)));
         self.last_used.lock().await.insert(runtime_name.clone(), std::time::Instant::now());
         let mut inner = self.inner.lock().await;
@@ -976,6 +995,10 @@ impl MlxLoadWatch {
             self.in_traceback = true;
             return None;
         }
+        // Printed by python/serve_embeddings.py before it exits.
+        if let Some(reason) = line.strip_prefix("embedding model load failed:") {
+            return Some(reason.trim().to_string());
+        }
         if let Some((_, reason)) = line.split_once("generation thread died:") {
             self.in_traceback = true;
             let reason = reason.trim();
@@ -994,7 +1017,7 @@ impl MlxLoadWatch {
 
 /// True when an MLX folder holds an embedding model (a sentence-transformers
 /// export or an `*Embedding*` architecture). mlx-lm only generates text, so
-/// such a model can never load there.
+/// these run on mlx-vlm instead.
 fn is_mlx_embedding_model(dir: &std::path::Path) -> bool {
     if dir.join("modules.json").is_file() || dir.join("config_sentence_transformers.json").is_file() {
         return true;
@@ -1008,11 +1031,11 @@ fn is_mlx_embedding_model(dir: &std::path::Path) -> bool {
     model_type.contains("embedding") || embedding_arch
 }
 
-fn mlx_load_error_message(err: &str) -> String {
+fn mlx_load_error_message(engine: &str, err: &str) -> String {
     if err.contains("not supported") && err.contains("Model type") {
-        format!("mlx-lm does not support this model's architecture ({err}). Try a GGUF build of the model with llama.cpp, or a model mlx-lm supports.")
+        format!("{engine} does not support this model's architecture ({err}). Try a GGUF build of the model with llama.cpp, or a model {engine} supports.")
     } else {
-        format!("mlx-lm could not load the model: {err}")
+        format!("{engine} could not load the model: {err}")
     }
 }
 
@@ -1135,7 +1158,7 @@ mod tests {
         let mut watch = MlxLoadWatch::default();
         let found: Vec<String> = log.iter().filter_map(|l| watch.feed(l)).collect();
         assert_eq!(found.last().unwrap(), "ValueError: Model type qwen4_moe not supported.");
-        assert!(mlx_load_error_message(found.last().unwrap()).contains("does not support this model's architecture"));
+        assert!(mlx_load_error_message("mlx-lm", found.last().unwrap()).contains("does not support this model's architecture"));
 
         // Warnings and log lines outside a load traceback are ignored.
         let mut quiet = MlxLoadWatch::default();
@@ -1197,6 +1220,38 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port')+1])), Ha
         assert!(err.contains("does not support this model's architecture"), "{err}");
         assert!(runtime.statuses().await.iter().all(|s| !s.loaded));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Real model, real mlx-vlm. Run with a folder that has (or will get) the managed venv:
+    /// LLMETER_TEST_EMBED_MODEL=<mlx folder> LLMETER_TEST_ENV_ROOT=<dir> cargo test real_mlx_embedding -- --ignored
+    #[tokio::test]
+    #[ignore = "needs an MLX embedding model and mlx-vlm"]
+    async fn real_mlx_embedding_model_loads_and_embeds() {
+        let root = std::path::PathBuf::from(std::env::var("LLMETER_TEST_ENV_ROOT").unwrap());
+        let db_file = root.join(format!("{}.sqlite", crate::auth::generate_secret("embed-test")));
+        let db = Db::new(db_file.clone(), root.join("store"));
+        db.init().unwrap();
+        let model = db.import_model(std::env::var("LLMETER_TEST_EMBED_MODEL").unwrap()).unwrap();
+        let runtime = ModelRuntime::new();
+        runtime.load_model(&db, model.id, None, None, None).await.unwrap();
+        assert!(runtime.prepare_chat_payload(&model.name, serde_json::json!({"messages":[]})).await.is_err());
+        let url = runtime.embeddings_endpoint_for(&model.name).await.unwrap();
+        let body: serde_json::Value = reqwest::Client::new().post(url)
+            .json(&serde_json::json!({"model": model.name, "input": [
+                "task: search result | query: Which planet is known as the Red Planet?",
+                "title: none | text: Mars is known as the Red Planet.",
+                "title: none | text: Venus is often called Earth's twin."]}))
+            .send().await.unwrap().json().await.unwrap();
+        runtime.eject_model(None).await.unwrap();
+        let _ = std::fs::remove_file(db_file);
+        let vector = |i: usize| -> Vec<f64> {
+            body["data"][i]["embedding"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect()
+        };
+        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+        let (query, mars, venus) = (vector(0), vector(1), vector(2));
+        println!("dims={} mars={:.4} venus={:.4} usage={}", query.len(), dot(&query, &mars), dot(&query, &venus), body["usage"]);
+        assert!(dot(&query, &mars) > dot(&query, &venus));
+        assert_eq!(body["model"], model.name);
     }
 
     // Exercise actual child processes and HTTP routing without model downloads or GPU use.

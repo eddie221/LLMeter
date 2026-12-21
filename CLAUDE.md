@@ -36,7 +36,7 @@ Rust unit tests live in `#[cfg(test)] mod tests` at the bottom of `model_runtime
   - `inference.rs` – talks to the model process (streaming and non-streaming). `chat_service.rs` – the in-app chat flow shared by desktop and web.
   - `skills.rs` – `SKILL.md` parsing; skills live in the `skills` table and Chat adds the chosen ones to the system prompt. Managed on the Skills page (`src/pages/Skills.tsx`).
   - No MCP: LLMeter is a token meter, API-key manager and gateway. Tool use belongs to the client (e.g. Claude Code); the gateway only forwards `tools` / `tool_calls` unchanged.
-  - `db.rs` – SQLite. `mlx_env.rs` + `python/` – app-managed MLX venv.
+  - `db.rs` – SQLite. `mlx_env.rs` + `python/` – app-managed MLX venvs: mlx-lm for chat, mlx-vlm for embedding models (`python/serve_embeddings.py`, `RuntimeBackend::MlxEmbeddings`).
   - `llama_bundle.rs` – resolves the llama-server binary: Settings override, then the bundled copy (`resources/llama/*.tar.gz`, extracted on first use), then system paths.
 - `src-tauri/src/main.rs`: `--daemon-worker` runs the headless server; any other argument runs the Rust admin CLI; no arguments opens the GUI.
 - `scripts/llmeter-cli.mjs` (`npm run cli`) is a separate Node CLI with LM Studio-style commands (`ls`, `ps`, `load`, `chat`, ...) that talks to a running server over HTTP with an API key. It is not the Rust CLI in `cli.rs`.

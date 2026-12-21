@@ -5,7 +5,13 @@ use std::path::{Path, PathBuf};
 pub enum RuntimeBackend {
     LlamaCpp,
     Mlx,
+    /// MLX embedding models: `python/serve_embeddings.py` on mlx-vlm.
+    MlxEmbeddings,
 }
+
+const SERVE_EMBEDDINGS_SCRIPT: &str = include_str!("../python/serve_embeddings.py");
+/// Longest input an MLX embedding model accepts, whatever its config allows.
+pub const MLX_EMBEDDINGS_MAX_TOKENS: u32 = 8192;
 
 impl RuntimeBackend {
     pub fn for_format(format: &str) -> Result<Self, String> {
@@ -21,6 +27,7 @@ impl RuntimeBackend {
         match self {
             Self::LlamaCpp => "llama-server",
             Self::Mlx => "mlx-lm",
+            Self::MlxEmbeddings => "mlx-vlm embeddings",
         }
     }
 }
@@ -35,6 +42,25 @@ pub fn launch_command(
     load_settings: &Option<ModelLoadSettings>,
     draft_model_path: Option<&str>,
 ) -> Result<(PathBuf, Vec<String>), String> {
+    if backend == RuntimeBackend::MlxEmbeddings {
+        inspect_mlx_directory(Path::new(&model.path))?;
+        let python = settings.mlx_python_path.as_deref().ok_or("MLX requires an Apple Silicon Mac.")?;
+        return Ok((
+            PathBuf::from(python),
+            vec![
+                "-c".into(),
+                SERVE_EMBEDDINGS_SCRIPT.into(),
+                "--model".into(),
+                model.path.clone(),
+                "--host".into(),
+                "127.0.0.1".into(),
+                "--port".into(),
+                port.to_string(),
+                "--max-tokens".into(),
+                context_length.unwrap_or(MLX_EMBEDDINGS_MAX_TOKENS).to_string(),
+            ],
+        ));
+    }
     if backend == RuntimeBackend::Mlx {
         if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             return Err("MLX requires an Apple Silicon Mac.".into());
@@ -293,6 +319,9 @@ pub fn prepare_payload(
     mut payload: serde_json::Value,
     settings: Option<&ModelLoadSettings>,
 ) -> Result<serde_json::Value, String> {
+    if backend == RuntimeBackend::MlxEmbeddings {
+        return Err("This is an embedding model. Use /v1/embeddings; it cannot chat.".into());
+    }
     if backend == RuntimeBackend::LlamaCpp {
         return Ok(payload);
     }
@@ -438,6 +467,7 @@ mod tests {
             None
         )
         .is_err());
+        assert!(prepare_payload(RuntimeBackend::MlxEmbeddings, json!({"messages":[]}), None).is_err());
     }
 
     #[test]

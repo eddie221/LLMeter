@@ -33,6 +33,11 @@ impl Db {
         self.path.parent().unwrap_or_else(|| Path::new(".")).join("python-envs").join("mlx")
     }
 
+    /// Embedding models need mlx-vlm; its own venv keeps it from changing mlx-lm's packages.
+    pub fn mlx_embeddings_env_dir(&self) -> PathBuf {
+        self.mlx_env_dir().with_file_name("mlx-embeddings")
+    }
+
     fn connect(&self) -> Result<Connection, String> {
         Connection::open(&self.path).map_err(|err| err.to_string())
     }
