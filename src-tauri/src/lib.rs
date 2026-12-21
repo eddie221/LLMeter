@@ -1,5 +1,6 @@
 mod auth;
 mod chat_service;
+mod child_guard;
 pub mod cli;
 mod db;
 mod hardware;
@@ -1205,24 +1206,38 @@ async fn download_hf_snapshot(
     );
     let python_bin = ensure_converter_python_env(&state.python_env_dir)?;
     ensure_converter_python_requirements(&python_bin, Path::new(&script))?;
-    let output = Command::new(python_bin)
+    // Quitting stops the converter, so write to a name the model store scan ignores and
+    // rename once the file is complete.
+    let partial = destination.with_extension("gguf.part");
+    let converter = Command::new(python_bin)
         .arg(&script)
         .arg(&repo_dir)
         .arg("--outfile")
-        .arg(&destination)
+        .arg(&partial)
         .arg("--outtype")
         .arg(&outtype)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .map_err(|err| format!("Unable to start GGUF converter: {err}"))?;
+    let guard = child_guard::ChildGuard::new(Some(converter.id()));
+    let output = converter
+        .wait_with_output()
+        .map_err(|err| format!("GGUF converter failed: {err}"))?;
+    drop(guard);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let _ = fs::remove_file(&partial);
         return Err(format!(
             "GGUF conversion failed. {}\n{}",
             stderr.trim(),
             stdout.trim()
         ));
     }
+    fs::rename(&partial, &destination)
+        .map_err(|err| format!("Unable to save the converted GGUF: {err}"))?;
     let record = state.db.import_model_from_hf(
         destination.to_string_lossy().to_string(),
         model_id,
@@ -1928,6 +1943,14 @@ pub fn run() {
                     Err(err) => tracing::warn!(error = %err, "local HTTP control service failed"),
                 }
             });
+            // Ctrl-C in `tauri dev`, `kill`, logout: quit the same way as Cmd+Q.
+            let signal_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                if cli::wait_for_shutdown_signal().await.is_ok() {
+                    tracing::info!("shutdown signal received");
+                    signal_app.exit(0);
+                }
+            });
             // A missing tray (e.g. no status notifier on some Linux desktops) must not stop the app.
             if let Err(err) = tray::setup(app.handle()) {
                 tracing::warn!(error = %err, "menu bar status icon unavailable");
@@ -2044,6 +2067,14 @@ pub fn run() {
                         }
                         app_handle.exit(0);
                     });
+                }
+                // Some quits (e.g. the Dock menu on macOS) skip ExitRequested. The process
+                // ends when this returns, so stop whatever is left before that.
+                tauri::RunEvent::Exit => {
+                    if let Some(state) = app_handle.try_state::<AppState>() {
+                        tauri::async_runtime::block_on(state.runtime.shutdown_all());
+                        let _ = std::fs::remove_file(server_pid_path(&state.database_path));
+                    }
                 }
                 _ => {}
             }

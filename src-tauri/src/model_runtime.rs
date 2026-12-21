@@ -1,3 +1,4 @@
+use crate::child_guard::ChildGuard;
 use crate::db::Db;
 use crate::runtime_backend::{launch_command, RuntimeBackend};
 use crate::types::{LoadedModelStatus, ModelLoadSettings, ModelRecord, QueueModelSummary, QueueSnapshot, QueueTask};
@@ -106,6 +107,8 @@ pub struct ModelRuntime {
     cache_cleared: Arc<Mutex<HashMap<String, std::time::Instant>>>,
     logs: Arc<Mutex<Vec<String>>>,
     tasks: Arc<std::sync::Mutex<TaskRegistry>>,
+    /// Turns true once, when the app quits: stops loads in progress and refuses new ones.
+    shutdown: Arc<tokio::sync::watch::Sender<bool>>,
     pub client: reqwest::Client,
 }
 
@@ -122,6 +125,7 @@ impl Default for ModelRuntime {
             cache_cleared: Arc::new(Mutex::new(HashMap::new())),
             logs: Arc::new(Mutex::new(Vec::new())),
             tasks: Arc::new(std::sync::Mutex::new(TaskRegistry::default())),
+            shutdown: Arc::new(tokio::sync::watch::channel(false).0),
             client: reqwest::Client::new(),
         }
     }
@@ -135,6 +139,8 @@ struct LoadedModel {
     n_threads: Option<u32>,
     load_settings: Option<ModelLoadSettings>,
     child: Child,
+    /// Held only for its effect: stops `child` if LLMeter dies without shutting down.
+    _guard: ChildGuard,
     backend: RuntimeBackend,
     /// Request slots (llama-server `--parallel`), the size of this model's request gate.
     slots: usize,
@@ -528,7 +534,13 @@ impl ModelRuntime {
             .get_model_by_id(model_id)?
             .ok_or_else(|| format!("Unknown model id {model_id}."))?;
         let runtime_name = self.reserve_runtime_name(&model).await;
-        let result = self.load_model_inner(model, runtime_name.clone(), context_length, n_threads, load_settings, db).await;
+        let mut shutdown = self.shutdown.subscribe();
+        let result = tokio::select! {
+            biased;
+            // Dropping the load also kills the model process it started (kill_on_drop).
+            _ = shutdown.wait_for(|quitting| *quitting) => Err("LLMeter is shutting down.".to_string()),
+            result = self.load_model_inner(model, runtime_name.clone(), context_length, n_threads, load_settings, db) => result,
+        };
         self.loading.lock().await.remove(&runtime_name);
         result
     }
@@ -631,6 +643,7 @@ impl ModelRuntime {
         let mut child = cmd
             .spawn()
             .map_err(|err| format!("Failed to start {engine} process: {err}. For MLX, configure a Python environment with mlx-lm installed."))?;
+        let guard = ChildGuard::new(child.id());
 
         // Drain stderr into the shared log buffer on a background task.
         // For MLX it also watches for the model failing to load: mlx-lm loads
@@ -777,6 +790,7 @@ impl ModelRuntime {
                 n_threads,
                 load_settings,
                 child,
+                _guard: guard,
                 backend,
                 slots,
             },
@@ -821,7 +835,13 @@ impl ModelRuntime {
 
     /// Kills every loaded model process, even ones mid-request. For shutdown only: unlike
     /// `eject_model`, it never refuses because a model is busy, so nothing is left running.
+    /// Models still loading are stopped too. Safe to call more than once.
     pub async fn shutdown_all(&self) {
+        self.shutdown.send_replace(true);
+        let start = std::time::Instant::now();
+        while !self.loading.lock().await.is_empty() && start.elapsed() < Duration::from_secs(3) {
+            sleep(Duration::from_millis(20)).await;
+        }
         let mut loaded: Vec<LoadedModel> =
             self.inner.lock().await.drain().map(|(_, loaded)| loaded).collect();
         self.last_used.lock().await.clear();
@@ -1255,6 +1275,56 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port')+1])), Ha
         println!("dims={} mars={:.4} venus={:.4} usage={}", query.len(), dot(&query, &mars), dot(&query, &venus), body["usage"]);
         assert!(dot(&query, &mars) > dot(&query, &venus));
         assert_eq!(body["model"], model.name);
+    }
+
+    // Quitting while a model is still loading used to leave its process running.
+    #[tokio::test]
+    async fn shutdown_stops_a_model_that_is_still_loading() {
+        let root = std::env::temp_dir().join(crate::auth::generate_secret("llmeter-quit-test"));
+        std::fs::create_dir_all(&root).unwrap();
+        let gguf = root.join("model.gguf");
+        std::fs::write(&gguf, "test weights").unwrap();
+        let pid_file = root.join("pid");
+        let executable = root.join("never-ready");
+        std::fs::write(&executable, format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n", pid_file.display())).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let db = Db::new(root.join("test.sqlite"), root.join("store"));
+        db.init().unwrap();
+        let settings = db.get_settings().unwrap();
+        db.save_settings(SaveSettingsRequest {
+            host: settings.host, port: settings.port, default_model: None,
+            llama_cpp_path: Some(executable.to_string_lossy().into()),
+            mlx_python_path: None,
+            hf_convert_script_path: settings.hf_convert_script_path,
+            allow_non_localhost: false, require_api_key: true,
+            anthropic_api_key: None, inference_defaults: None, max_concurrency: None,
+            max_queue_length: None, queue_timeout_secs: None,
+        }).unwrap();
+        let model = db.import_model(gguf.to_string_lossy().into()).unwrap();
+        let runtime = ModelRuntime::new();
+        let load = tokio::spawn({
+            let (runtime, db) = (runtime.clone(), db.clone());
+            async move { runtime.load_model(&db, model.id, None, None, None).await }
+        });
+        let read_pid = || std::fs::read_to_string(&pid_file).ok().filter(|s| s.ends_with('\n'));
+        for _ in 0..500 {
+            if read_pid().is_some() { break; }
+            sleep(Duration::from_millis(20)).await;
+        }
+        let pid = read_pid().expect("the model process never started");
+        let alive = || std::process::Command::new("kill").args(["-0", pid.trim()])
+            .stderr(Stdio::null()).status().unwrap().success();
+        assert!(alive());
+
+        runtime.shutdown_all().await;
+        assert!(load.await.unwrap().unwrap_err().contains("shutting down"));
+        for _ in 0..100 {
+            if !alive() { break; }
+            sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!alive(), "the loading model process survived shutdown");
+        assert!(runtime.load_model(&db, model.id, None, None, None).await.is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     // Exercise actual child processes and HTTP routing without model downloads or GPU use.
