@@ -1,3 +1,71 @@
+/* Server & models: the page itself never scrolls. The title and tabs stay put and each
+   column scrolls on its own. Narrow screens keep the normal scrolling page. */
+.modelsPageList {
+  overflow: hidden;
+}
+
+@media (min-width: 901px) {
+  .modelsPageWrapper:not(.hidden) {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding-bottom: 24px;
+  }
+
+  .modelsPage {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .modelsPage > * {
+    flex-shrink: 0;
+  }
+
+  .modelsPage > .modelsPageTabs {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .modelsPagePanel {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .modelsPageColumns.mantine-Group-root {
+    align-items: stretch;
+    height: 100%;
+  }
+
+  .modelsPageScroll,
+  .modelsPageList {
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  /* Without this the cards shrink to fit instead of making the column scroll. */
+  .modelsPageScroll > *,
+  .modelsPageList > * {
+    flex-shrink: 0;
+  }
+
+  .modelsPageList > .modelsPageListCard {
+    flex-shrink: 1;
+    min-height: 160px;
+    overflow-y: auto;
+  }
+
+  .modelsPageSettings {
+    min-height: 0;
+  }
+
+  .modelsPageSettings > .loadSettingsCard {
+    max-height: 100%;
+  }
+}
+
 .loadedModelCard {
   overflow: hidden;
   cursor: pointer;

@@ -1000,7 +1000,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   }, [firstLoadedModelName]);
 
   return (
-    <Stack w="100%">
+    <Stack w="100%" className="modelsPage">
         <Header
           title="Server & models"
           subtitle="Control the local API server, load models into RAM, and manage the model store."
@@ -1009,17 +1009,17 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
         {message ? <StatusToast message={message} onClose={closeMessage} /> : null}
         {error || runtimeError ? <ErrorCard message={error ?? runtimeError ?? ''} /> : null}
 
-        <Tabs defaultValue="server">
+        <Tabs defaultValue="server" className="modelsPageTabs">
           <Tabs.List>
             <Tabs.Tab value="server" leftSection={<Bi name="hdd-network" />}>Server</Tabs.Tab>
             <Tabs.Tab value="models" leftSection={<Bi name="box-seam" />}>Models</Tabs.Tab>
           </Tabs.List>
 
           {/* ── Server tab ── */}
-          <Tabs.Panel value="server" pt="md">
-            <Group align="flex-start" gap="md" wrap="nowrap">
+          <Tabs.Panel value="server" pt="md" className="modelsPagePanel">
+            <Group align="flex-start" gap="md" wrap="nowrap" className="modelsPageColumns">
               {/* ── Left column ── */}
-              <Stack style={{ flex: 1, minWidth: 0 }}>
+              <Stack className="modelsPageScroll" style={{ flex: 1, minWidth: 0 }}>
                 {isAdmin && (
                   <Card withBorder p="md" className="serverControlCard">
                     <Group justify="space-between">
@@ -1148,7 +1148,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
 
               {/* ── Right column: model settings panel ── */}
               {isAdmin && selectedIsLoaded && (
-                <Box w={290} style={{ flexShrink: 0 }}>
+                <Box w={290} className="modelsPageScroll" style={{ flexShrink: 0 }}>
                   <Card withBorder p={0} style={{ overflow: 'hidden' }}>
                     {/* Header */}
                     <Box px="md" pt="sm" pb="xs" style={{ borderBottom: '1px solid var(--mantine-color-dark-4)', background: 'rgba(0,0,0,0.18)' }}>
@@ -1240,16 +1240,16 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
           </Tabs.Panel>
 
           {/* ── Models tab ── */}
-          <Tabs.Panel value="models" pt="md">
-            <Group align="flex-start" gap="md" wrap="nowrap" style={{ width: '100%' }}>
-              <Stack style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
+          <Tabs.Panel value="models" pt="md" className="modelsPagePanel">
+            <Group align="flex-start" gap="md" wrap="nowrap" className="modelsPageColumns" style={{ width: '100%' }}>
+              <Stack className="modelsPageList" style={{ flex: 1, minWidth: 0 }}>
                 <Group justify="space-between" align="center">
                   <Text component="h2" className="lbl cardTitle">Available models</Text>
                   <TableControls {...modelsTable.controls} searchPlaceholder="Name, type, status…">
                     {isAdmin && <Button size="xs" leftSection={<Bi name="download" />} onClick={() => setImportOpen(true)}>Import model</Button>}
                   </TableControls>
                 </Group>
-                <Card withBorder>
+                <Card withBorder className="modelsPageListCard">
                   <Table.ScrollContainer minWidth={isPhone ? 0 : 600}>
                     <Table highlightOnHover className="stackTable">
                       <Table.Thead><Table.Tr><Table.Th>Name</Table.Th><Table.Th>Type / Inputs</Table.Th><Table.Th>Status</Table.Th><Table.Th>Size</Table.Th>{isAdmin ? <Table.Th>Action</Table.Th> : null}</Table.Tr></Table.Thead>
@@ -1272,7 +1272,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
               </Stack>
 
               {isAdmin && selectedModel && (
-                <Stack w={320} style={{ flexShrink: 0 }}>
+                <Stack w={320} className="modelsPageSettings" style={{ flexShrink: 0 }}>
                   <Card withBorder p={0} className="loadSettingsCard">
                     <Stack gap="md">
                       <div className="loadSettingsIntro">
