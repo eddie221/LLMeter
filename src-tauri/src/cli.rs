@@ -600,6 +600,10 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let enable_embeddings = a.flags.contains_key("embeddings");
             let pooling = a.get("pooling", "P").map(str::to_string);
             let lifetime_secs = a.flag_u32("lifetime").map(|m| m * 60);
+            let reasoning_effort = a.get("reasoning-effort", "re").map(str::to_string);
+            if let Some(effort) = &reasoning_effort {
+                crate::reasoning::validate(effort)?;
+            }
             let flash_attention = a.get("flash-attn", "fa").map(str::to_string);
             let cache_type_k = a.get("cache-type-k", "ctk").map(str::to_string);
             let cache_type_v = a.get("cache-type-v", "ctv").map(str::to_string);
@@ -636,6 +640,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 || enable_embeddings
                 || pooling.is_some()
                 || lifetime_secs.is_some()
+                || reasoning_effort.is_some()
                 || has_acceleration;
 
             let load_settings = if has_any_setting {
@@ -657,6 +662,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                     enable_embeddings,
                     pooling,
                     lifetime_secs,
+                    reasoning_effort,
                     flash_attention,
                     // 0 turns prompt-prefix reuse off; omitted keeps the default of 256.
                     cache_reuse: Some(cache_reuse.unwrap_or(256)).filter(|n| *n > 0),
@@ -864,6 +870,9 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                                             println!("  Pooling     : {p}");
                                         }
                                     }
+                                    if let Some(effort) = s["reasoning_effort"].as_str() {
+                                        println!("  Reasoning   : {effort}");
+                                    }
                                     if let Some(secs) = s["lifetime_secs"].as_i64() {
                                         println!("  Lifetime    : {} min", secs / 60);
                                     }
@@ -1013,6 +1022,7 @@ fn print_help() {
     println!("    --embeddings                 Enable embeddings mode (/v1/embeddings)");
     println!("    --pooling <s>                Pooling: none | mean | cls | last | rank");
     println!("    --lifetime <n>               Auto-eject after <n> minutes of inactivity");
+    println!("    --reasoning-effort <s>       Default thinking effort: none | minimal | low | medium | high | xhigh | max");
     println!("    --flash-attn <s>             Flash attention: auto | on | off");
     println!("    --cache-reuse <n>            Min chunk to reuse a cached prompt prefix (0 = off, default 256)");
     println!("    --cache-type-k <t>           KV cache type for K: f16 | q8_0 | q5_1 | q5_0 | q4_1 | q4_0");

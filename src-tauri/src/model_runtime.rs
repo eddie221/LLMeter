@@ -1,6 +1,7 @@
 use crate::child_guard::ChildGuard;
 use crate::db::Db;
 use crate::runtime_backend::{launch_command, RuntimeBackend};
+use crate::reasoning::ReasoningSupport;
 use crate::types::{LoadedModelStatus, ModelLoadSettings, ModelRecord, QueueModelSummary, QueueSnapshot, QueueTask};
 use std::collections::HashMap;
 use std::net::TcpListener as StdTcpListener;
@@ -138,6 +139,7 @@ struct LoadedModel {
     context_length: Option<u32>,
     n_threads: Option<u32>,
     load_settings: Option<ModelLoadSettings>,
+    reasoning: Option<ReasoningSupport>,
     child: Child,
     /// Held only for its effect: stops `child` if LLMeter dies without shutting down.
     _guard: ChildGuard,
@@ -246,6 +248,7 @@ impl ModelRuntime {
                         context_length: None,
                         n_threads: None,
                         load_settings: None,
+                        reasoning: None,
                         error: Some(format!(
                             "Loaded model process for '{model_name}' exited with {status}."
                         )),
@@ -263,6 +266,7 @@ impl ModelRuntime {
                     context_length: loaded.context_length,
                     n_threads: loaded.n_threads,
                     load_settings: loaded.load_settings.clone(),
+                    reasoning: loaded.reasoning.clone(),
                     error: None,
                 }),
                 Err(err) => statuses.push(LoadedModelStatus {
@@ -277,6 +281,7 @@ impl ModelRuntime {
                     context_length: loaded.context_length,
                     n_threads: loaded.n_threads,
                     load_settings: loaded.load_settings.clone(),
+                    reasoning: loaded.reasoning.clone(),
                     error: Some(err.to_string()),
                 }),
             }
@@ -303,6 +308,7 @@ impl ModelRuntime {
                 context_length: None,
                 n_threads: None,
                 load_settings: None,
+                reasoning: None,
                 error: None,
             });
         }
@@ -500,7 +506,19 @@ impl ModelRuntime {
     pub async fn prepare_chat_payload(&self, model_name: &str, payload: serde_json::Value) -> Result<serde_json::Value, String> {
         let inner = self.inner.lock().await;
         let loaded = inner.get(model_name).ok_or_else(|| format!("Model '{model_name}' is not loaded."))?;
-        crate::runtime_backend::prepare_payload(loaded.backend, payload, loaded.load_settings.as_ref())
+        crate::runtime_backend::prepare_payload(loaded.backend, payload, loaded.load_settings.as_ref(), loaded.reasoning.as_ref())
+    }
+
+    /// The chat template a llama-server process is using (`GET /props`).
+    async fn llama_chat_template(&self, port: u16) -> Option<String> {
+        let response = self.client
+            .get(format!("http://127.0.0.1:{port}/props"))
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .ok()?;
+        let props: serde_json::Value = response.json().await.ok()?;
+        props["chat_template"].as_str().map(str::to_string)
     }
 
     pub async fn embeddings_endpoint_for(&self, model_name: &str) -> Result<String, String> {
@@ -773,6 +791,14 @@ impl ModelRuntime {
             }
         }
 
+        // The model's chat template says which reasoning options it has.
+        let template = match backend {
+            RuntimeBackend::LlamaCpp => self.llama_chat_template(port).await,
+            RuntimeBackend::Mlx => crate::reasoning::mlx_chat_template(std::path::Path::new(&model.path)),
+            RuntimeBackend::MlxEmbeddings => None,
+        };
+        let reasoning = template.as_deref().and_then(crate::reasoning::detect);
+
         tracing::info!("[{}] model ready on port {}", runtime_name, port);
         self.push_log(format!("[{runtime_name}] Ready — model loaded on :{port}")).await;
         // llama.cpp serves `max_concurrency` requests at once (matching --parallel); mlx-lm one.
@@ -789,6 +815,7 @@ impl ModelRuntime {
                 context_length: effective_context_length,
                 n_threads,
                 load_settings,
+                reasoning,
                 child,
                 _guard: guard,
                 backend,

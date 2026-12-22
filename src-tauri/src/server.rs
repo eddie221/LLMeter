@@ -1998,6 +1998,7 @@ async fn anthropic_messages(
         repeat_penalty: None,
         presence_penalty: None,
         stop: None,
+        reasoning_effort: None,
         tools: payload
             .tools
             .as_deref()
@@ -2571,6 +2572,7 @@ async fn simple_chat(
         repeat_penalty: None,
         presence_penalty: None,
         stop: None,
+        reasoning_effort: None,
         tools: None,
         tool_choice: None,
     };

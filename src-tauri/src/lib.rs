@@ -8,6 +8,7 @@ mod inference;
 mod llama_bundle;
 mod model_runtime;
 mod mlx_env;
+mod reasoning;
 mod runtime_backend;
 mod server;
 mod skills;

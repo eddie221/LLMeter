@@ -180,6 +180,8 @@ pub struct LoadedModelStatus {
     pub context_length: Option<u32>,
     pub n_threads: Option<u32>,
     pub load_settings: Option<ModelLoadSettings>,
+    /// Reasoning options of the model's chat template. `None` = not a thinking model.
+    pub reasoning: Option<crate::reasoning::ReasoningSupport>,
     pub error: Option<String>,
 }
 
@@ -205,6 +207,9 @@ pub struct ModelLoadSettings {
     pub pooling: Option<String>,
     #[serde(default)]
     pub lifetime_secs: Option<u32>,
+    /// Reasoning effort for requests that do not set one. `None` = the model's own default.
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     // --- Acceleration (llama.cpp only; MLX ignores these) ---
     /// Flash attention: "auto" (llama.cpp default), "on" or "off".
     #[serde(default)]
@@ -256,6 +261,8 @@ pub struct InferenceParams {
     pub presence_penalty: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

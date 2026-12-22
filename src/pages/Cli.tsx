@@ -138,6 +138,7 @@ const CLI_GROUPS: CliGroup[] = [
           { flag: '--embeddings', description: 'Enable embeddings mode — exposes /v1/embeddings for this model' },
           { flag: '--pooling <s>', description: 'Embedding pooling strategy: none | mean | cls | last | rank' },
           { flag: '--lifetime <n>', description: 'Auto-eject after <n> minutes of inactivity' },
+          { flag: '--reasoning-effort <s>', description: 'Default thinking effort: none | minimal | low | medium | high | xhigh | max' },
         ],
         example: 'llmeter -u admin -p secret model load --name mistral-7b --ctx 4096 --threads 8 --temperature 0.7 --top-p 0.95 --repeat-penalty 1.1 --lifetime 30',
       },

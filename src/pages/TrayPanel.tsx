@@ -160,6 +160,7 @@ function describeSettings(s: ModelLoadSettings | null, draftName: string | null)
   if (s.top_p_enabled && s.top_p != null) out.push(`top-p ${s.top_p}`);
   if (s.min_p_enabled && s.min_p != null) out.push(`min-p ${s.min_p}`);
   if (s.repeat_penalty_enabled && s.repeat_penalty != null) out.push(`repeat ${s.repeat_penalty}`);
+  if (s.reasoning_effort) out.push(`reasoning ${s.reasoning_effort}`);
   if (s.flash_attention && s.flash_attention !== 'auto') out.push(`flash attn ${s.flash_attention}`);
   if (s.cache_reuse) out.push(`cache reuse ${s.cache_reuse}`);
   if (s.cache_type_k || s.cache_type_v) out.push(`KV ${s.cache_type_k ?? 'f16'}/${s.cache_type_v ?? 'f16'}`);

@@ -21,6 +21,10 @@ pub struct ChatCompletionRequest {
     pub presence_penalty: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<Vec<String>>,
+    /// none | minimal | low | medium | high | xhigh | max. Translated for each model in
+    /// `reasoning::apply`; the runtime never sees it as is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     /// OpenAI function schemas, forwarded to llama-server untouched. llama-server needs
     /// `--jinja` to parse the model's calls back out (see model_runtime spawn args).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -255,6 +259,9 @@ pub async fn run_chat_with(
     }
     if request.max_tokens == Some(0) {
         return Err("max_tokens must be greater than 0".into());
+    }
+    if let Some(effort) = &request.reasoning_effort {
+        crate::reasoning::validate(effort)?;
     }
 
     runtime.push_log(format!(
@@ -634,6 +641,13 @@ async fn run_anthropic_chat(
         if !stop.is_empty() {
             body["stop_sequences"] = serde_json::json!(stop);
         }
+    }
+    if let Some(effort) = request
+        .reasoning_effort
+        .as_deref()
+        .and_then(|effort| crate::reasoning::claude_effort(&request.model, effort))
+    {
+        body["output_config"] = serde_json::json!({ "effort": effort });
     }
 
     let t0 = std::time::Instant::now();

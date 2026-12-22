@@ -18,6 +18,7 @@ import type {
   ChatGroup,
   InferenceParams,
   LoadedModelStatus,
+  ReasoningEffort,
   SettingsRecord,
   SkillRecord,
   UserAccount,
@@ -29,6 +30,7 @@ import { ErrorCard } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { useIsCompact } from '../hooks/useIsCompact';
 import { formatBytes, downloadTextFile } from '../lib/format';
+import { REASONING_LABELS, reasoningOptions } from '../lib/reasoning';
 
 export type ChatMsgAttachment = { name: string; mime: string; size: number; kind: 'text' | 'image' | 'binary'; content: string };
 export type ChatMsgMeta = {
@@ -264,6 +266,8 @@ export function attachmentIconClass(file: { name?: string; mime?: string; kind?:
 }
 
 const SKILLS_STORAGE = 'llmeter.chat.skills';
+/** Reasoning effort picked per model; a model without an entry uses its default. */
+const EFFORT_STORAGE = 'llmeter.chat.reasoningEffort';
 
 /** The system-prompt section that carries the skills turned on for a chat. */
 function skillsPrompt(skills: SkillRecord[]): string {
@@ -342,7 +346,9 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
   const [selectedModel, setSelectedModel] = useState('');
   useEffect(() => { if (requestedModel) setSelectedModel(requestedModel); }, [requestedModel]);
   const [inferParams, setInferParams] = useState<InferenceParams>({});
-  const [thinkEnabled, setThinkEnabled] = useState(false);
+  const [effortByModel, setEffortByModel] = useState<Record<string, ReasoningEffort>>(() => {
+    try { return JSON.parse(localStorage.getItem(EFFORT_STORAGE) ?? '{}'); } catch { return {}; }
+  });
   const skillList = useAsyncData<SkillRecord[]>(() => invoke('list_skills'), []);
   const [selectedSkills, setSelectedSkills] = useState<string[]>(() => {
     try { return JSON.parse(localStorage.getItem(SKILLS_STORAGE) ?? '[]'); } catch { return []; }
@@ -377,7 +383,16 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
   const contextWindow = activeLoadedStatus?.context_length ?? 4096;
   const estimatedTokens = messages.reduce((sum, m) => sum + Math.ceil(m.content.length / 4), 0);
   const visionCapable = modelSupportsImages(model, loadedStatus.data ?? []);
-  const thinkingCapable = model.startsWith('claude-') || Boolean(activeLoadedStatus?.model_type?.includes('reasoning'));
+  const effortOptions = reasoningOptions(model, activeLoadedStatus);
+  // Undefined = leave it to the model (or its load setting).
+  const effort = effortOptions.find(option => option.value === effortByModel[model]);
+  const loadEffort = activeLoadedStatus?.load_settings?.reasoning_effort;
+  const pickEffort = (value: ReasoningEffort | null) => setEffortByModel(prev => {
+    const { [model]: _, ...next } = prev;
+    if (value) next[model] = value;
+    try { localStorage.setItem(EFFORT_STORAGE, JSON.stringify(next)); } catch { /* storage unavailable */ }
+    return next;
+  });
   const sessionAgeLabel = (session: ChatSession) => {
     const diff = Math.max(0, Date.now() - session.updatedAt);
     const day = 24 * 60 * 60 * 1000;
@@ -829,6 +844,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
       { role: 'user', content: chatPromptContent(input, attachmentsAtSend) },
     ]);
     const skillsAtSend = activeSkills;
+    const params: InferenceParams = { ...inferParams, reasoning_effort: effort?.value ?? inferParams.reasoning_effort };
     const systemText = [systemPrompt.trim(), skillsPrompt(skillsAtSend)].filter(Boolean).join('\n\n');
     const fullMessages: ChatRequestMessage[] = systemText
       ? [{ role: 'system', content: systemText }, ...requestHistory]
@@ -844,7 +860,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
       setStreamingText(prev => prev + event.payload.delta);
     });
     try {
-      const raw = await invoke<{ text: string; output_tokens: number; input_tokens: number; time_ms: number; tokens_per_second?: number | null; cached_tokens?: number | null; finish_reason?: string }>('chat', { model: modelAtSend, messages: fullMessages, params: Object.keys(inferParams).length > 0 ? inferParams : null, userId: currentUser.id, requestId });
+      const raw = await invoke<{ text: string; output_tokens: number; input_tokens: number; time_ms: number; tokens_per_second?: number | null; cached_tokens?: number | null; finish_reason?: string }>('chat', { model: modelAtSend, messages: fullMessages, params, userId: currentUser.id, requestId });
       const assistantMsg: ChatMsg = {
         role: 'assistant',
         content: raw.text,
@@ -1174,11 +1190,26 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                       ))}
                   </Menu.Dropdown>
                 </Menu>
-                {thinkingCapable && (
-                  <button type="button" className={`chatComposerToggle chatToggleThink${thinkEnabled ? ' active' : ''}`} aria-pressed={thinkEnabled} onClick={() => setThinkEnabled(v => !v)}>
-                    <Bi name="lightbulb" />
-                    Think
-                  </button>
+                {effortOptions.length > 0 && (
+                  <Menu position="top-start" shadow="xl" width={220} classNames={{ dropdown: 'chatSessionMenu' }}>
+                    <Menu.Target>
+                      <button type="button" className={`chatComposerToggle chatToggleThink${effort && effort.value !== 'none' ? ' active' : ''}`} title="Reasoning effort: how much the model thinks before it answers" disabled={loading}>
+                        <Bi name="lightbulb" />
+                        Think{effort ? ` · ${effort.label}` : ''}
+                      </button>
+                    </Menu.Target>
+                    <Menu.Dropdown>
+                      <Menu.Label>Reasoning effort</Menu.Label>
+                      <Menu.Item leftSection={<Bi name={effort ? 'circle' : 'check-circle-fill'} />} onClick={() => pickEffort(null)}>
+                        {loadEffort ? `Load setting (${REASONING_LABELS[loadEffort]})` : 'Model default'}
+                      </Menu.Item>
+                      {effortOptions.map(option => (
+                        <Menu.Item key={option.value} leftSection={<Bi name={option.value === effort?.value ? 'check-circle-fill' : 'circle'} />} onClick={() => pickEffort(option.value)}>
+                          {option.label}
+                        </Menu.Item>
+                      ))}
+                    </Menu.Dropdown>
+                  </Menu>
                 )}
                 {visionCapable && (
                   <button type="button" className={`chatComposerToggle chatToggleVision${pendingAttachments.some(a => a.kind === 'image') ? ' active' : ''}`} onClick={() => fileInputRef.current?.click()} disabled={loading}>
