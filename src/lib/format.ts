@@ -22,6 +22,11 @@ export function formatCost(value: number) {
   return `$${value.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 }
 
+/** Short form for chart axes. */
+export function formatCostAxis(value: number) {
+  return value === 0 ? '$0' : value >= 1000 ? `$${formatCompact(value)}` : formatCost(value);
+}
+
 export function shortDate(day: string) {
   const parts = day.split('-');
   return parts.length === 3 ? `${Number(parts[1])}/${Number(parts[2])}` : day;

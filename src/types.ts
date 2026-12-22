@@ -36,7 +36,9 @@ export type RequestStatusFilter = 'all' | 'ok' | 'error';
 export type UsageDetailFilter = { scope: DashboardScope; start_ts: number | null; end_ts: number | null; filter_user_id: number | null; models: string[]; search: string; request_model?: string | null; request_user_id?: number | null; request_endpoint?: string | null; request_status?: RequestStatusFilter | null };
 export type DashboardSummary = { request_count: number; input_tokens: number; output_tokens: number; model_usage: Array<{ model: string; requests: number; input_tokens: number; output_tokens: number }>; daily_usage: TokenUsagePoint[]; model_daily_usage: ModelDailyUsagePoint[]; cost: CostSummary };
 /** Logged tokens at the current model prices, in US dollars; `unpriced` models are not in the total. */
-export type CostSummary = { total: number; input: number; output: number; priced_requests: number; priced_models: number; unpriced: Array<{ model: string; tokens: number }>; daily: Array<{ day: string; cost: number }> };
+export type CostSummary = { total: number; input: number; output: number; priced_requests: number; priced_models: number; unpriced: Array<{ model: string; tokens: number }>; daily: Array<{ day: string; input: number; output: number; cost: number }>; models: ModelCost[]; model_daily: Array<{ day: string; model: string; cost: number }> };
+/** Costs mean nothing while `priced` is false. */
+export type ModelCost = { model: string; requests: number; priced: boolean; input: number; output: number };
 /** Prices are US dollars per million tokens; null means no price is set (0 means free). */
 export type ModelPriceRecord = { model: string; imported: boolean; requests: number; input_tokens: number; output_tokens: number; input_per_million: number | null; output_per_million: number | null; updated_at: number | null };
 export type DashboardScope = 'all' | 'mine';

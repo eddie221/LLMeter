@@ -4,7 +4,7 @@ use crate::auth::{
 };
 use crate::types::*;
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -1437,32 +1437,49 @@ fn model_prices(conn: &Connection) -> Result<HashMap<String, ModelPrice>, String
 /// counted as free.
 fn summarize_cost(usage: &[BillableUsage], prices: &HashMap<String, ModelPrice>) -> CostSummary {
     let mut summary = CostSummary::default();
-    let mut priced = BTreeSet::new();
+    let mut models: BTreeMap<&str, ModelCost> = BTreeMap::new();
     let mut unpriced: BTreeMap<&str, i64> = BTreeMap::new();
-    let mut daily: BTreeMap<&str, f64> = BTreeMap::new();
+    let mut daily: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
+    let mut model_daily: BTreeMap<(&str, &str), f64> = BTreeMap::new();
     for row in usage {
-        let model = price_key(&row.model);
-        let Some(price) = prices.get(model) else {
-            *unpriced.entry(model).or_default() += row.input_tokens + row.output_tokens;
+        let name = price_key(&row.model);
+        let model = models.entry(name).or_insert_with(|| ModelCost { model: name.into(), ..Default::default() });
+        model.requests += row.requests;
+        let Some(price) = prices.get(name) else {
+            *unpriced.entry(name).or_default() += row.input_tokens + row.output_tokens;
             continue;
         };
         let input = row.input_tokens as f64 * price.input_per_million / 1e6;
         let output = row.output_tokens as f64 * price.output_per_million / 1e6;
+        model.priced = true;
+        model.input += input;
+        model.output += output;
         summary.input += input;
         summary.output += output;
         summary.priced_requests += row.requests;
-        priced.insert(model);
-        *daily.entry(&row.day).or_default() += input + output;
+        let day = daily.entry(&row.day).or_default();
+        day.0 += input;
+        day.1 += output;
+        *model_daily.entry((&row.day, name)).or_default() += input + output;
     }
     summary.total = summary.input + summary.output;
-    summary.priced_models = priced.len() as i64;
     summary.unpriced = unpriced
         .into_iter()
         .filter(|(_, tokens)| *tokens > 0)
         .map(|(model, tokens)| UnpricedUsage { model: model.into(), tokens })
         .collect();
     summary.unpriced.sort_by(|a, b| b.tokens.cmp(&a.tokens));
-    summary.daily = daily.into_iter().map(|(day, cost)| DailyCost { day: day.into(), cost }).collect();
+    summary.daily = daily
+        .into_iter()
+        .map(|(day, (input, output))| DailyCost { day: day.into(), input, output, cost: input + output })
+        .collect();
+    summary.model_daily = model_daily
+        .into_iter()
+        .map(|((day, model), cost)| ModelDailyCost { day: day.into(), model: model.into(), cost })
+        .collect();
+    summary.models = models.into_values().collect();
+    summary.priced_models = summary.models.iter().filter(|m| m.priced).count() as i64;
+    summary.models.sort_by(|a, b| b.priced.cmp(&a.priced).then((b.input + b.output).total_cmp(&(a.input + a.output))));
     summary
 }
 
@@ -2197,6 +2214,12 @@ mod usage_detail_tests {
         assert!((summary.total - 2.2).abs() < 1e-9);
         assert_eq!((summary.priced_requests, summary.priced_models, summary.daily.len()), (3, 1, 2));
         assert_eq!(summary.unpriced.iter().map(|u| (u.model.as_str(), u.tokens)).collect::<Vec<_>>(), [("beta", 15)]);
+        // The per-model and per-day figures add up to the same total.
+        assert_eq!(summary.models.iter().map(|m| (m.model.as_str(), m.requests, m.priced)).collect::<Vec<_>>(), [("alpha", 3, true), ("beta", 1, false)]);
+        assert!((summary.models[0].input + summary.models[0].output - 2.2).abs() < 1e-9);
+        assert!((summary.daily.iter().map(|d| d.input + d.output).sum::<f64>() - 2.2).abs() < 1e-9);
+        assert_eq!(summary.model_daily.len(), 2);
+        assert!((summary.model_daily.iter().map(|d| d.cost).sum::<f64>() - 2.2).abs() < 1e-9);
 
         // 0 is a real price; half a price or a negative one is refused.
         price("beta", Some(0.0), Some(0.0)).unwrap();

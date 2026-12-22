@@ -402,6 +402,26 @@ pub struct CostSummary {
     /// Models with tokens in range but no price; their tokens are not in the total.
     pub unpriced: Vec<UnpricedUsage>,
     pub daily: Vec<DailyCost>,
+    /// Every model with answered requests in range, highest cost first, unpriced ones last.
+    pub models: Vec<ModelCost>,
+    pub model_daily: Vec<ModelDailyCost>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ModelCost {
+    pub model: String,
+    pub requests: i64,
+    /// False when the model has no price; its costs are then meaningless zeros.
+    pub priced: bool,
+    pub input: f64,
+    pub output: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelDailyCost {
+    pub day: String,
+    pub model: String,
+    pub cost: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -413,6 +433,8 @@ pub struct UnpricedUsage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DailyCost {
     pub day: String,
+    pub input: f64,
+    pub output: f64,
     pub cost: f64,
 }
 
