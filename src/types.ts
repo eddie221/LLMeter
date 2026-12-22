@@ -1,4 +1,4 @@
-export type Page = 'dashboard' | 'chat' | 'models' | 'logs' | 'queue' | 'skills' | 'admin' | 'profile' | 'settings' | 'cli';
+export type Page = 'dashboard' | 'chat' | 'models' | 'logs' | 'queue' | 'skills' | 'admin' | 'pricing' | 'profile' | 'settings' | 'cli';
 export type UserAccount = { id: number; uid: string; username: string; display_name: string; role: 'admin' | 'user'; enabled: boolean; created_at: number; must_change_password?: boolean };
 export type TemporaryPassword = { password: string; expires_at: number };
 export type RecoveryCodeStatus = { remaining: number; total: number; generated_at: number | null };
@@ -30,7 +30,11 @@ export type UsageDetailRequest = { id: number; created_at: number; model: string
 export type UsageDetail = { request_count: number; input_tokens: number; output_tokens: number; error_count: number; avg_tokens_per_second: number | null; available_models: string[]; model_usage: UsageDetailModel[]; daily_usage: TokenUsagePoint[]; requests: UsageDetailRequest[]; request_match_count: number; request_users: Array<{ id: number; name: string }>; request_endpoints: string[] };
 export type RequestStatusFilter = 'all' | 'ok' | 'error';
 export type UsageDetailFilter = { scope: DashboardScope; start_ts: number | null; end_ts: number | null; filter_user_id: number | null; models: string[]; search: string; request_model?: string | null; request_user_id?: number | null; request_endpoint?: string | null; request_status?: RequestStatusFilter | null };
-export type DashboardSummary = { request_count: number; input_tokens: number; output_tokens: number; model_usage: Array<{ model: string; requests: number; input_tokens: number; output_tokens: number }>; daily_usage: TokenUsagePoint[]; model_daily_usage: ModelDailyUsagePoint[] };
+export type DashboardSummary = { request_count: number; input_tokens: number; output_tokens: number; model_usage: Array<{ model: string; requests: number; input_tokens: number; output_tokens: number }>; daily_usage: TokenUsagePoint[]; model_daily_usage: ModelDailyUsagePoint[]; cost: CostSummary };
+/** Logged tokens at the current model prices, in US dollars; `unpriced` models are not in the total. */
+export type CostSummary = { total: number; input: number; output: number; priced_requests: number; priced_models: number; unpriced: Array<{ model: string; tokens: number }>; daily: Array<{ day: string; cost: number }> };
+/** Prices are US dollars per million tokens; null means no price is set (0 means free). */
+export type ModelPriceRecord = { model: string; imported: boolean; requests: number; input_tokens: number; output_tokens: number; input_per_million: number | null; output_per_million: number | null; updated_at: number | null };
 export type DashboardScope = 'all' | 'mine';
 export type TimeRange = 'all' | 'today' | '7d' | '30d' | 'custom';
 export type HuggingFaceModel = { id?: string; modelId?: string; author?: string; downloads?: number; likes?: number; tags?: string[]; pipeline_tag?: string; config?: Record<string, unknown>; cardData?: Record<string, unknown>; siblings?: HuggingFaceFile[]; lastModified?: string; gguf?: { total?: number; context_length?: number; architecture?: string }; safetensors?: { total?: number } };

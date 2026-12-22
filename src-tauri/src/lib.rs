@@ -1786,6 +1786,19 @@ fn delete_skill(state: State<'_, AppState>, id: i64, requester_role: String) -> 
 }
 
 #[tauri::command]
+fn list_model_prices(state: State<'_, AppState>, requester_role: String) -> Result<Vec<ModelPriceRecord>, String> {
+    require_admin(&requester_role)?;
+    state.db.list_model_prices()
+}
+
+#[tauri::command]
+#[tracing::instrument(skip_all, fields(model = %input.model), err)]
+fn set_model_price(state: State<'_, AppState>, input: SetModelPriceRequest, requester_role: String) -> Result<(), String> {
+    require_admin(&requester_role)?;
+    state.db.set_model_price(input)
+}
+
+#[tauri::command]
 #[tracing::instrument(skip_all, fields(requester_user_id, scope = ?scope))]
 fn dashboard(
     state: State<'_, AppState>,
@@ -2010,6 +2023,8 @@ pub fn run() {
             list_logs,
             queue_status,
             dashboard,
+            list_model_prices,
+            set_model_price,
             usage_detail,
             chat,
             get_system_memory,

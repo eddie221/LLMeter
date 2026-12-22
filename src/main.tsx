@@ -37,6 +37,7 @@ import { QueuePage } from './pages/Queue';
 import { ModelsPage } from './pages/Models';
 import { AdminPage } from './pages/Admin';
 import { CliPage } from './pages/Cli';
+import { PricingPage } from './pages/Pricing';
 import { ProfilePage } from './pages/Profile';
 import { ApplicationSettingsPage } from './pages/Settings';
 import { SkillsPage } from './pages/Skills';
@@ -50,6 +51,7 @@ const navPageIcons: Record<Page, string> = {
   queue: 'bi-hourglass-split',
   skills: 'bi-journal-text',
   admin: 'bi-people',
+  pricing: 'bi-currency-dollar',
   cli: 'bi-book',
   profile: 'bi-person-circle',
   settings: 'bi-gear',
@@ -164,10 +166,10 @@ function RecoveryCodesPrompt({ currentUser, onSetUp }: { currentUser: UserAccoun
 }
 
 function Shell({ currentUser, page, setPage, onLogout, onUpdateUser, suppressRecoveryPrompt }: { currentUser: UserAccount; page: Page; setPage: (page: Page) => void; onLogout: () => void; onUpdateUser: (u: UserAccount) => void; suppressRecoveryPrompt: boolean }) {
-  // The browser UI is for using and viewing; user admin, the CLI guide and settings stay in the desktop app.
+  // The browser UI is for using and viewing; user admin, model pricing, the CLI guide and settings stay in the desktop app.
   const showAdminPages = currentUser.role === 'admin' && !isWeb;
   const useNavPages: Page[] = ['dashboard', 'chat', 'queue', 'logs'];
-  const manageNavPages: Page[] = ['models', 'skills', ...(showAdminPages ? ['admin' as Page, 'cli' as Page] : [])];
+  const manageNavPages: Page[] = ['models', 'skills', ...(showAdminPages ? ['admin' as Page, 'pricing' as Page, 'cli' as Page] : [])];
   const [collapsed, setCollapsed] = useState(false);
   // On narrow screens the sidebar becomes a slide-in drawer behind a top bar.
   const isCompact = useIsCompact();
@@ -271,6 +273,7 @@ function PageView({ page, currentUser, setPage, onUpdateUser, serverStatus, setS
   if (page === 'logs') return <LogsPage currentUser={currentUser} />;
   if (page === 'queue') return <QueuePage currentUser={currentUser} />;
   if (page === 'admin') return currentUser.role === 'admin' ? <AdminPage currentUser={currentUser} /> : <ErrorCard message="Admin access required." />;
+  if (page === 'pricing') return currentUser.role === 'admin' ? <PricingPage currentUser={currentUser} /> : <ErrorCard message="Admin access required." />;
   if (page === 'cli') return <CliPage />;
   if (page === 'skills') return <SkillsPage currentUser={currentUser} />;
   if (page === 'profile') return <ProfilePage currentUser={currentUser} onUpdateUser={onUpdateUser} />;

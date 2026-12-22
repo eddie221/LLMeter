@@ -1,6 +1,7 @@
 use crate::auth::{now_ts, token_estimate};
 use crate::db::{AuthContext, Db, SOURCE_WEB, WEB_SESSION_LABEL};
 use crate::inference::{
+    partial_output_tokens, thinking_delta,
     run_chat, run_chat_with, ChatCompletionRequest, ChatCompletionResponse, ChatMessage,
     ChatMessageContent,
 };
@@ -1599,8 +1600,10 @@ async fn openai_stream(
         let owner = TaskOwner::new(auth.user_id, auth.api_key_prefix.clone(), ENDPOINT);
         let sent = std::sync::atomic::AtomicBool::new(false);
         let partial = Mutex::new(String::new());
+        let thinking = Mutex::new(String::new());
         let chunk_tx = tx.clone();
         let on_chunk = |chunk: &serde_json::Value| {
+            thinking.lock().unwrap().push_str(thinking_delta(chunk));
             let usage_only = chunk["choices"].as_array().is_some_and(|c| c.is_empty());
             if usage_only && !include_usage {
                 return;
@@ -1649,7 +1652,7 @@ async fn openai_stream(
                 }
                 state.runtime.push_log(format!("< {} ERROR  {}", chat_error_status(&err).as_u16(), truncate(&err, 160))).await;
                 let output = std::mem::take(&mut *partial.lock().unwrap());
-                let output_tokens = token_estimate(&output);
+                let output_tokens = partial_output_tokens(&output, &thinking.lock().unwrap());
                 log_api_request(
                     &state.db, &auth, ENDPOINT, &model, input_text.clone(), output,
                     token_estimate(&input_text), output_tokens, chat_error_status(&err).as_u16() as i64, Some(err),
@@ -1658,7 +1661,7 @@ async fn openai_stream(
             None => {
                 state.runtime.push_log("< 499 client disconnected, generation stopped".into()).await;
                 let output = std::mem::take(&mut *partial.lock().unwrap());
-                let output_tokens = token_estimate(&output);
+                let output_tokens = partial_output_tokens(&output, &thinking.lock().unwrap());
                 log_api_request(
                     &state.db, &auth, ENDPOINT, &model, input_text.clone(), output,
                     token_estimate(&input_text), output_tokens, CLIENT_CLOSED_STATUS,
@@ -2401,6 +2404,7 @@ async fn anthropic_stream(
         let id = crate::auth::generate_secret("msg_");
         let text_open = AtomicBool::new(false);
         let partial = Mutex::new(String::new());
+        let thinking = Mutex::new(String::new());
         let delta_tx = tx.clone();
         let on_delta = |delta: &str| {
             partial.lock().unwrap().push_str(delta);
@@ -2413,8 +2417,9 @@ async fn anthropic_stream(
             events.push(anthropic_text_delta(0, delta));
             let _ = delta_tx.send(StreamMsg::Data(anthropic_sse(&events)));
         };
+        let on_chunk = |chunk: &serde_json::Value| thinking.lock().unwrap().push_str(thinking_delta(chunk));
         let outcome = tokio::select! {
-            result = run_chat_with(&state.db, &state.runtime, request, &owner, Some(&on_delta), None) => Some(result),
+            result = run_chat_with(&state.db, &state.runtime, request, &owner, Some(&on_delta), Some(&on_chunk)) => Some(result),
             _ = tx.closed() => None,
         };
         let started = text_open.load(Ordering::SeqCst);
@@ -2460,7 +2465,7 @@ async fn anthropic_stream(
                 }
                 state.runtime.push_log(format!("< {} ERROR  {}", chat_error_status(&err).as_u16(), truncate(&err, 160))).await;
                 let output = std::mem::take(&mut *partial.lock().unwrap());
-                let output_tokens = token_estimate(&output);
+                let output_tokens = partial_output_tokens(&output, &thinking.lock().unwrap());
                 log_api_request(
                     &state.db, &auth, ENDPOINT, &model, input_text.clone(), output,
                     token_estimate(&input_text), output_tokens, chat_error_status(&err).as_u16() as i64, Some(err),
@@ -2469,7 +2474,7 @@ async fn anthropic_stream(
             None => {
                 state.runtime.push_log("< 499 client disconnected, generation stopped".into()).await;
                 let output = std::mem::take(&mut *partial.lock().unwrap());
-                let output_tokens = token_estimate(&output);
+                let output_tokens = partial_output_tokens(&output, &thinking.lock().unwrap());
                 log_api_request(
                     &state.db, &auth, ENDPOINT, &model, input_text.clone(), output,
                     token_estimate(&input_text), output_tokens, CLIENT_CLOSED_STATUS,

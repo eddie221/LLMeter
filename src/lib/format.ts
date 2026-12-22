@@ -15,6 +15,13 @@ export function formatCompact(value: number) {
   return Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(value);
 }
 
+/** US dollars. Small amounts keep four decimals, since local models often cost fractions of a cent. */
+export function formatCost(value: number) {
+  if (value > 0 && value < 0.0001) return '<$0.0001';
+  const digits = value > 0 && value < 1 ? 4 : 2;
+  return `$${value.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+}
+
 export function shortDate(day: string) {
   const parts = day.split('-');
   return parts.length === 3 ? `${Number(parts[1])}/${Number(parts[2])}` : day;

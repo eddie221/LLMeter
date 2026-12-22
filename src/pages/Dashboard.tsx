@@ -15,6 +15,7 @@ import {
 import React, { useEffect, useMemo, useState } from 'react';
 
 import type {
+  CostSummary,
   DashboardScope,
   DashboardSummary,
   ModelDailyUsagePoint,
@@ -41,6 +42,7 @@ import {
   downloadTextFile,
   fillDailyUsageRange,
   formatCompact,
+  formatCost,
   getTimeWindow,
   rangeLabel,
   shortDate,
@@ -374,6 +376,16 @@ export function DonutCard({ title, subtitle, slices, unit = '', onOpen, onSelect
   );
 }
 
+function OdometerWheel({ digit }: { digit: string }) {
+  return (
+    <span className="odometerWheel" aria-hidden="true">
+      <span className="odometerStrip" style={{ transform: `translateY(-${Number(digit) * 10}%)` }}>
+        {Array.from({ length: 10 }, (_, n) => <span key={n}>{n}</span>)}
+      </span>
+    </span>
+  );
+}
+
 /** Mechanical-counter readout: one rolling wheel per digit, grouped in threes. */
 export function Odometer({ value, minDigits = 7 }: { value: number; minDigits?: number }) {
   const digits = String(Math.max(0, Math.round(value))).padStart(minDigits, '0').split('');
@@ -384,11 +396,7 @@ export function Odometer({ value, minDigits = 7 }: { value: number; minDigits?: 
         return (
           <React.Fragment key={index}>
             {index > 0 && fromRight % 3 === 0 ? <span className="odometerGap" /> : null}
-            <span className="odometerWheel" aria-hidden="true">
-              <span className="odometerStrip" style={{ transform: `translateY(-${Number(digit) * 10}%)` }}>
-                {Array.from({ length: 10 }, (_, n) => <span key={n}>{n}</span>)}
-              </span>
-            </span>
+            <OdometerWheel digit={digit} />
           </React.Fragment>
         );
       })}
@@ -396,10 +404,80 @@ export function Odometer({ value, minDigits = 7 }: { value: number; minDigits?: 
   );
 }
 
-export function MeterCard({ rangeText, total, readouts, inputShare, peak }: { rangeText: string; total: number; readouts: { label: string; value: string; unit?: string }[]; inputShare: number | null; peak: string | null }) {
+/** The same counter for US dollars: four decimals, or two from $1,000 up. */
+export function CostOdometer({ value }: { value: number }) {
+  const [whole, decimals] = value.toFixed(value < 1000 ? 4 : 2).split('.');
+  const digits = whole.padStart(3, '0').split('');
+  return (
+    <div className="odometer well compact" role="img" aria-label={`${formatCost(value)} US dollars`}>
+      <span className="odometerSymbol" aria-hidden="true">$</span>
+      {digits.map((digit, index) => (
+        <React.Fragment key={index - digits.length}>
+          {index > 0 && (digits.length - index) % 3 === 0 ? <span className="odometerGap" /> : null}
+          <OdometerWheel digit={digit} />
+        </React.Fragment>
+      ))}
+      <span className="odometerSymbol" aria-hidden="true">.</span>
+      {decimals.split('').map((digit, index) => <OdometerWheel key={index} digit={digit} />)}
+    </div>
+  );
+}
+
+export type MeterView = 'tokens' | 'cost';
+const meterViewOptions: { value: MeterView; label: string }[] = [{ value: 'tokens', label: 'Tokens' }, { value: 'cost', label: 'Cost' }];
+type MeterReadout = { label: string; value: string; unit?: string };
+
+export function MeterCard({ rangeText, total, readouts, inputShare, peak, cost, activeDays }: { rangeText: string; total: number; readouts: MeterReadout[]; inputShare: number | null; peak: string | null; cost: CostSummary | null; activeDays: number }) {
+  const [view, setView] = useState<MeterView>('tokens');
+  const header = (title: string) => (
+    <div className="meterHeader">
+      <Text component="h2" className="lbl cardTitle">{title} · {rangeText}</Text>
+      <Segmented<MeterView> label="Show tokens or cost" options={meterViewOptions} value={view} onSelect={setView} />
+    </div>
+  );
+  if (view === 'cost') {
+    const unpriced = cost?.unpriced ?? [];
+    const unpricedTokens = unpriced.reduce((sum, item) => sum + item.tokens, 0);
+    const pricedModels = cost?.priced_models ?? 0;
+    // Nothing in range has a price: say so instead of showing $0.
+    const noPrices = pricedModels === 0 && unpriced.length > 0;
+    const money = (value: number) => (noPrices ? '—' : formatCost(value));
+    const totalCost = cost?.total ?? 0;
+    const share = totalCost > 0 ? Math.round(((cost?.input ?? 0) / totalCost) * 100) : null;
+    const peakCost = (cost?.daily ?? []).reduce<{ day: string; cost: number } | null>((best, p) => (p.cost > (best?.cost ?? 0) ? p : best), null);
+    const costReadouts: MeterReadout[] = [
+      { label: 'Input cost', value: money(cost?.input ?? 0) },
+      { label: 'Output cost', value: money(cost?.output ?? 0) },
+      { label: 'Priced requests', value: (cost?.priced_requests ?? 0).toLocaleString() },
+      { label: 'Per request', value: cost?.priced_requests ? formatCost(totalCost / cost.priced_requests) : '—' },
+      { label: 'Priced models', value: `${pricedModels} / ${pricedModels + unpriced.length}` },
+      { label: 'Active days', value: String(activeDays) },
+    ];
+    return (
+      <Card withBorder className="meterCard">
+        {header('Total cost')}
+        <div className="meterBody">
+          {noPrices ? <div className="odometer well meterNoPrice">No prices set</div> : <CostOdometer value={totalCost} />}
+          <div className="meterReadouts">
+            {costReadouts.map((item) => <div key={item.label} className="meterReadout"><span className="lbl">{item.label}</span><b className="num">{item.value}</b></div>)}
+          </div>
+        </div>
+        {unpriced.length > 0 ? (
+          <div className="meterUnpriced" title={unpriced.map(item => `${item.model}: ${item.tokens.toLocaleString()} tokens`).join('\n')}>
+            <Bi name="exclamation-triangle" />
+            <span>Not in the total: {formatCompact(unpricedTokens)} tokens from {unpriced.length === 1 ? '1 model' : `${unpriced.length} models`} without a price ({unpriced.slice(0, 3).map(item => item.model).join(', ')}{unpriced.length > 3 ? `, +${unpriced.length - 3} more` : ''}).</span>
+          </div>
+        ) : null}
+        <div className="meterCaption">
+          <span>{share === null ? 'USD at current model prices' : `Input ${share}% · Output ${100 - share}% · USD at current model prices`}</span>
+          {peakCost ? <span>Peak day {shortDate(peakCost.day)} · {formatCost(peakCost.cost)}</span> : null}
+        </div>
+      </Card>
+    );
+  }
   return (
     <Card withBorder className="meterCard">
-      <Text component="h2" className="lbl cardTitle">Total tokens · {rangeText}</Text>
+      {header('Total tokens')}
       <div className="meterBody">
         <Odometer value={total} />
         <div className="meterReadouts">
@@ -551,13 +629,14 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
     { label: 'Output', value: data?.output_tokens ?? 0, color: 'var(--cyan)' },
   ].filter(slice => slice.value > 0);
   const peakDay = displayDailyUsage.reduce<{ day: string; total_tokens: number } | null>((best, p) => (!best || p.total_tokens > best.total_tokens ? p : best), null);
+  const activeDays = displayDailyUsage.filter(p => p.requests > 0).length;
   const readouts = [
     { label: 'Input', value: formatCompact(data?.input_tokens ?? 0) },
     { label: 'Output', value: formatCompact(data?.output_tokens ?? 0) },
     { label: 'Requests', value: (data?.request_count ?? 0).toLocaleString() },
     { label: 'Per request', value: data?.request_count ? formatCompact(Math.round(totalTokens / data.request_count)) : '—', unit: data?.request_count ? 'tok' : undefined },
     { label: 'Models', value: String(modelUsage.length) },
-    { label: 'Active days', value: String(displayDailyUsage.filter(p => p.requests > 0).length) },
+    { label: 'Active days', value: String(activeDays) },
   ];
   const queue = useAsyncData<QueueSnapshot>(
     () => invoke('queue_status', { requesterUserId: currentUser.id, requesterRole: currentUser.role, scope: 'mine' }),
@@ -648,7 +727,7 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
       />
     </Modal>
     <div className="overviewHero">
-      <MeterCard rangeText={rangeText} total={totalTokens} readouts={readouts} inputShare={totalTokens > 0 ? (data?.input_tokens ?? 0) / totalTokens : null} peak={peakDay && peakDay.total_tokens > 0 ? `${shortDate(peakDay.day)} · ${formatCompact(peakDay.total_tokens)} tokens` : null} />
+      <MeterCard cost={data?.cost ?? null} activeDays={activeDays} rangeText={rangeText} total={totalTokens} readouts={readouts} inputShare={totalTokens > 0 ? (data?.input_tokens ?? 0) / totalTokens : null} peak={peakDay && peakDay.total_tokens > 0 ? `${shortDate(peakDay.day)} · ${formatCompact(peakDay.total_tokens)} tokens` : null} />
       <LoadedModelsCard models={queue.data?.models ?? null} />
     </div>
     <SimpleGrid className="metricRail" cols={{ base: 1, sm: 3 }}>

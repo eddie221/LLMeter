@@ -17,6 +17,7 @@ export const pageLabels: Array<[Page, string]> = [
   ['queue', 'Queue'],
   ['skills', 'Skills'],
   ['admin', 'Users & keys'],
+  ['pricing', 'Model pricing'],
   ['cli', 'CLI'],
   ['profile', 'Profile'],
   ['settings', 'Settings'],
