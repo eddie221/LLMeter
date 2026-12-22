@@ -6,6 +6,7 @@ mod db;
 mod hardware;
 mod inference;
 mod llama_bundle;
+mod model_info;
 mod model_runtime;
 mod mlx_env;
 mod reasoning;

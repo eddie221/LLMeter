@@ -22,6 +22,16 @@ pub struct ReasoningSupport {
     pub toggle: Option<String>,
 }
 
+impl ReasoningSupport {
+    /// The effort this model really runs with when asked for `effort`.
+    pub fn effective(&self, effort: &str) -> Option<String> {
+        if self.levels.is_empty() || (effort == NONE && self.toggle.is_some()) {
+            return Some(effort.to_string());
+        }
+        nearest(effort, &self.levels)
+    }
+}
+
 pub fn validate(effort: &str) -> Result<(), String> {
     if effort == NONE || LEVELS.contains(&effort) {
         return Ok(());

@@ -18,7 +18,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use reqwest;
 use std::fs;
@@ -1215,6 +1215,17 @@ async fn web_admin_delete_api_key(
     }
 }
 
+/// One entry of `GET /v1/models`: OpenAI's four fields, then LLMeter's own.
+#[derive(Debug, Serialize)]
+struct OpenAiModel<'a> {
+    id: String,
+    object: &'static str,
+    created: i64,
+    owned_by: &'static str,
+    #[serde(flatten)]
+    info: Option<&'a crate::model_info::ModelInfo>,
+}
+
 async fn list_models(State(state): State<ApiState>, headers: HeaderMap) -> Response {
     if let Err(resp) = require_api_server_running(&state.server) {
         return resp;
@@ -1226,6 +1237,7 @@ async fn list_models(State(state): State<ApiState>, headers: HeaderMap) -> Respo
                 auth.api_key_prefix
             )).await;
             let loaded = state.runtime.statuses().await;
+            let infos = state.runtime.model_infos().await;
             let mut models = Vec::new();
             for status in loaded.into_iter().filter(|status| status.loaded) {
                 let Some(name) = status.model_name else {
@@ -1251,12 +1263,13 @@ async fn list_models(State(state): State<ApiState>, headers: HeaderMap) -> Respo
             )).await;
             Json(json!({
                 "object": "list",
-                "data": models.into_iter().map(|model| json!({
-                    "id": model.name,
-                    "object": "model",
-                    "created": model.created_at,
-                    "owned_by": "local"
-                })).collect::<Vec<_>>()
+                "data": models.into_iter().map(|model| OpenAiModel {
+                    info: infos.get(&model.name),
+                    id: model.name,
+                    object: "model",
+                    created: model.created_at,
+                    owned_by: "local",
+                }).collect::<Vec<_>>()
             }))
             .into_response()
         }
