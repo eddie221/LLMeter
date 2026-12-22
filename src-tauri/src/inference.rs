@@ -36,6 +36,9 @@ pub struct ChatCompletionRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: String,
+    /// Null or missing reads as empty text: OpenAI allows it on assistant turns, and mlx-lm
+    /// answers `null` when the model wrote no text.
+    #[serde(default, deserialize_with = "null_as_empty_content")]
     pub content: ChatMessageContent,
     /// Set on an assistant turn that called tools.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,6 +79,16 @@ pub struct ChatContentPart {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatImageUrl {
     pub url: String,
+}
+
+impl Default for ChatMessageContent {
+    fn default() -> Self {
+        Self::Text(String::new())
+    }
+}
+
+fn null_as_empty_content<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<ChatMessageContent, D::Error> {
+    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
 }
 
 impl ChatMessageContent {
@@ -219,6 +232,29 @@ pub async fn run_chat_streaming(
 /// tool-call and reasoning deltas reach the client unchanged.
 pub type ChunkCallback<'a> = &'a (dyn Fn(&serde_json::Value) + Send + Sync);
 
+fn validate_messages(messages: &[ChatMessage]) -> Result<(), String> {
+    if messages.is_empty() {
+        return Err("messages must contain at least one item".into());
+    }
+    for (index, message) in messages.iter().enumerate() {
+        match message.role.as_str() {
+            "system" | "user" | "assistant" | "tool" => {}
+            _ => {
+                return Err(format!(
+                    "messages[{index}].role must be one of system, user, assistant, or tool"
+                ))
+            }
+        }
+        // An assistant turn may be an earlier empty reply or only call tools, and a tool
+        // result may legitimately be empty; none is a malformed request.
+        let may_be_empty = matches!(message.role.as_str(), "assistant" | "tool");
+        if message.content.is_effectively_empty() && !may_be_empty {
+            return Err(format!("messages[{index}].content must not be empty"));
+        }
+    }
+    Ok(())
+}
+
 /// Like `run_chat_streaming`, but forwards raw stream chunks to `on_chunk` as well.
 /// Remote (Claude) models are not streamed and call neither callback.
 pub async fn run_chat_with(
@@ -233,25 +269,7 @@ pub async fn run_chat_with(
     if request.model.trim().is_empty() {
         return Err("model is required".into());
     }
-    if request.messages.is_empty() {
-        return Err("messages must contain at least one item".into());
-    }
-    for (index, message) in request.messages.iter().enumerate() {
-        match message.role.as_str() {
-            "system" | "user" | "assistant" | "tool" => {}
-            _ => {
-                return Err(format!(
-                    "messages[{index}].role must be one of system, user, assistant, or tool"
-                ))
-            }
-        }
-        // An assistant turn that only calls tools carries no text, and a tool result may
-        // legitimately be empty; neither is a malformed request.
-        let carries_tool_data = message.tool_calls.is_some() || message.role == "tool";
-        if message.content.is_effectively_empty() && !carries_tool_data {
-            return Err(format!("messages[{index}].content must not be empty"));
-        }
-    }
+    validate_messages(&request.messages)?;
     if let Some(temperature) = request.temperature {
         if !(0.0..=2.0).contains(&temperature) {
             return Err("temperature must be between 0 and 2".into());
@@ -588,6 +606,17 @@ fn content_to_anthropic(content: &ChatMessageContent) -> serde_json::Value {
     }
 }
 
+/// The conversation for Anthropic's `messages`; system turns go in its top-level field.
+/// Empty assistant turns are left out because Anthropic refuses them.
+fn anthropic_messages(messages: &[ChatMessage]) -> Vec<serde_json::Value> {
+    messages
+        .iter()
+        .filter(|m| m.role != "system")
+        .filter(|m| m.role != "assistant" || !m.content.is_effectively_empty())
+        .map(|m| serde_json::json!({ "role": m.role, "content": content_to_anthropic(&m.content) }))
+        .collect()
+}
+
 #[tracing::instrument(skip_all, fields(model = %request.model, num_messages = request.messages.len()), err)]
 async fn run_anthropic_chat(
     db: &Db,
@@ -613,12 +642,7 @@ async fn run_anthropic_chat(
         .join("\n")
         .pipe_some();
 
-    let messages: Vec<serde_json::Value> = request
-        .messages
-        .iter()
-        .filter(|m| m.role != "system")
-        .map(|m| serde_json::json!({ "role": m.role, "content": content_to_anthropic(&m.content) }))
-        .collect();
+    let messages = anthropic_messages(&request.messages);
 
     let mut body = serde_json::json!({
         "model": request.model,
@@ -792,5 +816,60 @@ mod tests {
         assert_eq!(calls[0]["function"]["name"], "get_weather");
         assert_eq!(calls[0]["function"]["arguments"], "{\"city\":\"Taipei\"}");
         assert_eq!(calls[1]["function"]["name"], "now");
+    }
+
+    fn message(value: serde_json::Value) -> ChatMessage {
+        serde_json::from_value(value).unwrap()
+    }
+
+    /// mlx-lm answers `"content": null` when the model wrote no text, e.g. when thinking used
+    /// up max_tokens or the reply only calls tools.
+    #[test]
+    fn runtime_reply_without_text_is_an_empty_reply_not_an_error() {
+        for message in [
+            serde_json::json!({"role":"assistant","content":null,"reasoning":"let me think"}),
+            serde_json::json!({"role":"assistant"}),
+        ] {
+            let body = serde_json::json!({
+                "id":"chatcmpl-1","object":"chat.completion","created":1,"model":"m",
+                "choices":[{"index":0,"message":message,"finish_reason":"length"}],
+                "usage":{"prompt_tokens":3,"completion_tokens":5,"total_tokens":8}
+            })
+            .to_string();
+            let parsed: ChatCompletionResponse = serde_json::from_str(&body).unwrap();
+            assert_eq!(parsed.choices[0].message.content.to_log_text(), "");
+            // Clients get a string, as they do when a streamed reply is empty.
+            assert_eq!(serde_json::to_value(&parsed).unwrap()["choices"][0]["message"]["content"], "");
+        }
+    }
+
+    #[test]
+    fn history_may_hold_empty_assistant_turns_but_not_empty_user_turns() {
+        let user = message(serde_json::json!({"role":"user","content":"hi"}));
+        for content in [serde_json::json!(""), serde_json::json!(null), serde_json::json!([])] {
+            let empty = |role: &str| message(serde_json::json!({"role":role,"content":content}));
+            assert!(validate_messages(&[user.clone(), empty("assistant"), user.clone()]).is_ok());
+            assert!(validate_messages(&[empty("tool")]).is_ok());
+            assert_eq!(
+                validate_messages(&[user.clone(), empty("user")]).unwrap_err(),
+                "messages[1].content must not be empty"
+            );
+            assert!(validate_messages(&[empty("system")]).is_err());
+        }
+    }
+
+    /// Anthropic refuses empty turns, so they are left out of requests to Claude models.
+    #[test]
+    fn claude_requests_leave_out_empty_assistant_turns() {
+        let sent = anthropic_messages(&[
+            message(serde_json::json!({"role":"system","content":"be brief"})),
+            message(serde_json::json!({"role":"user","content":"hi"})),
+            message(serde_json::json!({"role":"assistant","content":null})),
+            message(serde_json::json!({"role":"user","content":"again"})),
+        ]);
+        assert_eq!(sent, vec![
+            serde_json::json!({"role":"user","content":"hi"}),
+            serde_json::json!({"role":"user","content":"again"}),
+        ]);
     }
 }
