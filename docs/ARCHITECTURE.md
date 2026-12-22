@@ -39,6 +39,10 @@ SQLite is stored under the Tauri app data directory as `llmeter.sqlite`. First l
 
 A streaming request that fails before generating (unknown model, bad parameters, full queue) gets a normal JSON error and status code. If the client disconnects mid-stream, generation stops and the request is logged with status 499.
 
+### Reasoning effort
+
+`POST /v1/chat/completions` takes `reasoning_effort` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). When a model loads, `reasoning::detect` reads its chat template (llama-server `GET /props`, or the MLX folder's template file) for the levels it accepts and the variable that switches thinking off; the result is `LoadedModelStatus.reasoning`. `runtime_backend::prepare_payload` then replaces the field with `chat_template_kwargs`, moved to the nearest level the model has. Order of precedence: the request, the model's `reasoning_effort` load setting, the template's own default. Models without reasoning options ignore it. `/v1/messages` and `/api/v1/chat` have no field for it and use the load setting.
+
 ### Request queue limits
 
 Each loaded model runs `max_concurrency` requests at once; the rest wait in order. Settings → Runtime caps the wait: `max_queue_length` (default 32, 0 = no limit) refuses further requests with **429**, and `queue_timeout_secs` (default 600, 0 = no limit) fails a request that waited too long with **503**. Both apply to chat and embeddings.

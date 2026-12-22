@@ -1,6 +1,7 @@
 import { Checkbox, NumberInput, Select, Text } from '@mantine/core';
 
-import type { ModelLoadSettings, ModelRecord } from '../types';
+import { allReasoningOptions } from '../lib/reasoning';
+import type { ModelLoadSettings, ModelRecord, ReasoningEffort } from '../types';
 
 const kvTypes = [
   { value: 'f16', label: 'f16 (default, full precision)' },
@@ -100,7 +101,29 @@ export function AccelerationFields({
   );
 }
 
-const accelerationKeys = ['flash_attention', 'cache_reuse', 'cache_type_k', 'cache_type_v', 'draft_model_id', 'draft_max', 'cache_ttl_secs', 'cache_ram_mib'] as const;
+/** Default reasoning effort for a thinking model (GGUF or MLX). */
+export function ReasoningEffortField({ settings, onChange, disabled, size }: {
+  settings: ModelLoadSettings;
+  onChange: (settings: ModelLoadSettings) => void;
+  disabled: boolean;
+  size?: 'xs';
+}) {
+  return (
+    <Select
+      size={size}
+      label="Reasoning effort"
+      description="How much a thinking model thinks when a request does not say. A level the model lacks becomes its nearest one; other models ignore this."
+      data={[{ value: 'default', label: 'Model default' }, ...allReasoningOptions]}
+      value={settings.reasoning_effort ?? 'default'}
+      onChange={(v) => onChange({ ...settings, reasoning_effort: !v || v === 'default' ? null : v as ReasoningEffort })}
+      allowDeselect={false}
+      disabled={disabled}
+    />
+  );
+}
+
+/** Load options remembered per model: acceleration plus reasoning effort. */
+const accelerationKeys = ['flash_attention', 'cache_reuse', 'cache_type_k', 'cache_type_v', 'draft_model_id', 'draft_max', 'cache_ttl_secs', 'cache_ram_mib', 'reasoning_effort'] as const;
 type Acceleration = Pick<ModelLoadSettings, typeof accelerationKeys[number]>;
 const storageKey = (modelId: number) => `llmeter.acceleration.${modelId}`;
 

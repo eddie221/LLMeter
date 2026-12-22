@@ -318,10 +318,12 @@ pub fn prepare_payload(
     backend: RuntimeBackend,
     mut payload: serde_json::Value,
     settings: Option<&ModelLoadSettings>,
+    reasoning: Option<&crate::reasoning::ReasoningSupport>,
 ) -> Result<serde_json::Value, String> {
     if backend == RuntimeBackend::MlxEmbeddings {
         return Err("This is an embedding model. Use /v1/embeddings; it cannot chat.".into());
     }
+    crate::reasoning::apply(&mut payload, settings.and_then(|s| s.reasoning_effort.as_deref()), reasoning);
     if backend == RuntimeBackend::LlamaCpp {
         return Ok(payload);
     }
@@ -404,10 +406,10 @@ mod tests {
         let request = json!({"model":"my-model:2", "temperature":null, "max_tokens":null,
             "repeat_penalty":1.1, "messages":[{"role":"user","content":"Hello"}]});
         assert_eq!(
-            prepare_payload(RuntimeBackend::LlamaCpp, request.clone(), None).unwrap(),
+            prepare_payload(RuntimeBackend::LlamaCpp, request.clone(), None, None).unwrap(),
             request
         );
-        let mlx = prepare_payload(RuntimeBackend::Mlx, request, None).unwrap();
+        let mlx = prepare_payload(RuntimeBackend::Mlx, request, None, None).unwrap();
         assert_eq!(mlx["model"], "default_model");
         assert_eq!(mlx["repetition_penalty"], 1.1);
         assert!(mlx.get("temperature").is_none());
@@ -434,6 +436,7 @@ mod tests {
             enable_embeddings: false,
             pooling: None,
             lifetime_secs: None,
+            reasoning_effort: None,
             flash_attention: None,
             cache_reuse: Some(256),
             cache_type_k: None,
@@ -449,6 +452,7 @@ mod tests {
                 "model":"alias", "temperature":0.2, "max_tokens":null, "stop":[]
             }),
             Some(&settings),
+            None,
         )
         .unwrap();
         assert_eq!(result["temperature"], 0.2);
@@ -464,10 +468,11 @@ mod tests {
         assert!(prepare_payload(
             RuntimeBackend::Mlx,
             json!({"messages":[{"content":[{"type":"image_url"}]}]}),
+            None,
             None
         )
         .is_err());
-        assert!(prepare_payload(RuntimeBackend::MlxEmbeddings, json!({"messages":[]}), None).is_err());
+        assert!(prepare_payload(RuntimeBackend::MlxEmbeddings, json!({"messages":[]}), None, None).is_err());
     }
 
     #[test]

@@ -44,6 +44,7 @@ pub async fn run_app_chat(
         repeat_penalty: params.as_ref().and_then(|p| p.repeat_penalty),
         presence_penalty: params.as_ref().and_then(|p| p.presence_penalty),
         stop: params.as_ref().and_then(|p| p.stop.clone()),
+        reasoning_effort: params.as_ref().and_then(|p| p.reasoning_effort.clone()),
         tools: None,
         tool_choice: None,
     };

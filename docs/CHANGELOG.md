@@ -12,6 +12,10 @@
 
 ## Unreleased
 
+- Added a reasoning effort setting for thinking models (GGUF and MLX). LLMeter reads which levels a model has from its chat template when it loads (`reasoning.rs`), so only real choices are offered, and a level the model lacks becomes its nearest one instead of an error (Qwen3.8 has low / medium / extra high; Gemma 4 and Qwen3.5 only on / off).
+  - **Chat:** the Think button is now a menu with the model's levels, remembered per model. It shows only for models that can think, and replaces the old Think switch, which never reached the model. Claude Opus 4.6 and Sonnet 4.6 get it too (`output_config.effort`).
+  - **Load settings:** Reasoning effort sets the default for requests that do not name one, including `/v1/messages`. CLI: `llmeter model load --reasoning-effort <level>`.
+  - **API:** `POST /v1/chat/completions` accepts `reasoning_effort` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); it used to be dropped. Unknown values get a 400.
 - The Models table shows each model's domain (llm, vlm, embedding, reranker, audio) and the inputs it accepts here, instead of "type unknown". The domain comes from the model's own files (`config.json`), then its projector, Hugging Face task or pooling type (`model_domain`), and the Type filter uses the same values.
 - The Server & models page no longer scrolls as a whole on wide windows: the title and tabs stay in place, and the model list, the load settings panel and the Server tab columns each scroll on their own.
 - Quitting LLMeter no longer leaves model processes running. Models that are still loading are now stopped too (they used to be missed), Ctrl-C / SIGTERM / logout quit the desktop app cleanly, and on macOS and Linux a watchdog (`child_guard.rs`) stops model processes and a running GGUF conversion even when LLMeter crashes or is force-quit. An interrupted GGUF conversion leaves only a `.gguf.part` file, never a broken model in the list.
