@@ -4,6 +4,7 @@ use crate::auth::{
 };
 use crate::types::*;
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -171,6 +172,15 @@ impl Db {
                 actor TEXT,
                 source TEXT NOT NULL,
                 created_at INTEGER NOT NULL
+            );",
+        )
+        .map_err(|err| err.to_string())?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS model_prices (
+                model TEXT PRIMARY KEY,
+                input_per_million REAL NOT NULL,
+                output_per_million REAL NOT NULL,
+                updated_at INTEGER NOT NULL
             );",
         )
         .map_err(|err| err.to_string())?;
@@ -1270,6 +1280,45 @@ impl Db {
                 },
             )
             .map_err(|err| err.to_string())?;
+        let mut cost_stmt = conn
+            .prepare(&format!(
+                "SELECT strftime('%Y-%m-%d', created_at, 'unixepoch', 'localtime') AS day,
+                        COALESCE(model, 'unknown') AS model_name,
+                        COUNT(*),
+                        COALESCE(SUM(input_tokens), 0),
+                        COALESCE(SUM(output_tokens), 0)
+             FROM request_logs
+             WHERE (?1 = 1 OR user_id = ?2)
+               AND (?3 IS NULL OR created_at >= ?3)
+               AND (?4 IS NULL OR created_at <= ?4)
+               AND (?5 IS NULL OR user_id = ?5)
+               AND (?6 IS NULL OR COALESCE(model, 'unknown') = ?6)
+               AND {BILLABLE}
+             GROUP BY day, model_name ORDER BY day ASC"
+            ))
+            .map_err(|err| err.to_string())?;
+        let cost_rows = cost_stmt
+            .query_map(
+                params![
+                    bool_i64(include_all_users),
+                    requester_user_id,
+                    start_ts,
+                    end_ts,
+                    filter_user_id,
+                    filter_model,
+                ],
+                |row| {
+                    Ok(BillableUsage {
+                        day: row.get(0)?,
+                        model: row.get(1)?,
+                        requests: row.get(2)?,
+                        input_tokens: row.get(3)?,
+                        output_tokens: row.get(4)?,
+                    })
+                },
+            )
+            .map_err(|err| err.to_string())?;
+        let cost = summarize_cost(&collect_rows(cost_rows)?, &model_prices(&conn)?);
         Ok(DashboardSummary {
             request_count,
             input_tokens,
@@ -1277,9 +1326,161 @@ impl Db {
             model_usage: collect_rows(rows)?,
             daily_usage: collect_rows(daily_rows)?,
             model_daily_usage: collect_rows(model_daily_rows)?,
+            cost,
         })
     }
 
+    /// Every model that can be priced: imported ones, ones that answered a request before
+    /// (including deleted and Claude models), and ones that already have a price.
+    pub fn list_model_prices(&self) -> Result<Vec<ModelPriceRecord>, String> {
+        let conn = self.connect()?;
+        let mut rows: BTreeMap<String, ModelPriceRecord> = BTreeMap::new();
+        fn entry<'a>(rows: &'a mut BTreeMap<String, ModelPriceRecord>, name: &str) -> &'a mut ModelPriceRecord {
+            let name = price_key(name);
+            rows.entry(name.to_string()).or_insert_with(|| ModelPriceRecord { model: name.to_string(), ..Default::default() })
+        }
+        for model in self.list_models()? {
+            entry(&mut rows, &model.name).imported = true;
+        }
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT model, COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0)
+                 FROM request_logs WHERE model IS NOT NULL AND model != '' AND {BILLABLE} GROUP BY model"
+            ))
+            .map_err(|err| err.to_string())?;
+        let used = stmt
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?)))
+            .map_err(|err| err.to_string())?;
+        for (model, requests, input, output) in collect_rows(used)? {
+            let row = entry(&mut rows, &model);
+            row.requests += requests;
+            row.input_tokens += input;
+            row.output_tokens += output;
+        }
+        for (model, price) in model_prices(&conn)? {
+            let row = entry(&mut rows, &model);
+            row.input_per_million = Some(price.input_per_million);
+            row.output_per_million = Some(price.output_per_million);
+            row.updated_at = Some(price.updated_at);
+        }
+        Ok(rows.into_values().collect())
+    }
+
+    /// Set a model's price, or remove it when neither price is given.
+    pub fn set_model_price(&self, input: SetModelPriceRequest) -> Result<(), String> {
+        let model = price_key(input.model.trim());
+        if model.is_empty() {
+            return Err("Model name is required.".into());
+        }
+        let conn = self.connect()?;
+        match (input.input_per_million, input.output_per_million) {
+            (None, None) => conn.execute("DELETE FROM model_prices WHERE model = ?1", params![model]),
+            (Some(input_price), Some(output_price)) => {
+                if [input_price, output_price].iter().any(|p| !p.is_finite() || *p < 0.0) {
+                    return Err("Prices must be 0 or more.".into());
+                }
+                conn.execute(
+                    "INSERT INTO model_prices (model, input_per_million, output_per_million, updated_at) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(model) DO UPDATE SET input_per_million = ?2, output_per_million = ?3, updated_at = ?4",
+                    params![model, input_price, output_price, now_ts()],
+                )
+            }
+            _ => return Err("Enter both an input and an output price.".into()),
+        }
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+    }
+}
+
+/// Logged requests that cost something: answered ones, plus ones the client gave up on (499),
+/// whose tokens were still generated. Other errors are free.
+const BILLABLE: &str = "(status_code < 400 OR status_code = 499)";
+
+struct ModelPrice {
+    input_per_million: f64,
+    output_per_million: f64,
+    updated_at: i64,
+}
+
+struct BillableUsage {
+    day: String,
+    model: String,
+    requests: i64,
+    input_tokens: i64,
+    output_tokens: i64,
+}
+
+/// A second loaded copy of a model is served as `name:2`; it shares the price of `name`.
+fn price_key(model: &str) -> &str {
+    match model.rsplit_once(':') {
+        Some((base, copy)) if !base.is_empty() && copy.parse::<u32>().is_ok() => base,
+        _ => model,
+    }
+}
+
+fn model_prices(conn: &Connection) -> Result<HashMap<String, ModelPrice>, String> {
+    let mut stmt = conn
+        .prepare("SELECT model, input_per_million, output_per_million, updated_at FROM model_prices")
+        .map_err(|err| err.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                ModelPrice { input_per_million: row.get(1)?, output_per_million: row.get(2)?, updated_at: row.get(3)? },
+            ))
+        })
+        .map_err(|err| err.to_string())?;
+    Ok(collect_rows(rows)?.into_iter().collect())
+}
+
+/// Price usage rows at the current prices. Usage of models without a price is listed, never
+/// counted as free.
+fn summarize_cost(usage: &[BillableUsage], prices: &HashMap<String, ModelPrice>) -> CostSummary {
+    let mut summary = CostSummary::default();
+    let mut models: BTreeMap<&str, ModelCost> = BTreeMap::new();
+    let mut unpriced: BTreeMap<&str, i64> = BTreeMap::new();
+    let mut daily: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
+    let mut model_daily: BTreeMap<(&str, &str), f64> = BTreeMap::new();
+    for row in usage {
+        let name = price_key(&row.model);
+        let model = models.entry(name).or_insert_with(|| ModelCost { model: name.into(), ..Default::default() });
+        model.requests += row.requests;
+        let Some(price) = prices.get(name) else {
+            *unpriced.entry(name).or_default() += row.input_tokens + row.output_tokens;
+            continue;
+        };
+        let input = row.input_tokens as f64 * price.input_per_million / 1e6;
+        let output = row.output_tokens as f64 * price.output_per_million / 1e6;
+        model.priced = true;
+        model.input += input;
+        model.output += output;
+        summary.input += input;
+        summary.output += output;
+        summary.priced_requests += row.requests;
+        let day = daily.entry(&row.day).or_default();
+        day.0 += input;
+        day.1 += output;
+        *model_daily.entry((&row.day, name)).or_default() += input + output;
+    }
+    summary.total = summary.input + summary.output;
+    summary.unpriced = unpriced
+        .into_iter()
+        .filter(|(_, tokens)| *tokens > 0)
+        .map(|(model, tokens)| UnpricedUsage { model: model.into(), tokens })
+        .collect();
+    summary.unpriced.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+    summary.daily = daily
+        .into_iter()
+        .map(|(day, (input, output))| DailyCost { day: day.into(), input, output, cost: input + output })
+        .collect();
+    summary.model_daily = model_daily
+        .into_iter()
+        .map(|((day, model), cost)| ModelDailyCost { day: day.into(), model: model.into(), cost })
+        .collect();
+    summary.models = models.into_values().collect();
+    summary.priced_models = summary.models.iter().filter(|m| m.priced).count() as i64;
+    summary.models.sort_by(|a, b| b.priced.cmp(&a.priced).then((b.input + b.output).total_cmp(&(a.input + a.output))));
+    summary
 }
 
 const USER_COLUMNS: &str = "id, uid, username, display_name, role, enabled, created_at, must_change_password";
@@ -1681,7 +1882,6 @@ impl RequestTableFilter {
 /// Applies the model filter and adds up the rows (newest first, each with its local day).
 /// The Requests table gets the rows that also pass `table`.
 fn summarize_usage_detail(rows: Vec<(String, UsageDetailRequest)>, models: &[String], table: &RequestTableFilter) -> UsageDetail {
-    use std::collections::BTreeMap;
     let mut available: Vec<String> = rows.iter().map(|(_, r)| r.model.clone()).collect();
     available.sort();
     available.dedup();
@@ -1988,6 +2188,52 @@ mod skill_tests {
 #[cfg(test)]
 mod usage_detail_tests {
     use super::*;
+
+    #[test]
+    fn dashboard_prices_answered_requests_and_lists_unpriced_models() {
+        let dir = std::env::temp_dir().join(generate_secret("llmeter-cost-test"));
+        let db = Db::new(dir.join("test.db"), dir.join("models"));
+        db.init().unwrap();
+        let admin = db
+            .setup_admin(SetupAdminRequest { username: "admin".into(), display_name: "Admin".into(), password: "Str0ng!Passw0rd".into() })
+            .unwrap()
+            .id;
+        log(&db, admin, "alpha", "", (1_000_000, 500_000), 200, 1_000, None);
+        log(&db, admin, "alpha:2", "", (1_000_000, 0), 200, 1_000, None);
+        log(&db, admin, "alpha", "", (0, 100_000), 499, 200_000, None);
+        log(&db, admin, "alpha", "", (9_000_000, 1), 400, 200_000, None);
+        log(&db, admin, "beta", "", (10, 5), 200, 200_000, None);
+        log(&db, admin, "typo", "", (10, 0), 404, 200_000, None);
+        let price = |model: &str, input, output| db.set_model_price(SetModelPriceRequest { model: model.into(), input_per_million: input, output_per_million: output });
+        let cost = || db.dashboard(admin, "admin".into(), None, None, None, None, None).unwrap().cost;
+
+        assert_eq!(cost().unpriced.len(), 2, "nothing is priced yet, and that is not a zero cost");
+        price("alpha", Some(0.5), Some(2.0)).unwrap();
+        let summary = cost();
+        assert!((summary.input - 1.0).abs() < 1e-9 && (summary.output - 1.2).abs() < 1e-9);
+        assert!((summary.total - 2.2).abs() < 1e-9);
+        assert_eq!((summary.priced_requests, summary.priced_models, summary.daily.len()), (3, 1, 2));
+        assert_eq!(summary.unpriced.iter().map(|u| (u.model.as_str(), u.tokens)).collect::<Vec<_>>(), [("beta", 15)]);
+        // The per-model and per-day figures add up to the same total.
+        assert_eq!(summary.models.iter().map(|m| (m.model.as_str(), m.requests, m.priced)).collect::<Vec<_>>(), [("alpha", 3, true), ("beta", 1, false)]);
+        assert!((summary.models[0].input + summary.models[0].output - 2.2).abs() < 1e-9);
+        assert!((summary.daily.iter().map(|d| d.input + d.output).sum::<f64>() - 2.2).abs() < 1e-9);
+        assert_eq!(summary.model_daily.len(), 2);
+        assert!((summary.model_daily.iter().map(|d| d.cost).sum::<f64>() - 2.2).abs() < 1e-9);
+
+        // 0 is a real price; half a price or a negative one is refused.
+        price("beta", Some(0.0), Some(0.0)).unwrap();
+        assert!(cost().unpriced.is_empty());
+        assert!(price("beta", Some(1.0), None).is_err());
+        assert!(price("beta", Some(-1.0), Some(1.0)).is_err());
+
+        let rows = db.list_model_prices().unwrap();
+        assert_eq!(rows.iter().map(|r| r.model.as_str()).collect::<Vec<_>>(), ["alpha", "beta"]);
+        assert_eq!((rows[0].requests, rows[0].input_per_million), (3, Some(0.5)));
+        price("alpha", None, None).unwrap();
+        assert_eq!(cost().unpriced[0].model, "alpha");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn log(db: &Db, user_id: i64, model: &str, input: &str, tokens: (i64, i64), status: i64, ts: i64, tps: Option<f64>) {
         db.add_log(&RequestLogRecord {

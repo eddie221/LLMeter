@@ -311,6 +311,7 @@ pub async fn run_chat_with(
     let mut payload = runtime.prepare_chat_payload(&request.model, serde_json::to_value(&request).map_err(|e| e.to_string())?).await?;
     let t0 = std::time::Instant::now();
     let mut streamed: Option<ChatCompletionResponse> = None;
+    let mut thinking = String::new();
     let body = if on_delta.is_some() || on_chunk.is_some() {
         payload["stream"] = serde_json::json!(true);
         payload["stream_options"] = serde_json::json!({ "include_usage": true });
@@ -329,7 +330,9 @@ pub async fn run_chat_with(
                 body
             });
         }
-        streamed = Some(read_chat_stream(response, &request.model, on_delta, on_chunk).await?);
+        let (response, streamed_thinking) = read_chat_stream(response, &request.model, on_delta, on_chunk).await?;
+        streamed = Some(response);
+        thinking = streamed_thinking;
         String::new()
     } else {
         let response = runtime.client
@@ -371,7 +374,7 @@ pub async fn run_chat_with(
         .usage
         .as_ref()
         .map(|usage| usage.completion_tokens)
-        .unwrap_or_else(|| token_estimate(&output_text));
+        .unwrap_or_else(|| partial_output_tokens(&output_text, &thinking));
     if parsed.usage.is_none() {
         parsed.usage = Some(ChatUsage {
             prompt_tokens: input_tokens,
@@ -401,16 +404,31 @@ pub async fn run_chat_with(
     })
 }
 
+/// The thinking text in a streamed chunk: llama-server sends it as `reasoning_content`,
+/// mlx-lm as `reasoning`. It never reaches `on_delta`.
+pub fn thinking_delta(chunk: &serde_json::Value) -> &str {
+    let delta = &chunk["choices"][0]["delta"];
+    delta["reasoning_content"].as_str().or_else(|| delta["reasoning"].as_str()).unwrap_or("")
+}
+
+/// Estimated output tokens of a reply that ended without a usage report (stopped, client gone,
+/// failed). Thinking counts as output, as it does in the runtimes' own `completion_tokens`.
+pub fn partial_output_tokens(text: &str, thinking: &str) -> i64 {
+    if text.is_empty() && thinking.is_empty() { 0 } else { token_estimate(&format!("{thinking}{text}")) }
+}
+
 /// Consume an OpenAI-style SSE chat stream, forwarding text deltas and folding the chunks
-/// into the same response shape a non-streaming call would have produced.
+/// into the same response shape a non-streaming call would have produced. Also returns the
+/// thinking text, for estimating tokens when the runtime reports no usage.
 async fn read_chat_stream(
     mut response: reqwest::Response,
     model: &str,
     on_delta: Option<DeltaCallback<'_>>,
     on_chunk: Option<ChunkCallback<'_>>,
-) -> Result<ChatCompletionResponse, String> {
+) -> Result<(ChatCompletionResponse, String), String> {
     let mut pending: Vec<u8> = Vec::new();
     let mut text = String::new();
+    let mut thinking = String::new();
     let mut tool_calls: Vec<serde_json::Value> = Vec::new();
     let mut finish_reason: Option<String> = None;
     let mut usage: Option<ChatUsage> = None;
@@ -435,6 +453,7 @@ async fn read_chat_stream(
                 value["model"] = serde_json::json!(model);
                 on_chunk(&value);
             }
+            thinking.push_str(thinking_delta(&value));
             if id.is_empty() {
                 if let Some(v) = value["id"].as_str() {
                     id = v.to_string();
@@ -475,7 +494,7 @@ async fn read_chat_stream(
     if !tool_calls.is_empty() {
         message.tool_calls = Some(tool_calls);
     }
-    Ok(ChatCompletionResponse {
+    let response = ChatCompletionResponse {
         id,
         object: "chat.completion".into(),
         created: now_ts(),
@@ -487,7 +506,8 @@ async fn read_chat_stream(
         }],
         usage,
         timings,
-    })
+    };
+    Ok((response, thinking))
 }
 
 /// Fold one streamed `delta.tool_calls[]` entry into the complete calls collected so far.
@@ -743,6 +763,18 @@ impl PipeSome for String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thinking_is_read_from_both_runtimes_and_counted_as_output() {
+        let chunk = |key: &str| serde_json::json!({"choices":[{"delta":{ key: "let me think" }}]});
+        assert_eq!(thinking_delta(&chunk("reasoning_content")), "let me think");
+        assert_eq!(thinking_delta(&chunk("reasoning")), "let me think");
+        assert_eq!(thinking_delta(&chunk("content")), "");
+        assert_eq!(thinking_delta(&serde_json::json!({"choices":[]})), "");
+        assert_eq!(partial_output_tokens("", ""), 0);
+        assert_eq!(partial_output_tokens("", "12345678"), 2);
+        assert_eq!(partial_output_tokens("1234", "12345678"), 3);
+    }
 
     #[test]
     fn streamed_tool_call_fragments_fold_into_complete_calls() {

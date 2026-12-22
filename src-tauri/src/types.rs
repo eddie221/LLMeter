@@ -386,6 +386,78 @@ pub struct DashboardSummary {
     pub model_usage: Vec<ModelUsage>,
     pub daily_usage: Vec<TokenUsagePoint>,
     pub model_daily_usage: Vec<ModelDailyUsagePoint>,
+    pub cost: CostSummary,
+}
+
+/// What the logged tokens cost at the current model prices, in US dollars. Covers requests
+/// the model answered (failed ones are free). Output includes thinking tokens.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CostSummary {
+    pub total: f64,
+    pub input: f64,
+    pub output: f64,
+    /// Requests and models the total covers.
+    pub priced_requests: i64,
+    pub priced_models: i64,
+    /// Models with tokens in range but no price; their tokens are not in the total.
+    pub unpriced: Vec<UnpricedUsage>,
+    pub daily: Vec<DailyCost>,
+    /// Every model with answered requests in range, highest cost first, unpriced ones last.
+    pub models: Vec<ModelCost>,
+    pub model_daily: Vec<ModelDailyCost>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ModelCost {
+    pub model: String,
+    pub requests: i64,
+    /// False when the model has no price; its costs are then meaningless zeros.
+    pub priced: bool,
+    pub input: f64,
+    pub output: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelDailyCost {
+    pub day: String,
+    pub model: String,
+    pub cost: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnpricedUsage {
+    pub model: String,
+    pub tokens: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailyCost {
+    pub day: String,
+    pub input: f64,
+    pub output: f64,
+    pub cost: f64,
+}
+
+/// A row of the Model pricing page. Prices are US dollars per million tokens; both are
+/// `None` while the model has no price (0 means free).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ModelPriceRecord {
+    pub model: String,
+    pub imported: bool,
+    pub requests: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub input_per_million: Option<f64>,
+    pub output_per_million: Option<f64>,
+    pub updated_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SetModelPriceRequest {
+    pub model: String,
+    /// Leave both out to remove the price.
+    pub input_per_million: Option<f64>,
+    pub output_per_million: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

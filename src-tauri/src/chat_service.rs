@@ -3,7 +3,7 @@
 
 use crate::auth::{now_ts, token_estimate};
 use crate::db::Db;
-use crate::inference::{ChatCompletionRequest, ChatMessage};
+use crate::inference::{partial_output_tokens, run_chat_with, thinking_delta, ChatCompletionRequest, ChatMessage};
 use crate::model_runtime::{ModelRuntime, TaskOwner};
 use crate::types::{InferenceParams, RequestLogRecord};
 
@@ -82,6 +82,8 @@ pub async fn run_app_chat(
     let cancel = request_id.as_ref().map(|id| runtime.register_chat(id));
     // Text streamed so far, kept outside the request future so a stop can still return it.
     let partial = std::sync::Mutex::new(String::new());
+    let thinking = std::sync::Mutex::new(String::new());
+    let on_chunk = |chunk: &serde_json::Value| thinking.lock().unwrap().push_str(thinking_delta(chunk));
     let forward = |delta: &str| {
         partial.lock().unwrap().push_str(delta);
         on_delta(delta);
@@ -89,10 +91,10 @@ pub async fn run_app_chat(
     // Dropping the in-flight future closes the connection, which stops generation.
     let outcome = match &cancel {
         Some(notify) => tokio::select! {
-            res = crate::inference::run_chat_streaming(db, runtime, request, &owner, Some(&forward)) => Some(res),
+            res = run_chat_with(db, runtime, request, &owner, Some(&forward), Some(&on_chunk)) => Some(res),
             _ = notify.notified() => None,
         },
-        None => Some(crate::inference::run_chat_streaming(db, runtime, request, &owner, Some(&forward)).await),
+        None => Some(run_chat_with(db, runtime, request, &owner, Some(&forward), Some(&on_chunk)).await),
     };
     if let Some(id) = &request_id {
         runtime.finish_chat(id);
@@ -102,12 +104,17 @@ pub async fn run_app_chat(
         runtime
             .push_log(format!("< stopped by user  model=\"{}\"  partial_chars={}", model, text.chars().count()))
             .await;
+        let output_tokens = partial_output_tokens(&text, &thinking.lock().unwrap());
+        // Stopped before the model produced anything, e.g. while still queued.
+        if output_tokens == 0 {
+            return Err("Generation stopped.".into());
+        }
+        let input_tokens = token_estimate(&input_text);
+        log(text.clone(), input_tokens, output_tokens, 200, None, (None, None));
+        // Stopped while still thinking: the tokens are logged, but there is no reply to keep.
         if text.is_empty() {
             return Err("Generation stopped.".into());
         }
-        let output_tokens = token_estimate(&text);
-        let input_tokens = token_estimate(&input_text);
-        log(text.clone(), input_tokens, output_tokens, 200, None, (None, None));
         return Ok(serde_json::json!({
             "text": text,
             "output_tokens": output_tokens,

@@ -640,6 +640,14 @@
   padding: 18px 20px;
 }
 
+.meterHeader {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  justify-content: space-between;
+}
+
 .meterBody {
   align-items: center;
   display: flex;
@@ -692,6 +700,32 @@
 
 .odometer.compact .odometerWheel { width: 28px; }
 .odometer.compact .odometerStrip { font-size: 30px; }
+
+.odometerSymbol {
+  align-self: center;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 28px;
+  line-height: 58px;
+}
+
+.meterNoPrice {
+  align-items: center;
+  color: var(--muted);
+  font-size: 18px;
+  height: 78px;
+  justify-content: center;
+  min-width: 260px;
+}
+
+.meterUnpriced {
+  align-items: baseline;
+  color: var(--accent);
+  display: flex;
+  font-size: 13px;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
 
 .meterReadouts {
   display: grid;

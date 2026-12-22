@@ -15,6 +15,8 @@ import {
 import React, { useEffect, useMemo, useState } from 'react';
 
 import type {
+  CostSummary,
+  ModelCost,
   DashboardScope,
   DashboardSummary,
   ModelDailyUsagePoint,
@@ -41,6 +43,8 @@ import {
   downloadTextFile,
   fillDailyUsageRange,
   formatCompact,
+  formatCost,
+  formatCostAxis,
   getTimeWindow,
   rangeLabel,
   shortDate,
@@ -133,7 +137,13 @@ export function DateRangePicker({ start, end, onApply, onPreset }: { start: stri
   );
 }
 
-export function ModelDailyTokenChart({ points, days, hiddenModels, onToggleModel }: { points: ModelDailyUsagePoint[]; days: string[]; hiddenModels: string[]; onToggleModel: (model: string) => void }) {
+/** Top of the y axis. Costs can be far below 1, so they only fall back to 1 when all are zero. */
+function chartMax(values: number[], cost: boolean) {
+  return cost ? Math.max(0, ...values) || 1 : Math.max(1, ...values);
+}
+
+/** With `cost`, `total_tokens` holds US dollars. */
+export function ModelDailyTokenChart({ points, days, hiddenModels, onToggleModel, cost = false }: { cost?: boolean; points: ModelDailyUsagePoint[]; days: string[]; hiddenModels: string[]; onToggleModel: (model: string) => void }) {
   const [hoveredDay, setHoveredDay] = useState<{ x: number; y: number; day: string } | null>(null);
   const width = 760;
   const height = 350;
@@ -146,7 +156,7 @@ export function ModelDailyTokenChart({ points, days, hiddenModels, onToggleModel
       totalsByDay.set(point.day, (totalsByDay.get(point.day) ?? 0) + point.total_tokens);
     }
   }
-  const maxValue = Math.max(1, ...Array.from(totalsByDay.values()));
+  const maxValue = chartMax(Array.from(totalsByDay.values()), cost);
   const plotWidth = width - padding.left - padding.right;
   const plotHeight = height - padding.top - padding.bottom;
   const groupWidth = days.length > 0 ? plotWidth / days.length : plotWidth;
@@ -162,10 +172,10 @@ export function ModelDailyTokenChart({ points, days, hiddenModels, onToggleModel
 
   return (
     <div className="modelTokenChartWrap">
-      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Daily token usage by model" className="modelTokenChart">
+      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={cost ? 'Daily cost by model' : 'Daily token usage by model'} className="modelTokenChart">
         {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
           const y = padding.top + plotHeight - ratio * plotHeight;
-          return <g key={ratio}><line x1={padding.left} x2={width - padding.right} y1={y} y2={y} className="chartGrid" /><text x={padding.left - 10} y={y + 4} textAnchor="end" className="chartAxisText">{formatCompact(Math.round(maxValue * ratio))}</text></g>;
+          return <g key={ratio}><line x1={padding.left} x2={width - padding.right} y1={y} y2={y} className="chartGrid" /><text x={padding.left - 10} y={y + 4} textAnchor="end" className="chartAxisText">{cost ? formatCostAxis(maxValue * ratio) : formatCompact(Math.round(maxValue * ratio))}</text></g>;
         })}
         {days.map((day, dayIndex) => {
           let stacked = 0;
@@ -180,7 +190,7 @@ export function ModelDailyTokenChart({ points, days, hiddenModels, onToggleModel
           })}{stacked <= 0 ? <rect key={`${day}-zero`} x={x} y={yFor(0) - 3} width={barWidth} height={3} rx="2" className="zeroUsageBar" onMouseEnter={() => setHoveredDay({ x: x + barWidth / 2, y: yFor(0) - 3, day })} onMouseMove={() => setHoveredDay({ x: x + barWidth / 2, y: yFor(0) - 3, day })} onMouseLeave={() => setHoveredDay(null)} /> : null}<text x={x + barWidth / 2} y={height - 36} textAnchor="middle" className="chartAxisText">{shortDate(day)}</text></g>;
         })}
         <text x={padding.left + plotWidth / 2} y={height - 10} textAnchor="middle" className="chartAxisTitle">Date</text>
-        {hoveredDay ? <g className="chartTooltip chartTooltipList" transform={`translate(${Math.min(width - 330, Math.max(220, hoveredDay.x))} ${Math.max(92, hoveredDay.y - 96)})`}><rect x="-210" y="-72" width="420" height={Math.max(100, 56 + hoveredRows.length * 26)} rx="14" /><text x="-188" y="-46" textAnchor="start" className="chartTooltipTitle">{hoveredDay.day}</text><line x1="-188" x2="188" y1="-28" y2="-28" className="chartTooltipDivider" />{hoveredRows.map((row, index) => <g key={row.model} transform={`translate(0 ${index * 26})`}><rect x="-188" y="-14" width="10" height="10" rx="3" fill={row.color} /><text x="-170" y="-5" textAnchor="start" className="chartTooltipText" fill={row.color}>{row.model}</text><text x="188" y="-5" textAnchor="end" className="chartTooltipValue">{row.tokens.toLocaleString()}</text></g>)}</g> : null}
+        {hoveredDay ? <g className="chartTooltip chartTooltipList" transform={`translate(${Math.min(width - 330, Math.max(220, hoveredDay.x))} ${Math.max(92, hoveredDay.y - 96)})`}><rect x="-210" y="-72" width="420" height={Math.max(100, 56 + hoveredRows.length * 26)} rx="14" /><text x="-188" y="-46" textAnchor="start" className="chartTooltipTitle">{hoveredDay.day}</text><line x1="-188" x2="188" y1="-28" y2="-28" className="chartTooltipDivider" />{hoveredRows.map((row, index) => <g key={row.model} transform={`translate(0 ${index * 26})`}><rect x="-188" y="-14" width="10" height="10" rx="3" fill={row.color} /><text x="-170" y="-5" textAnchor="start" className="chartTooltipText" fill={row.color}>{row.model}</text><text x="188" y="-5" textAnchor="end" className="chartTooltipValue">{cost ? formatCost(row.tokens) : row.tokens.toLocaleString()}</text></g>)}</g> : null}
       </svg>
       <Group gap="md" className="chartLegend modelLegend">{models.slice(0, 10).map(model => <button key={model} type="button" className={hiddenModels.includes(model) ? 'modelLegendButton inactive' : 'modelLegendButton'} aria-pressed={!hiddenModels.includes(model)} title={hiddenModels.includes(model) ? `Show ${model}` : `Hide ${model}`} onClick={() => onToggleModel(model)}><span className="legendDot" style={{ background: colorFor(model) }} />{model}</button>)}</Group>
     </div>
@@ -300,7 +310,9 @@ export function buildSlices(items: { label: string; value: number }[], maxSlices
   return all.map((item, index) => ({ ...item, color: modelChartColors[index % modelChartColors.length] }));
 }
 
-export function DonutCard({ title, subtitle, slices, unit = '', onOpen, onSelect, selected = [] }: {
+export function DonutCard({ title, subtitle, slices, unit = '', onOpen, onSelect, selected = [], format = formatCompact, emptyText = 'No usage in this range.' }: {
+  format?: (value: number) => string;
+  emptyText?: string;
   title: string;
   subtitle: string;
   slices: DonutSlice[];
@@ -355,7 +367,7 @@ export function DonutCard({ title, subtitle, slices, unit = '', onOpen, onSelect
         </div>
       </div>
       <div className="donutLegend well">
-        {slices.length === 0 ? <Text size="sm" c="dimmed">No usage in this range.</Text> : slices.map((slice, index) => {
+        {slices.length === 0 ? <Text size="sm" c="dimmed">{emptyText}</Text> : slices.map((slice, index) => {
           const selectable = Boolean(onSelect) && slice.label !== 'Other';
           const picked = selected.includes(slice.label);
           const className = ['donutLegendRow', active === index ? 'active' : '', selectable ? 'selectable' : '', picked ? 'picked' : ''].filter(Boolean).join(' ');
@@ -363,7 +375,7 @@ export function DonutCard({ title, subtitle, slices, unit = '', onOpen, onSelect
             <span className="legendSwatch" style={{ background: slice.color }} />
             <span className="donutLegendName" title={slice.label}>{slice.label}</span>
             {picked ? <Bi name="funnel-fill" className="donutLegendPicked" /> : null}
-            <span className="donutLegendValue num">{formatCompact(slice.value)}{unit}</span>
+            <span className="donutLegendValue num">{format(slice.value)}{unit}</span>
           </>;
           return selectable
             ? <button key={slice.label} type="button" className={className} aria-pressed={picked} onClick={() => onSelect?.(slice.label)} onMouseEnter={() => setActive(index)} onMouseLeave={() => setActive(null)} onFocus={() => setActive(index)} onBlur={() => setActive(null)}>{content}</button>
@@ -371,6 +383,16 @@ export function DonutCard({ title, subtitle, slices, unit = '', onOpen, onSelect
         })}
       </div>
     </Card>
+  );
+}
+
+function OdometerWheel({ digit }: { digit: string }) {
+  return (
+    <span className="odometerWheel" aria-hidden="true">
+      <span className="odometerStrip" style={{ transform: `translateY(-${Number(digit) * 10}%)` }}>
+        {Array.from({ length: 10 }, (_, n) => <span key={n}>{n}</span>)}
+      </span>
+    </span>
   );
 }
 
@@ -384,11 +406,7 @@ export function Odometer({ value, minDigits = 7 }: { value: number; minDigits?: 
         return (
           <React.Fragment key={index}>
             {index > 0 && fromRight % 3 === 0 ? <span className="odometerGap" /> : null}
-            <span className="odometerWheel" aria-hidden="true">
-              <span className="odometerStrip" style={{ transform: `translateY(-${Number(digit) * 10}%)` }}>
-                {Array.from({ length: 10 }, (_, n) => <span key={n}>{n}</span>)}
-              </span>
-            </span>
+            <OdometerWheel digit={digit} />
           </React.Fragment>
         );
       })}
@@ -396,10 +414,84 @@ export function Odometer({ value, minDigits = 7 }: { value: number; minDigits?: 
   );
 }
 
-export function MeterCard({ rangeText, total, readouts, inputShare, peak }: { rangeText: string; total: number; readouts: { label: string; value: string; unit?: string }[]; inputShare: number | null; peak: string | null }) {
+/** The same counter for US dollars: four decimals, or two from $1,000 up. */
+export function CostOdometer({ value }: { value: number }) {
+  const [whole, decimals] = value.toFixed(value < 1000 ? 4 : 2).split('.');
+  const digits = whole.padStart(3, '0').split('');
+  return (
+    <div className="odometer well compact" role="img" aria-label={`${formatCost(value)} US dollars`}>
+      <span className="odometerSymbol" aria-hidden="true">$</span>
+      {digits.map((digit, index) => (
+        <React.Fragment key={index - digits.length}>
+          {index > 0 && (digits.length - index) % 3 === 0 ? <span className="odometerGap" /> : null}
+          <OdometerWheel digit={digit} />
+        </React.Fragment>
+      ))}
+      <span className="odometerSymbol" aria-hidden="true">.</span>
+      {decimals.split('').map((digit, index) => <OdometerWheel key={index} digit={digit} />)}
+    </div>
+  );
+}
+
+export type MeterView = 'tokens' | 'cost';
+const meterViewOptions: { value: MeterView; label: string }[] = [{ value: 'tokens', label: 'Tokens' }, { value: 'cost', label: 'Cost' }];
+/** Tokens or cost. Every copy on the page shares one value, so all panels show the same unit. */
+function ViewSwitch({ view, onChange }: { view: MeterView; onChange: (view: MeterView) => void }) {
+  return <Segmented<MeterView> label="Show tokens or cost" options={meterViewOptions} value={view} onSelect={onChange} />;
+}
+
+type MeterReadout = { label: string; value: string; unit?: string };
+
+export function MeterCard({ rangeText, total, readouts, inputShare, peak, cost, activeDays, view, onViewChange }: { view: MeterView; onViewChange: (view: MeterView) => void; rangeText: string; total: number; readouts: MeterReadout[]; inputShare: number | null; peak: string | null; cost: CostSummary | null; activeDays: number }) {
+  const header = (title: string) => (
+    <div className="meterHeader">
+      <Text component="h2" className="lbl cardTitle">{title} · {rangeText}</Text>
+      <ViewSwitch view={view} onChange={onViewChange} />
+    </div>
+  );
+  if (view === 'cost') {
+    const unpriced = cost?.unpriced ?? [];
+    const unpricedTokens = unpriced.reduce((sum, item) => sum + item.tokens, 0);
+    const pricedModels = cost?.priced_models ?? 0;
+    // Nothing in range has a price: say so instead of showing $0.
+    const noPrices = pricedModels === 0 && unpriced.length > 0;
+    const money = (value: number) => (noPrices ? '—' : formatCost(value));
+    const totalCost = cost?.total ?? 0;
+    const share = totalCost > 0 ? Math.round(((cost?.input ?? 0) / totalCost) * 100) : null;
+    const peakCost = (cost?.daily ?? []).reduce<{ day: string; cost: number } | null>((best, p) => (p.cost > (best?.cost ?? 0) ? p : best), null);
+    const costReadouts: MeterReadout[] = [
+      { label: 'Input cost', value: money(cost?.input ?? 0) },
+      { label: 'Output cost', value: money(cost?.output ?? 0) },
+      { label: 'Priced requests', value: (cost?.priced_requests ?? 0).toLocaleString() },
+      { label: 'Per request', value: cost?.priced_requests ? formatCost(totalCost / cost.priced_requests) : '—' },
+      { label: 'Priced models', value: `${pricedModels} / ${pricedModels + unpriced.length}` },
+      { label: 'Active days', value: String(activeDays) },
+    ];
+    return (
+      <Card withBorder className="meterCard">
+        {header('Total cost')}
+        <div className="meterBody">
+          {noPrices ? <div className="odometer well meterNoPrice">No prices set</div> : <CostOdometer value={totalCost} />}
+          <div className="meterReadouts">
+            {costReadouts.map((item) => <div key={item.label} className="meterReadout"><span className="lbl">{item.label}</span><b className="num">{item.value}</b></div>)}
+          </div>
+        </div>
+        {unpriced.length > 0 ? (
+          <div className="meterUnpriced" title={unpriced.map(item => `${item.model}: ${item.tokens.toLocaleString()} tokens`).join('\n')}>
+            <Bi name="exclamation-triangle" />
+            <span>Not in the total: {formatCompact(unpricedTokens)} tokens from {unpriced.length === 1 ? '1 model' : `${unpriced.length} models`} without a price ({unpriced.slice(0, 3).map(item => item.model).join(', ')}{unpriced.length > 3 ? `, +${unpriced.length - 3} more` : ''}).</span>
+          </div>
+        ) : null}
+        <div className="meterCaption">
+          <span>{share === null ? 'USD at current model prices' : `Input ${share}% · Output ${100 - share}% · USD at current model prices`}</span>
+          {peakCost ? <span>Peak day {shortDate(peakCost.day)} · {formatCost(peakCost.cost)}</span> : null}
+        </div>
+      </Card>
+    );
+  }
   return (
     <Card withBorder className="meterCard">
-      <Text component="h2" className="lbl cardTitle">Total tokens · {rangeText}</Text>
+      {header('Total tokens')}
       <div className="meterBody">
         <Odometer value={total} />
         <div className="meterReadouts">
@@ -439,7 +531,8 @@ export function LoadedModelsCard({ models }: { models: QueueModelSummary[] | nul
 
 export type TrendMetric = 'total_tokens' | 'requests' | 'input_tokens' | 'output_tokens';
 
-export function TrendAreaChart({ points, metric, tone }: { points: { day: string; requests: number; input_tokens: number; output_tokens: number; total_tokens: number }[]; metric: TrendMetric; tone: string }) {
+/** With `cost`, the token fields of `points` hold US dollars. */
+export function TrendAreaChart({ points, metric, tone, cost = false }: { cost?: boolean; points: { day: string; requests: number; input_tokens: number; output_tokens: number; total_tokens: number }[]; metric: TrendMetric; tone: string }) {
   const [hover, setHover] = useState<number | null>(null);
   const wrapRef = React.useRef<HTMLDivElement>(null);
   const [measured, setMeasured] = useState(900);
@@ -454,12 +547,13 @@ export function TrendAreaChart({ points, metric, tone }: { points: { day: string
   }, []);
   const width = measured;
   const height = 300;
-  const pad = { top: 20, right: 56, bottom: 36, left: 12 };
+  const pad = { top: 20, right: cost ? 68 : 56, bottom: 36, left: 12 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
   if (points.length === 0) return <div className="lineChartEmpty" ref={wrapRef}><Text c="dimmed">No usage logged yet.</Text></div>;
   const values = points.map(point => point[metric]);
-  const maxValue = Math.max(1, ...values);
+  const costAxis = cost && metric !== 'requests';
+  const maxValue = chartMax(values, costAxis);
   const xFor = (index: number) => pad.left + (points.length <= 1 ? plotW / 2 : (index / (points.length - 1)) * plotW);
   const yFor = (value: number) => pad.top + plotH - (value / maxValue) * plotH;
   const line = values.map((value, index) => `${index === 0 ? 'M' : 'L'} ${xFor(index)} ${yFor(value)}`).join(' ');
@@ -482,7 +576,7 @@ export function TrendAreaChart({ points, metric, tone }: { points: { day: string
       </defs>
       {[0, 0.25, 0.5, 0.75, 1].map(ratio => {
         const y = pad.top + plotH - ratio * plotH;
-        return <g key={ratio}><line x1={pad.left} x2={width - pad.right} y1={y} y2={y} className="chartGrid" strokeDasharray={ratio === 0 ? undefined : '4 6'} /><text x={width - pad.right + 10} y={y + 4} className="chartAxisText">{formatCompact(Math.round(maxValue * ratio))}</text></g>;
+        return <g key={ratio}><line x1={pad.left} x2={width - pad.right} y1={y} y2={y} className="chartGrid" strokeDasharray={ratio === 0 ? undefined : '4 6'} /><text x={width - pad.right + 10} y={y + 4} className="chartAxisText">{cost ? formatCostAxis(maxValue * ratio) : formatCompact(Math.round(maxValue * ratio))}</text></g>;
       })}
       <path d={area} fill={`url(#${gradId})`} />
       <path d={line} className="trendLine" />
@@ -494,7 +588,7 @@ export function TrendAreaChart({ points, metric, tone }: { points: { day: string
           <g transform={`translate(${tipLeft ? hx - 234 : hx + 14} ${pad.top + 8})`} className="chartTooltip">
             <rect width="220" height="148" rx="12" />
             <text x="16" y="30" className="chartTooltipTitle" style={{ fontSize: 14 }}>{hp.day}</text>
-            {([['Requests', hp.requests], ['Input', hp.input_tokens], ['Output', hp.output_tokens], ['Total', hp.total_tokens]] as [string, number][]).map(([label, value], i) => <g key={label} transform={`translate(0 ${i * 24})`}><text x="16" y="62" className="chartAxisText">{label}</text><text x="204" y="62" textAnchor="end" className="chartTooltipValue" style={{ fontSize: 13 }}>{value.toLocaleString()}</text></g>)}
+            {([['Requests', hp.requests], ['Input', hp.input_tokens], ['Output', hp.output_tokens], ['Total', hp.total_tokens]] as [string, number][]).map(([label, value], i) => <g key={label} transform={`translate(0 ${i * 24})`}><text x="16" y="62" className="chartAxisText">{label}</text><text x="204" y="62" textAnchor="end" className="chartTooltipValue" style={{ fontSize: 13 }}>{cost && label !== 'Requests' ? formatCost(value) : value.toLocaleString()}</text></g>)}
           </g>
         </g>
       ) : null}
@@ -513,6 +607,7 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
   const [filterUserId, setFilterUserId] = useState<string | null>(null);
   const [filterModel, setFilterModel] = useState<string | null>(null);
   const [chartTab, setChartTab] = useState<TrendMetric | 'by_model'>('total_tokens');
+  const [view, setView] = useState<MeterView>('tokens');
   const [detailFocus, setDetailFocus] = useState<UsageDetailFocus | null>(null);
   const { startTs, endTs } = getTimeWindow(timeRange, customStart, customEnd);
   const { data: users } = useAsyncData<UserAccount[]>(
@@ -551,13 +646,39 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
     { label: 'Output', value: data?.output_tokens ?? 0, color: 'var(--cyan)' },
   ].filter(slice => slice.value > 0);
   const peakDay = displayDailyUsage.reduce<{ day: string; total_tokens: number } | null>((best, p) => (!best || p.total_tokens > best.total_tokens ? p : best), null);
+  const isCost = view === 'cost';
+  const cost = data?.cost ?? null;
+  const unpricedCount = cost?.unpriced.length ?? 0;
+  const noPrices = cost !== null && cost.priced_models === 0 && unpricedCount > 0;
+  const costEmptyText = noPrices ? 'No model in this range has a price.' : 'No cost in this range.';
+  const costSlices = useMemo(() => buildSlices((cost?.models ?? []).filter(m => m.priced).map(m => ({ label: m.model, value: m.input + m.output }))), [cost]);
+  const ioCostSlices: DonutSlice[] = [
+    { label: 'Input', value: cost?.input ?? 0, color: 'var(--accent)' },
+    { label: 'Output', value: cost?.output ?? 0, color: 'var(--cyan)' },
+  ].filter(slice => slice.value > 0);
+  const dailyCost = useMemo(() => {
+    const byDay = new Map((cost?.daily ?? []).map(point => [point.day, point]));
+    return displayDailyUsage.map(({ day, requests }) => {
+      const point = byDay.get(day);
+      return { day, requests, input_tokens: point?.input ?? 0, output_tokens: point?.output ?? 0, total_tokens: point?.cost ?? 0 };
+    });
+  }, [cost, displayDailyUsage]);
+  const modelDailyCost = useMemo(() => (cost?.model_daily ?? []).map(({ day, model, cost: value }) => ({ day, model, total_tokens: value })), [cost]);
+  const modelCostTable = useTableState<ModelCost>(cost?.models, (item) => item.model, {
+    defaultShown: '10',
+    filters: [
+      { key: 'model', label: 'Model', value: (item) => item.model, allLabel: 'All models' },
+      { key: 'price', label: 'Price', value: (item) => (item.priced ? 'set' : 'unpriced'), options: [{ value: 'set', label: 'Set' }, { value: 'unpriced', label: 'Unpriced' }] },
+    ],
+  });
+  const activeDays = displayDailyUsage.filter(p => p.requests > 0).length;
   const readouts = [
     { label: 'Input', value: formatCompact(data?.input_tokens ?? 0) },
     { label: 'Output', value: formatCompact(data?.output_tokens ?? 0) },
     { label: 'Requests', value: (data?.request_count ?? 0).toLocaleString() },
     { label: 'Per request', value: data?.request_count ? formatCompact(Math.round(totalTokens / data.request_count)) : '—', unit: data?.request_count ? 'tok' : undefined },
     { label: 'Models', value: String(modelUsage.length) },
-    { label: 'Active days', value: String(displayDailyUsage.filter(p => p.requests > 0).length) },
+    { label: 'Active days', value: String(activeDays) },
   ];
   const queue = useAsyncData<QueueSnapshot>(
     () => invoke('queue_status', { requesterUserId: currentUser.id, requesterRole: currentUser.role, scope: 'mine' }),
@@ -648,13 +769,22 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
       />
     </Modal>
     <div className="overviewHero">
-      <MeterCard rangeText={rangeText} total={totalTokens} readouts={readouts} inputShare={totalTokens > 0 ? (data?.input_tokens ?? 0) / totalTokens : null} peak={peakDay && peakDay.total_tokens > 0 ? `${shortDate(peakDay.day)} · ${formatCompact(peakDay.total_tokens)} tokens` : null} />
+      <MeterCard view={view} onViewChange={setView} cost={cost} activeDays={activeDays} rangeText={rangeText} total={totalTokens} readouts={readouts} inputShare={totalTokens > 0 ? (data?.input_tokens ?? 0) / totalTokens : null} peak={peakDay && peakDay.total_tokens > 0 ? `${shortDate(peakDay.day)} · ${formatCompact(peakDay.total_tokens)} tokens` : null} />
       <LoadedModelsCard models={queue.data?.models ?? null} />
+    </div>
+    <div className="meterHeader">
+      <Text component="h2" className="lbl cardTitle">{isCost ? 'Cost share' : 'Usage share'}</Text>
+      <ViewSwitch view={view} onChange={setView} />
     </div>
     <SimpleGrid className="metricRail" cols={{ base: 1, sm: 3 }}>
       <DonutCard title="Requests by model" subtitle={rangeText} slices={requestSlices} onOpen={() => setDetailFocus('requests')} />
-      <DonutCard title="Tokens by model" subtitle={rangeText} slices={tokenSlices} onOpen={() => setDetailFocus('tokens')} />
-      <DonutCard title="Input vs output" subtitle={rangeText} slices={ioSlices} onOpen={() => setDetailFocus('io')} />
+      {isCost ? <>
+        <DonutCard title="Cost by model" subtitle={unpricedCount > 0 ? `${rangeText} · ${unpricedCount} unpriced not shown` : rangeText} slices={costSlices} format={formatCost} emptyText={costEmptyText} onOpen={() => setDetailFocus('tokens')} />
+        <DonutCard title="Input vs output cost" subtitle={rangeText} slices={ioCostSlices} format={formatCost} emptyText={costEmptyText} onOpen={() => setDetailFocus('io')} />
+      </> : <>
+        <DonutCard title="Tokens by model" subtitle={rangeText} slices={tokenSlices} onOpen={() => setDetailFocus('tokens')} />
+        <DonutCard title="Input vs output" subtitle={rangeText} slices={ioSlices} onOpen={() => setDetailFocus('io')} />
+      </>}
     </SimpleGrid>
     <UsageDetailModal
       opened={detailFocus !== null}
@@ -667,15 +797,42 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
     <Card withBorder className="dailyUsagePanel">
       <Group justify="space-between" align="center" className="dailyUsageHeader">
         <div className="chartTabs">
-          {([['total_tokens', 'Tokens'], ['requests', 'Requests'], ['input_tokens', 'Input'], ['output_tokens', 'Output'], ['by_model', 'By model']] as [TrendMetric | 'by_model', string][]).map(([key, label]) => <button key={key} type="button" className={chartTab === key ? 'chartTab active' : 'chartTab'} aria-pressed={chartTab === key} onClick={() => setChartTab(key)}>{label}</button>)}
+          {([['total_tokens', isCost ? 'Cost' : 'Tokens'], ['requests', 'Requests'], ['input_tokens', 'Input'], ['output_tokens', 'Output'], ['by_model', 'By model']] as [TrendMetric | 'by_model', string][]).map(([key, label]) => <button key={key} type="button" className={chartTab === key ? 'chartTab active' : 'chartTab'} aria-pressed={chartTab === key} onClick={() => setChartTab(key)}>{label}</button>)}
         </div>
+        <ViewSwitch view={view} onChange={setView} />
       </Group>
       <div className="trendBody">
-        {chartTab === 'by_model'
-          ? <ModelDailyTokenChart points={data?.model_daily_usage ?? []} days={displayDays} hiddenModels={hiddenChartModels} onToggleModel={toggleChartModel} />
-          : <TrendAreaChart points={displayDailyUsage} metric={chartTab} tone={chartTab === 'requests' ? 'green' : chartTab === 'input_tokens' ? 'blue' : chartTab === 'output_tokens' ? 'cyan' : 'blue'} />}
+        {isCost && noPrices && chartTab !== 'requests'
+          ? <div className="lineChartEmpty"><Text c="dimmed">{costEmptyText}</Text></div>
+          : chartTab === 'by_model'
+          ? <ModelDailyTokenChart cost={isCost} points={isCost ? modelDailyCost : data?.model_daily_usage ?? []} days={displayDays} hiddenModels={hiddenChartModels} onToggleModel={toggleChartModel} />
+          : <TrendAreaChart cost={isCost} points={isCost ? dailyCost : displayDailyUsage} metric={chartTab} tone={chartTab === 'requests' ? 'green' : chartTab === 'input_tokens' ? 'blue' : chartTab === 'output_tokens' ? 'cyan' : 'blue'} />}
       </div>
     </Card>
-    <Card withBorder><Group justify="space-between" align="end"><Text component="h2" className="lbl cardTitle">Model breakdown</Text><TableControls {...modelBreakdownTable.controls} searchPlaceholder="Model name…" /></Group><Table.ScrollContainer minWidth={isPhone ? 0 : 760}><Table mt="md" className="stackTable"><Table.Thead><Table.Tr><Table.Th>Model</Table.Th><Table.Th>Provider</Table.Th><Table.Th>Requests</Table.Th><Table.Th>Input</Table.Th><Table.Th>Output</Table.Th><Table.Th>Total</Table.Th></Table.Tr></Table.Thead><Table.Tbody>{modelBreakdownTable.rows.map((item) => <Table.Tr key={item.model}><Table.Td data-label="Model">{item.model}</Table.Td><Table.Td data-label="Provider"><Badge color="green" variant="light">Local</Badge></Table.Td><Table.Td data-label="Requests">{item.requests.toLocaleString()}</Table.Td><Table.Td data-label="Input">{item.input_tokens.toLocaleString()}</Table.Td><Table.Td data-label="Output">{item.output_tokens.toLocaleString()}</Table.Td><Table.Td data-label="Total">{(item.input_tokens + item.output_tokens).toLocaleString()}</Table.Td></Table.Tr>)}</Table.Tbody></Table></Table.ScrollContainer>{modelBreakdownTable.noMatches ? <NoMatches search={modelBreakdownTable.search} filtered={modelBreakdownTable.filtersActive} /> : null}</Card>
+    <Card withBorder><Group justify="space-between" align="end"><Group gap="md"><Text component="h2" className="lbl cardTitle">Model breakdown</Text><ViewSwitch view={view} onChange={setView} /></Group><TableControls {...(isCost ? modelCostTable : modelBreakdownTable).controls} searchPlaceholder="Model name…" /></Group>
+      {isCost ? <>
+        <Table.ScrollContainer minWidth={isPhone ? 0 : 760}>
+          <Table mt="md" className="stackTable">
+            <Table.Thead><Table.Tr><Table.Th>Model</Table.Th><Table.Th>Provider</Table.Th><Table.Th>Requests</Table.Th><Table.Th>Input cost</Table.Th><Table.Th>Output cost</Table.Th><Table.Th>Total cost</Table.Th></Table.Tr></Table.Thead>
+            <Table.Tbody>{modelCostTable.rows.map((item) => {
+              const money = (value: number) => (item.priced ? formatCost(value) : '—');
+              return (
+                <Table.Tr key={item.model}>
+                  <Table.Td data-label="Model">{item.model}</Table.Td>
+                  <Table.Td data-label="Provider"><Badge color="green" variant="light">Local</Badge></Table.Td>
+                  <Table.Td data-label="Requests">{item.requests.toLocaleString()}</Table.Td>
+                  <Table.Td data-label="Input cost">{money(item.input)}</Table.Td>
+                  <Table.Td data-label="Output cost">{money(item.output)}</Table.Td>
+                  <Table.Td data-label="Total cost">{item.priced ? money(item.input + item.output) : <Badge color="amber" variant="outline">Unpriced</Badge>}</Table.Td>
+                </Table.Tr>
+              );
+            })}</Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
+        {modelCostTable.noMatches ? <NoMatches search={modelCostTable.search} filtered={modelCostTable.filtersActive} /> : null}
+      </> : <>
+        <Table.ScrollContainer minWidth={isPhone ? 0 : 760}><Table mt="md" className="stackTable"><Table.Thead><Table.Tr><Table.Th>Model</Table.Th><Table.Th>Provider</Table.Th><Table.Th>Requests</Table.Th><Table.Th>Input</Table.Th><Table.Th>Output</Table.Th><Table.Th>Total</Table.Th></Table.Tr></Table.Thead><Table.Tbody>{modelBreakdownTable.rows.map((item) => <Table.Tr key={item.model}><Table.Td data-label="Model">{item.model}</Table.Td><Table.Td data-label="Provider"><Badge color="green" variant="light">Local</Badge></Table.Td><Table.Td data-label="Requests">{item.requests.toLocaleString()}</Table.Td><Table.Td data-label="Input">{item.input_tokens.toLocaleString()}</Table.Td><Table.Td data-label="Output">{item.output_tokens.toLocaleString()}</Table.Td><Table.Td data-label="Total">{(item.input_tokens + item.output_tokens).toLocaleString()}</Table.Td></Table.Tr>)}</Table.Tbody></Table></Table.ScrollContainer>{modelBreakdownTable.noMatches ? <NoMatches search={modelBreakdownTable.search} filtered={modelBreakdownTable.filtersActive} /> : null}
+      </>}
+    </Card>
   </Stack>;
 }
