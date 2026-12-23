@@ -33,7 +33,7 @@ SQLite is stored under the Tauri app data directory as `llmeter.sqlite`. First l
 
 ## API Surface
 
-- `GET /v1/models`
+- `GET /v1/models` (loaded models, with context window, default sampling values and thinking support; see Model information)
 - `POST /v1/chat/completions` (`"stream": true` streams OpenAI `chat.completion.chunk` events as the model generates, ending with `data: [DONE]`; the usage chunk is sent only with `stream_options.include_usage`)
 - `POST /v1/messages` (Anthropic Messages format; `"stream": true` streams `text_delta` events, tool calls arrive as complete `tool_use` blocks at the end)
 
@@ -42,6 +42,19 @@ A streaming request that fails before generating (unknown model, bad parameters,
 ### Reasoning effort
 
 `POST /v1/chat/completions` takes `reasoning_effort` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). When a model loads, `reasoning::detect` reads its chat template (llama-server `GET /props`, or the MLX folder's template file) for the levels it accepts and the variable that switches thinking off; the result is `LoadedModelStatus.reasoning`. `runtime_backend::prepare_payload` then replaces the field with `chat_template_kwargs`, moved to the nearest level the model has. Order of precedence: the request, the model's `reasoning_effort` load setting, the template's own default. Models without reasoning options ignore it. `/v1/messages` and `/api/v1/chat` have no field for it and use the load setting.
+
+### Model information
+
+Each entry of `GET /v1/models` keeps OpenAI's `id`, `object`, `created` and `owned_by` and adds what LLMeter knows about the loaded model. `model_info::describe` works it out once, at load. `null` always means unknown, never a guess.
+
+| Field | Meaning |
+| --- | --- |
+| `type` | `llm`, `vlm`, `embedding`, `reranker` or `audio` |
+| `input_modalities` | What the model accepts as LLMeter runs it: `text`, plus `image` for a GGUF with a projector |
+| `context_length` | Context window in use, in tokens. GGUF: what llama-server reports; mlx-lm has no such setting, so the model's own limit |
+| `max_context_length` | The longest context the model was made for |
+| `default_parameters` | `temperature`, `top_k`, `top_p`, `min_p`, `repeat_penalty`, `presence_penalty` that apply when a request does not name them. GGUF: read from llama-server (`GET /props`), so its built-in defaults are included. MLX: the load settings; a value that is not set there is `null` and mlx-lm's own default applies. `null` as a whole for embedding and reranker models |
+| `reasoning` | `supported`; `levels` for `reasoning_effort` (empty = thinking is only on or off); `can_disable` (`none` turns it off); `default_effort` (`null` = the chat template decides). `null` as a whole when the chat template could not be read |
 
 ### Request queue limits
 

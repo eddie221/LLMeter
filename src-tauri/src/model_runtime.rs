@@ -1,5 +1,6 @@
 use crate::child_guard::ChildGuard;
 use crate::db::Db;
+use crate::model_info::ModelInfo;
 use crate::runtime_backend::{launch_command, RuntimeBackend};
 use crate::reasoning::ReasoningSupport;
 use crate::types::{LoadedModelStatus, ModelLoadSettings, ModelRecord, QueueModelSummary, QueueSnapshot, QueueTask};
@@ -140,6 +141,7 @@ struct LoadedModel {
     n_threads: Option<u32>,
     load_settings: Option<ModelLoadSettings>,
     reasoning: Option<ReasoningSupport>,
+    info: ModelInfo,
     child: Child,
     /// Held only for its effect: stops `child` if LLMeter dies without shutting down.
     _guard: ChildGuard,
@@ -509,16 +511,21 @@ impl ModelRuntime {
         crate::runtime_backend::prepare_payload(loaded.backend, payload, loaded.load_settings.as_ref(), loaded.reasoning.as_ref())
     }
 
-    /// The chat template a llama-server process is using (`GET /props`).
-    async fn llama_chat_template(&self, port: u16) -> Option<String> {
+    /// What `/v1/models` reports about each loaded model, by runtime name.
+    pub async fn model_infos(&self) -> HashMap<String, ModelInfo> {
+        self.inner.lock().await.iter().map(|(name, m)| (name.clone(), m.info.clone())).collect()
+    }
+
+    /// What a llama-server process says about itself (`GET /props`): its chat template,
+    /// context size and default sampling values.
+    async fn llama_props(&self, port: u16) -> Option<serde_json::Value> {
         let response = self.client
             .get(format!("http://127.0.0.1:{port}/props"))
             .timeout(Duration::from_secs(5))
             .send()
             .await
             .ok()?;
-        let props: serde_json::Value = response.json().await.ok()?;
-        props["chat_template"].as_str().map(str::to_string)
+        response.error_for_status().ok()?.json().await.ok()
     }
 
     pub async fn embeddings_endpoint_for(&self, model_name: &str) -> Result<String, String> {
@@ -792,12 +799,25 @@ impl ModelRuntime {
         }
 
         // The model's chat template says which reasoning options it has.
+        let props = match backend {
+            RuntimeBackend::LlamaCpp => self.llama_props(port).await,
+            _ => None,
+        };
         let template = match backend {
-            RuntimeBackend::LlamaCpp => self.llama_chat_template(port).await,
+            RuntimeBackend::LlamaCpp => props.as_ref().and_then(|p| p["chat_template"].as_str()).map(str::to_string),
             RuntimeBackend::Mlx => crate::reasoning::mlx_chat_template(std::path::Path::new(&model.path)),
             RuntimeBackend::MlxEmbeddings => None,
         };
         let reasoning = template.as_deref().and_then(crate::reasoning::detect);
+        let info = crate::model_info::describe(
+            backend,
+            &model,
+            effective_context_length,
+            load_settings.as_ref(),
+            props.as_ref(),
+            template.is_some(),
+            reasoning.as_ref(),
+        );
 
         tracing::info!("[{}] model ready on port {}", runtime_name, port);
         self.push_log(format!("[{runtime_name}] Ready — model loaded on :{port}")).await;
@@ -816,6 +836,7 @@ impl ModelRuntime {
                 n_threads,
                 load_settings,
                 reasoning,
+                info,
                 child,
                 _guard: guard,
                 backend,
@@ -1495,6 +1516,9 @@ HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port')+1])), Handler).se
         let statuses = runtime.statuses().await;
         assert_eq!(statuses.iter().filter(|s| s.loaded).count(), 2);
         assert_ne!(statuses[0].port, statuses[1].port);
+        let infos = runtime.model_infos().await;
+        assert_eq!(infos[&gguf.name].context_length, Some(4096));
+        assert_eq!(infos[&mlx.name].context_length, None);
         for (model, expected) in [(&gguf, gguf.name.as_str()), (&mlx, "default_model")] {
             let request: ChatCompletionRequest = serde_json::from_value(serde_json::json!({
                 "model":model.name,"messages":[{"role":"user","content":"hello"}]

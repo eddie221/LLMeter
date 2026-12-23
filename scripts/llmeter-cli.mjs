@@ -233,6 +233,25 @@ function loadedRows(loadedModels) {
   }));
 }
 
+function apiModelRows(models) {
+  return (models ?? []).map(model => ({
+    id: model.id,
+    type: model.type ?? model.object ?? 'model',
+    ctx: model.context_length ?? '-',
+    temp: model.default_parameters?.temperature ?? '-',
+    topK: model.default_parameters?.top_k ?? '-',
+    topP: model.default_parameters?.top_p ?? '-',
+    thinking: thinkingLabel(model.reasoning),
+    owned_by: model.owned_by ?? 'local',
+  }));
+}
+
+function thinkingLabel(reasoning) {
+  if (!reasoning) return '-';
+  if (!reasoning.supported) return 'no';
+  return reasoning.levels.length ? reasoning.levels.join('/') : 'on/off';
+}
+
 async function printStatus(baseUrl, args) {
   const data = await request(baseUrl, '/web/server', args);
   if (args.json) {
@@ -325,9 +344,14 @@ async function main() {
   if (command === 'api-models') {
     const data = await request(baseUrl, '/v1/models', args);
     if (args.json) printJson(data);
-    else printTable((data.data ?? []).map(model => ({ id: model.id, object: model.object ?? 'model', owned_by: model.owned_by ?? 'local' })), [
+    else printTable(apiModelRows(data.data), [
       { key: 'id', label: 'Model' },
-      { key: 'object', label: 'Type' },
+      { key: 'type', label: 'Type' },
+      { key: 'ctx', label: 'Context' },
+      { key: 'temp', label: 'Temp' },
+      { key: 'topK', label: 'Top K' },
+      { key: 'topP', label: 'Top P' },
+      { key: 'thinking', label: 'Thinking' },
       { key: 'owned_by', label: 'Owner' },
     ]);
     return;
