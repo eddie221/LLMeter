@@ -71,6 +71,7 @@ export const defaultModelLoadSettings: ModelLoadSettings = {
   n_gpu_layers: null,
   n_cpu_moe: null,
   kv_on_cpu: false,
+  compact_percent: null,
 };
 
 // Instrument palette: amber first, then hues that stay apart on graphite.

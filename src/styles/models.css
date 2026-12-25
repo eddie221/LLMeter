@@ -177,19 +177,11 @@
   padding: 14px;
 }
 
-.contextLengthSlider {
-  margin-bottom: 22px;
-}
-
-.contextLengthSlider .mantine-Slider-markLabel {
-  color: var(--muted);
-  font-size: 12px;
-  margin-top: 7px;
-  white-space: nowrap;
-}
-
-.contextLengthSlider .mantine-Slider-markLabel:last-of-type {
-  transform: translateX(-100%);
+.contextLimits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  justify-content: space-between;
 }
 
 .selectableModelRow {

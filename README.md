@@ -197,7 +197,8 @@ llmeter model status              Show currently loaded models
 |---|---|
 | `--name <n>` | Model name (alternative to `--id`) |
 | `--id <id>` | Model ID |
-| `--ctx <n>` | Context window size in tokens |
+| `--ctx <n>` | Context window size in tokens (GGUF and MLX) |
+| `--compact <percent>` | Summarize older messages when a chat fills this much of the context (`30`-`90`, default off) |
 | `--threads <n>` | CPU threads to use |
 | `--temperature <f>` | Sampling temperature (e.g. `0.8`) |
 | `--top-p <f>` | Top-p nucleus sampling (e.g. `0.95`) |

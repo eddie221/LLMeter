@@ -326,6 +326,13 @@ pub async fn run_chat_with(
         .collect::<Vec<_>>()
         .join("\n");
 
+    // Logs keep what the client sent; the model may get a compacted version of it.
+    let request = match runtime.context_policy(&request.model).await {
+        Some(policy) => crate::compact::fit_request(db, runtime, &endpoint, request, policy, owner).await?,
+        None => request,
+    };
+    let estimated_tokens = crate::compact::estimate(&request);
+
     let mut payload = runtime.prepare_chat_payload(&request.model, serde_json::to_value(&request).map_err(|e| e.to_string())?).await?;
     let t0 = std::time::Instant::now();
     let mut streamed: Option<ChatCompletionResponse> = None;
@@ -388,6 +395,9 @@ pub async fn run_chat_with(
         .as_ref()
         .map(|usage| usage.prompt_tokens)
         .unwrap_or_else(|| token_estimate(&input_text));
+    if let Some(usage) = &parsed.usage {
+        runtime.compactor.learn(&request.model, estimated_tokens, usage.prompt_tokens);
+    }
     let output_tokens = parsed
         .usage
         .as_ref()

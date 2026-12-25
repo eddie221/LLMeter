@@ -271,6 +271,10 @@ pub struct ModelLoadSettings {
     /// `--no-kv-offload`: keep the KV cache in system RAM instead of on the GPU.
     #[serde(default)]
     pub kv_on_cpu: bool,
+    /// Summarize older messages when a chat fills this percent of the context window (see
+    /// `compact.rs`; llama.cpp and MLX). `None` = off.
+    #[serde(default)]
+    pub compact_percent: Option<u32>,
 }
 
 fn default_cache_reuse() -> Option<u32> {

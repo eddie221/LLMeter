@@ -43,6 +43,7 @@ import type {
 } from '../types';
 import { defaultModelLoadSettings } from '../constants';
 import { Bi } from '../components/Bi';
+import { ContextFields, clampContext, rememberContext, savedContext, useContextLimits } from '../components/ContextFields';
 import { AccelerationFields, ReasoningEffortField, rememberAcceleration, savedAcceleration } from '../components/AccelerationFields';
 import { ConfirmModal, EmptyState, ErrorCard, Header, LoadSettingsSection, NoMatches, StatusToast, TableControls } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
@@ -396,7 +397,8 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [selectedModelId, setSelectedModelId] = useState<number | null>(null);
   const [selectedLoadedName, setSelectedLoadedName] = useState<string | null>(null);
-  const [contextLength, setContextLength] = useState<number>(4096);
+  // null = the default for the model (see useContextLimits).
+  const [contextChoice, setContextChoice] = useState<number | null>(null);
   const [nThreads, setNThreads] = useState<number | ''>(10);
   const [loadSettings, setLoadSettings] = useState<ModelLoadSettings>(defaultModelLoadSettings);
   const [stopStringInput, setStopStringInput] = useState('');
@@ -422,7 +424,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   // The model picked in the Load Model dialog and the settings it will be loaded with.
   const [pickedModelId, setPickedModelId] = useState<number | null>(null);
   const [pickedSettings, setPickedSettings] = useState<ModelLoadSettings>(defaultModelLoadSettings);
-  const [pickedContextLength, setPickedContextLength] = useState<number>(4096);
+  const [pickedContext, setPickedContext] = useState<number | null>(null);
   const [mmprojectPathInput, setMmprojPathInput] = useState('');
   const [savingMmproj, setSavingMmproj] = useState(false);
   const [logLines, setLogLines] = useState<string[]>([]);
@@ -752,19 +754,19 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const selectedIsLoaded = Boolean(selectedLoadedStatus?.loaded);
   const selectedIsLoadable = Boolean(selectedModel && selectedModel.status !== 'unsupported');
   const isMlxModel = selectedModel?.format === 'mlx';
-  const contextLengthMax = selectedModel?.context_length_max ?? 131072;
   const isEmbeddingModel = !isMlxModel && (selectedModel?.model_type === 'feature-extraction' || selectedModel?.model_type === 'sentence-similarity');
   const loadControlsDisabled = modelLoading || !selectedModel || (!selectedIsLoaded && !selectedIsLoadable);
   const draftCandidates = (data ?? []).filter(m => m.format === 'gguf' && m.status === 'ready' && m.id !== selectedModel?.id);
-  const setClampedContextLength = (value: number) => setContextLength(Math.min(contextLengthMax, Math.max(512, Number(value) || 4096)));
+  const machineFit = useMachineFit(true);
   const currentLoadSettings = { ...loadSettings };
+  const contextLimits = useContextLimits(selectedModel, loadSettings, machineFit.hardware);
+  const contextLength = clampContext(contextChoice ?? contextLimits.initial, contextLimits.max);
   const settingsChanged = Boolean(selectedIsLoaded && selectedLoadedStatus && (
-    (!isMlxModel && (contextLength !== (selectedLoadedStatus.context_length ?? 4096) ||
-    (nThreads === '' ? 10 : nThreads) !== (selectedLoadedStatus.n_threads ?? 10))) ||
+    contextLength !== (selectedLoadedStatus.context_length ?? contextLimits.initial) ||
+    (!isMlxModel && ((nThreads === '' ? 10 : nThreads) !== (selectedLoadedStatus.n_threads ?? 10))) ||
     JSON.stringify(currentLoadSettings) !== JSON.stringify(selectedLoadedStatus.load_settings ?? defaultModelLoadSettings)
   ));
   const runtimeError = loadedStatuses.find(s => s.error)?.error ?? null;
-  const machineFit = useMachineFit(importOpen);
   const hfFitCandidates = React.useMemo(() => hfModels.map(hfFitCandidate), [hfModels]);
   const hfFits = useRepoFits(hfFitCandidates, machineFit.hardware, machineFit.calibration, PREFERENCES[hfPreference].speedWeight);
   const filteredHfModels = React.useMemo(() => hfModels.filter(model => {
@@ -818,7 +820,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
 
   const pickedModel = pickedModelId !== null ? loadableModels.find(m => m.id === pickedModelId) ?? null : null;
   const pickedIsMlx = pickedModel?.format === 'mlx';
-  const pickedContextMax = pickedModel?.context_length_max ?? 131072;
+  const pickedLimits = useContextLimits(pickedModel, pickedSettings, machineFit.hardware);
   const pickedDraftCandidates = (data ?? []).filter(m => m.format === 'gguf' && m.status === 'ready' && m.id !== pickedModel?.id);
 
   const closeLoadModelDialog = () => {
@@ -834,12 +836,12 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     if (selectedModel?.id === model.id) {
       // Same model as the Load Settings panel: start from what is set there.
       setPickedSettings({ ...currentLoadSettings });
-      setPickedContextLength(contextLength);
+      setPickedContext(contextChoice);
     } else {
       // Acceleration options belong to the model (e.g. its own draft model), so use the ones
       // it was last loaded with.
       setPickedSettings({ ...defaultModelLoadSettings, ...savedAcceleration(model.id, defaultModelLoadSettings), enable_embeddings: isEmbedding, pooling: model.pooling_type ?? null });
-      setPickedContextLength(model.format === 'mlx' ? (model.context_length_max ?? 4096) : Math.min(4096, model.context_length_max ?? 4096));
+      setPickedContext(savedContext(model.id));
     }
   };
 
@@ -853,12 +855,13 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     try {
       await invoke('load_model', {
         modelId: model.id,
-        contextLength: model.format === 'mlx' ? null : Math.min(pickedContextMax, Math.max(512, pickedContextLength)),
+        contextLength: clampContext(pickedContext ?? pickedLimits.initial, pickedLimits.max),
         nThreads: model.format === 'mlx' ? null : (nThreads === '' ? 10 : nThreads),
         loadSettings: model.format === 'mlx' ? { ...settings, enable_embeddings: false, pooling: null } : settings,
         requesterRole: currentUser.role,
       });
       rememberAcceleration(model.id, settings);
+      rememberContext(model.id, pickedContext);
       await refresh();
       setSelectedLoadedName(null);
     } catch (err) {
@@ -878,12 +881,13 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
       }
       await invoke('load_model', {
         modelId: selectedModel.id,
-        contextLength: selectedModel.format === 'mlx' ? null : contextLength,
+        contextLength,
         nThreads: selectedModel.format === 'mlx' ? null : (nThreads === '' ? 10 : nThreads),
         loadSettings: currentLoadSettings,
         requesterRole: currentUser.role,
       });
       rememberAcceleration(selectedModel.id, currentLoadSettings);
+      rememberContext(selectedModel.id, contextChoice);
       await refresh();
       setSelectedLoadedName(null);
     } catch (err) {
@@ -906,12 +910,12 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
 
   useEffect(() => {
     if (selectedLoadedStatus) {
-      setClampedContextLength(selectedLoadedStatus.context_length ?? 4096);
+      setContextChoice(selectedLoadedStatus.context_length);
       setNThreads(selectedLoadedStatus.n_threads ?? 10);
       const settings = selectedLoadedStatus.load_settings ?? defaultModelLoadSettings;
       setLoadSettings(isEmbeddingModel ? { ...settings, enable_embeddings: true, pooling: settings.pooling ?? selectedModel?.pooling_type ?? null } : settings);
     } else if (selectedModel) {
-      setClampedContextLength(selectedModel.format === 'mlx' ? (selectedModel.context_length_max ?? 4096) : 4096);
+      setContextChoice(selectedModel ? savedContext(selectedModel.id) : null);
       setNThreads(10);
       setLoadSettings({ ...defaultModelLoadSettings, ...savedAcceleration(selectedModel.id, defaultModelLoadSettings), enable_embeddings: isEmbeddingModel, pooling: selectedModel.pooling_type ?? null });
       setStopStringInput('');
@@ -1181,8 +1185,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                         <Tabs.Panel value="load" p="sm">
                           <Stack gap="sm">
                             <Text size="xs" fw={800} c="dimmed" style={{ textTransform: 'uppercase', letterSpacing: '0.08em', fontSize: 10 }}>Context</Text>
-                            <NumberInput size="xs" label="Context Length" description={selectedModel?.context_length_max ? `Up to ${selectedModel.context_length_max.toLocaleString()} tokens` : undefined} min={512} max={contextLengthMax} value={contextLength} onChange={(v) => typeof v === 'number' && setContextLength(v)} onBlur={() => setClampedContextLength(contextLength)} disabled={loadControlsDisabled || isMlxModel} />
-                            <Slider size="xs" min={512} max={contextLengthMax} step={512} value={Math.min(contextLength, contextLengthMax)} onChange={setClampedContextLength} disabled={loadControlsDisabled || isMlxModel} className="contextLengthSlider" marks={[{ value: 512, label: '512' }, { value: contextLengthMax, label: contextLengthMax.toLocaleString() }]} />
+                            <ContextFields size="xs" limits={contextLimits} value={contextChoice} onChange={setContextChoice} settings={loadSettings} onSettings={setLoadSettings} isMlx={isMlxModel} disabled={loadControlsDisabled} />
                             <Text size="xs" fw={800} c="dimmed" mt="xs" style={{ textTransform: 'uppercase', letterSpacing: '0.08em', fontSize: 10 }}>Threads</Text>
                             <NumberInput size="xs" label="CPU Threads" description="Inference threads (--threads)" min={1} max={256} value={nThreads} onChange={(v) => setNThreads(v === '' ? '' : Number(v))} disabled={loadControlsDisabled || isMlxModel} />
                             <Slider size="xs" min={1} max={64} step={1} value={nThreads === '' ? 10 : Math.min(64, nThreads)} onChange={(value) => setNThreads(value)} disabled={loadControlsDisabled || isMlxModel} />
@@ -1202,7 +1205,6 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                             <Slider size="xs" min={0} max={2} step={0.05} value={loadSettings.temperature} onChange={(value) => setLoadSettings({ ...loadSettings, temperature: value })} disabled={loadControlsDisabled} />
                             <Checkbox size="xs" labelPosition="right" label="Limit Response Length" checked={loadSettings.limit_response_length} onChange={(e) => setLoadSettings({ ...loadSettings, limit_response_length: e.currentTarget.checked })} disabled={loadControlsDisabled} />
                             {loadSettings.limit_response_length ? <NumberInput size="xs" label="Max Tokens" min={1} max={131072} value={loadSettings.max_tokens ?? 2048} onChange={(v) => setLoadSettings({ ...loadSettings, max_tokens: Number(v) || 2048 })} disabled={loadControlsDisabled} /> : null}
-                            <Select size="xs" label="Context Overflow" data={[{ value: 'truncate_middle', label: 'Truncate Middle' }, { value: 'truncate_start', label: 'Truncate Start' }, { value: 'error', label: 'Error' }]} value={loadSettings.context_overflow} onChange={(value) => setLoadSettings({ ...loadSettings, context_overflow: value ?? 'truncate_middle' })} disabled={loadControlsDisabled} />
                             <ReasoningEffortField size="xs" settings={loadSettings} onChange={setLoadSettings} disabled={loadControlsDisabled || isEmbeddingModel} />
                             <Divider label="Sampling" labelPosition="left" my={4} />
                             <NumberInput size="xs" label="Top K" min={0} max={1000} value={loadSettings.top_k ?? 40} onChange={(v) => setLoadSettings({ ...loadSettings, top_k: Number(v) || 0 })} disabled={loadControlsDisabled} />
@@ -1276,7 +1278,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                     <Stack gap="md">
                       <div className="loadSettingsIntro">
                         <Text component="h2" className="lbl cardTitle">Load settings</Text>
-                        {isMlxModel && <Text size="xs" c="dimmed">MLX uses the model’s context configuration and manages GPU execution automatically. Embedding models serve /v1/embeddings; the others are text generation only.</Text>}
+                        {isMlxModel && <Text size="xs" c="dimmed">MLX manages GPU execution automatically. Embedding models serve /v1/embeddings; the others are text generation only.</Text>}
                         {selectedModel ? <Text size="xs" c="dimmed">{selectedIsLoaded ? 'Editing' : 'Ready to load'} <Text span c="teal" fw={700}>{selectedModel.name}</Text>. {selectedIsLoaded ? 'Applying changes ejects and reloads this model.' : 'Choose settings, then load via the Server tab or the button below.'}</Text> : <Text size="xs" c="dimmed">Select a model to configure it before loading.</Text>}
                       </div>
                       <LoadSettingsSection title="Settings" open={settingsSectionOpen} onToggle={() => setSettingsSectionOpen(!settingsSectionOpen)}>
@@ -1284,12 +1286,10 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                         <Slider min={0} max={2} step={0.05} value={loadSettings.temperature} onChange={(value) => setLoadSettings({ ...loadSettings, temperature: value })} disabled={loadControlsDisabled} />
                         <Checkbox labelPosition="right" label="Limit Response Length" checked={loadSettings.limit_response_length} onChange={(e) => setLoadSettings({ ...loadSettings, limit_response_length: e.currentTarget.checked })} disabled={loadControlsDisabled} />
                         {loadSettings.limit_response_length ? <NumberInput label="Max Tokens" min={1} max={131072} value={loadSettings.max_tokens ?? 2048} onChange={(v) => setLoadSettings({ ...loadSettings, max_tokens: Number(v) || 2048 })} disabled={loadControlsDisabled} /> : null}
-                        <Select label="Context Overflow" data={[{ value: 'truncate_middle', label: 'Truncate Middle' }, { value: 'truncate_start', label: 'Truncate Start' }, { value: 'error', label: 'Error' }]} value={loadSettings.context_overflow} onChange={(value) => setLoadSettings({ ...loadSettings, context_overflow: value ?? 'truncate_middle' })} disabled={loadControlsDisabled} />
                         <ReasoningEffortField settings={loadSettings} onChange={setLoadSettings} disabled={loadControlsDisabled || isEmbeddingModel} />
                         <TextInput label="Stop Strings" placeholder="Enter a string and press Enter" value={stopStringInput} disabled={loadControlsDisabled} onChange={(e) => setStopStringInput(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); const value = stopStringInput.trim(); if (value && !loadSettings.stop_strings.includes(value)) { setLoadSettings({ ...loadSettings, stop_strings: [...loadSettings.stop_strings, value] }); setStopStringInput(''); } } }} />
                         {loadSettings.stop_strings.length > 0 ? <Group gap="xs">{loadSettings.stop_strings.map(stop => <Badge key={stop} variant="light" color="gray" style={{ cursor: 'pointer' }} onClick={() => setLoadSettings({ ...loadSettings, stop_strings: loadSettings.stop_strings.filter(item => item !== stop) })}>{stop} ×</Badge>)}</Group> : null}
-                        <NumberInput label="Context Length" description={selectedModel?.context_length_max ? `Token window size (--ctx-size), max ${selectedModel.context_length_max.toLocaleString()}` : 'Token window size (--ctx-size). Max unknown; using safe fallback.'} min={512} max={contextLengthMax} value={contextLength} onChange={(v) => typeof v === 'number' && setContextLength(v)} onBlur={() => setClampedContextLength(contextLength)} disabled={loadControlsDisabled || isMlxModel} />
-                        <Slider className="contextLengthSlider" min={512} max={contextLengthMax} step={512} value={Math.min(contextLength, contextLengthMax)} onChange={setClampedContextLength} disabled={loadControlsDisabled || isMlxModel} marks={[{ value: 512, label: '512' }, { value: contextLengthMax, label: contextLengthMax.toLocaleString() }]} />
+                        <ContextFields limits={contextLimits} value={contextChoice} onChange={setContextChoice} settings={loadSettings} onSettings={setLoadSettings} isMlx={isMlxModel} disabled={loadControlsDisabled} />
                         <NumberInput label="CPU Threads" description="Threads for inference (--threads)" min={1} max={256} value={nThreads} onChange={(v) => setNThreads(v === '' ? '' : Number(v))} disabled={loadControlsDisabled || isMlxModel} />
                         <Slider min={1} max={64} step={1} value={nThreads === '' ? 10 : Math.min(64, nThreads)} onChange={(value) => setNThreads(value)} disabled={loadControlsDisabled || isMlxModel} />
                         <div>
@@ -1386,21 +1386,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
             <div className="loadModelDialogSettings">
               <Text fw={700} size="sm">Load <Text span c="teal" fw={700}>{pickedModel.name}</Text></Text>
               <Stack gap="sm" className="loadModelDialogFields">
-              {pickedIsMlx ? (
-                <Text size="xs" c="dimmed">MLX uses the model’s own context length.</Text>
-              ) : (
-                <NumberInput
-                  label="Context Length"
-                  description={pickedModel.context_length_max ? `Token window size (--ctx-size), max ${pickedModel.context_length_max.toLocaleString()}` : 'Token window size (--ctx-size).'}
-                  min={512}
-                  max={pickedContextMax}
-                  step={512}
-                  allowDecimal={false}
-                  value={pickedContextLength}
-                  onChange={(v) => typeof v === 'number' && setPickedContextLength(v)}
-                  onBlur={() => setPickedContextLength(Math.min(pickedContextMax, Math.max(512, pickedContextLength || 4096)))}
-                />
-              )}
+              <ContextFields limits={pickedLimits} value={pickedContext} onChange={setPickedContext} settings={pickedSettings} onSettings={setPickedSettings} isMlx={pickedIsMlx} disabled={modelLoading} />
               <NumberInput
                 label="Auto-eject after (min)"
                 description="Unload the model after this many idle minutes. Leave empty to keep it loaded."

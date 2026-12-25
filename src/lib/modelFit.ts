@@ -50,6 +50,8 @@ export type ModelStructure = {
   quantGroupSize: number | null;
   /** Recurrent / convolution layers keep a fixed state instead of KV. */
   recurrent: boolean;
+  /** Extra per-token cache of layers with a sparse-attention index (Qwen4), kept at 16 bits. */
+  kvElementsIndex?: number;
 };
 
 export type FitTier = 'good' | 'tight' | 'no' | 'unknown';
@@ -139,7 +141,7 @@ export function parseGgufMetadata(buffer: ArrayBuffer): Record<string, unknown> 
   return out;
 }
 
-const STRUCTURE_CACHE_KEY = 'llmeter.modelStructure.v1';
+const STRUCTURE_CACHE_KEY = 'llmeter.modelStructure.v2';
 const memoryCache = new Map<string, Promise<ModelStructure | null>>();
 
 function readCache(): Record<string, ModelStructure> {
@@ -191,6 +193,20 @@ export function fetchConfigStructure(url: string, cacheKey: string, totalParams:
     if (!response.ok) return null;
     return structureFromConfig(await response.json() as Record<string, unknown>, totalParams);
   });
+}
+
+/** An imported model's structure, from its own files. `read` returns the first bytes of the GGUF, or config.json. */
+export async function readLocalStructure(format: string, read: (maxBytes: number) => Promise<ArrayBuffer>): Promise<ModelStructure | null> {
+  for (let bytes = 256 * 1024; bytes <= 16 * 1024 * 1024; bytes *= 4) {
+    const buffer = await read(format === 'mlx' ? 16 * 1024 * 1024 : bytes);
+    if (format === 'mlx') return structureFromConfig(JSON.parse(new TextDecoder().decode(buffer)) as Record<string, unknown>, null);
+    try {
+      return structureFromGguf(parseGgufMetadata(buffer), null);
+    } catch (err) {
+      if (!(err instanceof OutOfData) || buffer.byteLength < bytes) return null;
+    }
+  }
+  return null;
 }
 
 // ── Structure ────────────────────────────────────────────────────────────────────
@@ -262,10 +278,14 @@ export function structureFromConfig(root: Record<string, unknown>, totalParams: 
   let recurrent = false;
   for (let i = 0; i < layers; i++) {
     const kind = layerTypes?.[i] ?? 'full_attention';
-    if (kind.includes('sliding')) kvSwa += kvHeads * 2 * headDim;
+    if (kind === 'linear_attention') recurrent = true;
+    else if (kind.includes('sliding')) kvSwa += kvHeads * 2 * headDim;
     else if (kind.includes('attention')) kvFull += kvHeads * 2 * headDim;
-    else recurrent = true; // linear_attention, conv, mamba: fixed-size state
+    else recurrent = true; // conv, mamba: fixed-size state, like linear_attention
   }
+  // Qwen4 also caches a key and a pooled key per token for its attention index.
+  const indexDim = (num(text.indexer_head_dim) ?? 0) * (num(text.indexer_kv_heads) ?? 1) * 2;
+  const indexedLayers = indexDim ? (layerTypes ?? []).filter(kind => kind === 'full_attention').length : 0;
   const quant = (root.quantization ?? root.quantization_config) as Record<string, unknown> | undefined;
   const expertCount = num(text.num_experts) ?? num(text.num_local_experts) ?? num(text.n_routed_experts);
   const expertUsed = num(text.num_experts_per_tok) ?? num(text.num_experts_per_token);
@@ -280,6 +300,7 @@ export function structureFromConfig(root: Record<string, unknown>, totalParams: 
     layers, kvElementsFull: kvFull, kvElementsSwa: window ? kvSwa : 0, slidingWindow: window,
     contextMax: num(text.max_position_embeddings), expertCount, expertUsed, expertShare, totalParams: params,
     quantBits: num(quant?.bits), quantGroupSize: num(quant?.group_size), recurrent,
+    kvElementsIndex: indexDim * indexedLayers,
   };
 }
 
@@ -353,7 +374,8 @@ export function kvBytes(structure: ModelStructure | null, context: number, weigh
   }
   const swaTokens = structure.slidingWindow ? Math.min(context, structure.slidingWindow) : context;
   const recurrentState = structure.recurrent ? 50 * 1024 * 1024 : 0;
-  return (structure.kvElementsFull * context + structure.kvElementsSwa * swaTokens) * kvBytesPerElement + recurrentState;
+  return (structure.kvElementsFull * context + structure.kvElementsSwa * swaTokens) * kvBytesPerElement
+    + (structure.kvElementsIndex ?? 0) * context * 2 + recurrentState;
 }
 
 export type FitInput = {
@@ -430,6 +452,47 @@ export function estimateFit(input: FitInput): FitEstimate {
     reason = 'Fits comfortably';
   }
   return { ...base, tier, reason, overheadBytes: overhead, kvBytes: total - weights - overhead, totalBytes: total, referenceContext, maxContext, speedShort, speedLong };
+}
+
+// ── Context at load ──────────────────────────────────────────────────────────────
+
+/** Bytes per KV element of llama.cpp's cache types. */
+const KV_TYPE_BYTES: Record<string, number> = { f16: 2, q8_0: 1.0625, q5_1: 0.75, q5_0: 0.6875, q4_1: 0.625, q4_0: 0.5625 };
+
+type ContextLoadOptions = {
+  cache_type_k: string | null; cache_type_v: string | null; kv_bits: number | null; prompt_cache_count: number | null; prompt_batch_size: number | null;
+};
+
+/**
+ * The largest context an imported model can hold in this machine's memory with these load
+ * options, capped at the model's limit; 0 when the weights alone do not fit, null when the
+ * model's layout is unknown. An estimate: other apps using the GPU are not counted.
+ */
+export function contextThatFits(structure: ModelStructure | null, format: string, weightsBytes: number, limit: number, hardware: HardwareProfile | null, options: ContextLoadOptions): number | null {
+  if (!structure || !hardware || structure.kvElementsFull + structure.kvElementsSwa === 0) return null;
+  const mlx = format === 'mlx';
+  const batch = options.prompt_batch_size ?? (mlx ? 2048 : 512);
+  // Buffers while reading a prompt. MLX: measured 1.1 to 2.8 GB at its default batch of 2048.
+  const working = mlx ? (0.5 + 1.7 * (batch / 2048)) * GIB : (0.3 + 0.4 * (batch / 512)) * GIB + 0.02 * weightsBytes;
+  // mlx-lm skips quantization for models with an attention index (their cache type has none).
+  const quantized = mlx && options.kv_bits !== null && !structure.kvElementsIndex;
+  const elementBytes = mlx
+    ? (quantized ? (options.kv_bits! + 0.5) / 8 : 2)
+    : ((KV_TYPE_BYTES[options.cache_type_k ?? 'f16'] ?? 2) + (KV_TYPE_BYTES[options.cache_type_v ?? 'f16'] ?? 2)) / 2;
+  // mlx-lm keeps finished prompts beside the running one. By default up to 10, but older
+  // turns of a chat are smaller, so count two.
+  const copies = mlx ? 1 + Math.min(2, options.prompt_cache_count ?? 2) : 1;
+  const free = hardware.model_capacity_bytes - weightsBytes - working;
+  if (free <= 0) return 0;
+  const memoryAt = (context: number) => kvBytes(structure, context, weightsBytes, elementBytes) * copies;
+  if (memoryAt(limit) <= free) return limit;
+  let lo = 0;
+  let hi = limit;
+  while (hi - lo > 256) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (memoryAt(mid) <= free) lo = mid; else hi = mid;
+  }
+  return Math.floor(lo / 1024) * 1024;
 }
 
 // ── Radar and ranking ────────────────────────────────────────────────────────────

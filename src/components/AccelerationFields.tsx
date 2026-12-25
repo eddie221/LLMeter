@@ -68,7 +68,7 @@ function MlxMemoryFields({ settings, onChange, disabled, size }: FieldsProps) {
       <Select
         {...common}
         label="KV cache quantization"
-        description="Compress the conversation cache (--kv-bits). Saves most in long chats. Models with sliding-window attention, such as Gemma, do not support it and will not load."
+        description="Compress the conversation cache (--kv-bits). Saves most in long chats. Models with sliding-window attention, such as Gemma, do not support it and will not load. It has no effect on Qwen4 35B."
         data={mlxKvBits}
         value={settings.kv_bits === null ? 'off' : String(settings.kv_bits)}
         onChange={(v) => set({ kv_bits: !v || v === 'off' ? null : Number(v) })}
@@ -205,7 +205,7 @@ export function ReasoningEffortField({ settings, onChange, disabled, size }: {
 
 /** Load options remembered per model: memory, acceleration and reasoning effort. */
 const accelerationKeys = ['flash_attention', 'cache_reuse', 'cache_type_k', 'cache_type_v', 'draft_model_id', 'draft_max', 'cache_ttl_secs', 'cache_ram_mib', 'reasoning_effort',
-  'kv_bits', 'prompt_cache_count', 'prompt_batch_size', 'load_mode', 'lazy_tensors', 'ctx_checkpoints', 'sleep_idle_secs', 'draft_cache_type', 'n_gpu_layers', 'n_cpu_moe', 'kv_on_cpu'] as const;
+  'kv_bits', 'prompt_cache_count', 'prompt_batch_size', 'load_mode', 'lazy_tensors', 'ctx_checkpoints', 'sleep_idle_secs', 'draft_cache_type', 'n_gpu_layers', 'n_cpu_moe', 'kv_on_cpu', 'compact_percent'] as const;
 type Acceleration = Pick<ModelLoadSettings, typeof accelerationKeys[number]>;
 const storageKey = (modelId: number) => `llmeter.acceleration.${modelId}`;
 
