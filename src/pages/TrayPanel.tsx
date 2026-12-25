@@ -164,6 +164,8 @@ function describeSettings(s: ModelLoadSettings | null, draftName: string | null)
   if (s.flash_attention && s.flash_attention !== 'auto') out.push(`flash attn ${s.flash_attention}`);
   if (s.cache_reuse) out.push(`cache reuse ${s.cache_reuse}`);
   if (s.cache_type_k || s.cache_type_v) out.push(`KV ${s.cache_type_k ?? 'f16'}/${s.cache_type_v ?? 'f16'}`);
+  if (s.kv_bits) out.push(`KV ${s.kv_bits}-bit`);
+  if (s.sleep_idle_secs) out.push(`sleep ${formatDuration(s.sleep_idle_secs)}`);
   if (draftName) out.push(`draft ${draftName}`);
   if (s.cache_ttl_secs) out.push(`cache TTL ${formatDuration(s.cache_ttl_secs)}`);
   if (s.lifetime_secs) out.push(`auto-eject ${formatDuration(s.lifetime_secs)}`);

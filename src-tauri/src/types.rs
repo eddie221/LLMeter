@@ -210,7 +210,7 @@ pub struct ModelLoadSettings {
     /// Reasoning effort for requests that do not set one. `None` = the model's own default.
     #[serde(default)]
     pub reasoning_effort: Option<String>,
-    // --- Acceleration (llama.cpp only; MLX ignores these) ---
+    // --- Acceleration (llama.cpp only unless the field says otherwise) ---
     /// Flash attention: "auto" (llama.cpp default), "on" or "off".
     #[serde(default)]
     pub flash_attention: Option<String>,
@@ -232,15 +232,54 @@ pub struct ModelLoadSettings {
     /// Erase the KV cache of every slot after this many idle seconds. `None` = keep.
     #[serde(default)]
     pub cache_ttl_secs: Option<u32>,
-    /// `--cache-ram` MiB for llama.cpp's host-memory prompt cache. `None` = llama.cpp default.
+    /// Prompt cache limit in MiB: `--cache-ram` (llama.cpp) or `--prompt-cache-bytes` (mlx-lm).
+    /// `None` = the engine's default, -1 = no limit.
     #[serde(default)]
     pub cache_ram_mib: Option<i32>,
+    // --- Memory ---
+    /// mlx-lm `--kv-bits`: quantize the KV cache to this many bits (8, 6, 4, 3 or 2). `None` = off.
+    #[serde(default)]
+    pub kv_bits: Option<u32>,
+    /// mlx-lm `--prompt-cache-size`: how many earlier prompts' KV caches to keep. `None` = 10.
+    #[serde(default)]
+    pub prompt_cache_count: Option<u32>,
+    /// Prompt tokens processed at once: `--ubatch-size` (llama.cpp) or `--prefill-step-size`
+    /// (mlx-lm). Smaller needs less working memory.
+    #[serde(default)]
+    pub prompt_batch_size: Option<u32>,
+    /// How llama.cpp reads the weights: "mmap", "none" or "mlock". `None` = llama.cpp decides.
+    #[serde(default)]
+    pub load_mode: Option<String>,
+    /// `--lazy-mode on`: read per-layer embeddings from disk on demand (needs mmap).
+    #[serde(default)]
+    pub lazy_tensors: bool,
+    /// `--ctx-checkpoints`: saved states per slot for sliding-window and hybrid models.
+    #[serde(default)]
+    pub ctx_checkpoints: Option<u32>,
+    /// `--sleep-idle-seconds`: free the weights and KV cache when idle; the next request reloads them.
+    #[serde(default)]
+    pub sleep_idle_secs: Option<u32>,
+    /// KV cache type (K and V) of the draft model.
+    #[serde(default)]
+    pub draft_cache_type: Option<String>,
+    /// `--n-gpu-layers`. `None` = llama.cpp fits as many as it can.
+    #[serde(default)]
+    pub n_gpu_layers: Option<u32>,
+    /// `--n-cpu-moe`: keep the MoE experts of the first N layers in system RAM.
+    #[serde(default)]
+    pub n_cpu_moe: Option<u32>,
+    /// `--no-kv-offload`: keep the KV cache in system RAM instead of on the GPU.
+    #[serde(default)]
+    pub kv_on_cpu: bool,
 }
 
 fn default_cache_reuse() -> Option<u32> {
     Some(256)
 }
 
+pub const LOAD_MODES: &[&str] = &["mmap", "none", "mlock"];
+/// Bit widths `mx.quantize` supports.
+pub const MLX_KV_BITS: &[u32] = &[8, 6, 4, 3, 2];
 pub const KV_CACHE_TYPES: &[&str] = &["f16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
