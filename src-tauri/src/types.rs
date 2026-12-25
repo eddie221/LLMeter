@@ -232,19 +232,21 @@ pub struct ModelLoadSettings {
     /// Erase the KV cache of every slot after this many idle seconds. `None` = keep.
     #[serde(default)]
     pub cache_ttl_secs: Option<u32>,
-    /// Prompt cache limit in MiB: `--cache-ram` (llama.cpp) or `--prompt-cache-bytes` (mlx-lm).
-    /// `None` = the engine's default, -1 = no limit.
+    /// Prompt cache limit in MiB: `--cache-ram` (llama.cpp) or oMLX's in-memory cache of finished prompts.
+    /// `None` = the engine's default (oMLX: 0, only on disk), -1 = no limit (llama.cpp).
     #[serde(default)]
     pub cache_ram_mib: Option<i32>,
     // --- Memory ---
-    /// mlx-lm `--kv-bits`: quantize the KV cache to this many bits (8, 6, 4, 3 or 2). `None` = off.
+    /// oMLX TurboQuant: compress the KV cache to this many bits (8, 6, 4, 3 or 2). `None` = off.
     #[serde(default)]
     pub kv_bits: Option<u32>,
-    /// mlx-lm `--prompt-cache-size`: how many earlier prompts' KV caches to keep. `None` = 10.
+    /// Disk space in GB for oMLX's cache of finished prompts. `None` = `omlx::DEFAULT_SSD_CACHE_GB`.
     #[serde(default)]
-    pub prompt_cache_count: Option<u32>,
-    /// Prompt tokens processed at once: `--ubatch-size` (llama.cpp) or `--prefill-step-size`
-    /// (mlx-lm). Smaller needs less working memory.
+    pub ssd_cache_gb: Option<u32>,
+    /// oMLX `qwen4_ple_ssd_offload`: read Qwen4's n-gram table from disk instead of keeping it in memory.
+    #[serde(default)]
+    pub ple_on_ssd: bool,
+    /// Prompt tokens processed at once: llama.cpp `--ubatch-size`. Smaller needs less working memory.
     #[serde(default)]
     pub prompt_batch_size: Option<u32>,
     /// How llama.cpp reads the weights: "mmap", "none" or "mlock". `None` = llama.cpp decides.
@@ -275,6 +277,17 @@ pub struct ModelLoadSettings {
     /// `compact.rs`; llama.cpp and MLX). `None` = off.
     #[serde(default)]
     pub compact_percent: Option<u32>,
+    /// Requests this model answers at the same time, batched together by the engine.
+    /// `None` = Parallel requests in Settings.
+    #[serde(default)]
+    pub parallel: Option<u32>,
+}
+
+impl ModelLoadSettings {
+    /// Request slots for this load.
+    pub fn slots(settings: Option<&Self>, global: &SettingsRecord) -> usize {
+        settings.and_then(|s| s.parallel).map_or_else(|| global.concurrency(), |n| n.clamp(1, 16) as usize)
+    }
 }
 
 fn default_cache_reuse() -> Option<u32> {
@@ -282,7 +295,7 @@ fn default_cache_reuse() -> Option<u32> {
 }
 
 pub const LOAD_MODES: &[&str] = &["mmap", "none", "mlock"];
-/// Bit widths `mx.quantize` supports.
+/// Whole bit widths of oMLX's TurboQuant.
 pub const MLX_KV_BITS: &[u32] = &[8, 6, 4, 3, 2];
 pub const KV_CACHE_TYPES: &[&str] = &["f16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0"];
 

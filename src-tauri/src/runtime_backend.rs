@@ -1,4 +1,4 @@
-use crate::types::{ModelLoadSettings, ModelRecord, SettingsRecord, KV_CACHE_TYPES, LOAD_MODES, MLX_KV_BITS};
+use crate::types::{ModelLoadSettings, ModelRecord, SettingsRecord, KV_CACHE_TYPES, LOAD_MODES};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +26,7 @@ impl RuntimeBackend {
     pub fn label(self) -> &'static str {
         match self {
             Self::LlamaCpp => "llama-server",
-            Self::Mlx => "mlx-lm",
+            Self::Mlx => "oMLX",
             Self::MlxEmbeddings => "mlx-vlm embeddings",
         }
     }
@@ -41,6 +41,7 @@ pub fn launch_command(
     n_threads: Option<u32>,
     load_settings: &Option<ModelLoadSettings>,
     draft_model_path: Option<&str>,
+    omlx_base: &Path,
 ) -> Result<(PathBuf, Vec<String>), String> {
     if backend == RuntimeBackend::MlxEmbeddings {
         inspect_mlx_directory(Path::new(&model.path))?;
@@ -69,32 +70,15 @@ pub fn launch_command(
         if model.mmproj_path.is_some()
             || load_settings.as_ref().is_some_and(|s| s.enable_embeddings)
         {
-            return Err("mlx-lm supports text generation here; embeddings and GGUF projectors require llama.cpp.".into());
+            return Err("MLX chat models generate text only here; embeddings and GGUF projectors require llama.cpp.".into());
         }
-        // mlx-lm derives the usable context from the model configuration and
-        // keeps reusable prompt KV entries in its server-side LRUPromptCache.
-        // The llama.cpp thread setting has no MLX equivalent.
         let python = settings
             .mlx_python_path
             .as_deref()
             .filter(|p| !p.trim().is_empty())
             .unwrap_or("python3");
-        let mut args: Vec<String> = vec![
-            "-m".into(),
-            "mlx_lm".into(),
-            "server".into(),
-            "--model".into(),
-            model.path.clone(),
-            "--host".into(),
-            "127.0.0.1".into(),
-            "--port".into(),
-            port.to_string(),
-        ];
-        if let Some(settings) = load_settings {
-            args.extend(mlx_memory_args(settings, || {
-                crate::llama_bundle::run_help(Path::new(python), &["-m", "mlx_lm", "server", "--help"])
-            })?);
-        }
+        // Everything else is in the files `omlx::write_config` puts in the base folder.
+        let args = crate::omlx::serve_args(omlx_base, port);
         return Ok((PathBuf::from(python), args));
     }
     if !Path::new(&model.path).is_file() {
@@ -120,7 +104,7 @@ pub fn launch_command(
         // A unified KV buffer keeps --ctx-size as the total pool instead of splitting it
         // per slot, so memory use does not grow with the slot count.
         "--parallel".into(),
-        settings.concurrency().to_string(),
+        ModelLoadSettings::slots(load_settings.as_ref(), settings).to_string(),
         "--kv-unified".into(),
         "--cont-batching".into(),
     ];
@@ -353,43 +337,8 @@ fn memory_args(settings: &ModelLoadSettings, has_draft: bool, help: impl FnOnce(
     Ok(args)
 }
 
-/// `mlx_lm server` flags for the "Memory" load options.
-fn mlx_memory_args(settings: &ModelLoadSettings, help: impl FnOnce() -> String) -> Result<Vec<String>, String> {
-    let mut wanted: Vec<(&str, &str, String)> = Vec::new();
-    if let Some(bits) = settings.kv_bits {
-        if !MLX_KV_BITS.contains(&bits) {
-            return Err(format!("Unsupported KV cache quantization: {bits} bits. Use 8, 6, 4, 3 or 2."));
-        }
-        wanted.push(("--kv-bits", "KV cache quantization", bits.to_string()));
-        // Quantize from the first token. Some models' caches cannot be quantized, and mlx-lm
-        // only finds out when it tries; this way the warmup request fails at load time
-        // instead of the first long conversation (mlx-lm's own default is 5000 tokens).
-        wanted.push(("--quantized-kv-start", "KV cache quantization", "0".into()));
-    }
-    if let Some(n) = settings.prompt_cache_count {
-        wanted.push(("--prompt-cache-size", "Prompt caches kept", n.to_string()));
-    }
-    if let Some(mib) = settings.cache_ram_mib.filter(|n| *n >= 0) {
-        wanted.push(("--prompt-cache-bytes", "Prompt cache limit", (mib as u64 * 1024 * 1024).to_string()));
-    }
-    if let Some(n) = settings.prompt_batch_size.filter(|n| *n > 0) {
-        wanted.push(("--prefill-step-size", "Prompt batch size", n.to_string()));
-    }
-    if wanted.is_empty() {
-        return Ok(Vec::new());
-    }
-    let help = help();
-    let mut args = Vec::new();
-    for (flag, option, value) in wanted {
-        require_flag(&help, flag, option, "mlx-lm")?;
-        args.push(flag.to_string());
-        args.push(value);
-    }
-    Ok(args)
-}
-
 /// Validate a local model snapshot, including all indexed weight shards.
-/// Architecture compatibility is checked by mlx-lm when it loads the model.
+/// Architecture compatibility is checked by oMLX when it loads the model.
 pub fn inspect_mlx_directory(path: &Path) -> Result<(i64, Option<u32>), String> {
     let read_json = |name: &str| -> Result<serde_json::Value, String> {
         let bytes =
@@ -504,7 +453,7 @@ pub fn prepare_payload(
         })
     {
         return Err(
-            "mlx-lm supports text messages only. Use a GGUF vision model for images.".into(),
+            "MLX models read text messages only here. Use a GGUF vision model for images.".into(),
         );
     }
     Ok(payload)
@@ -710,23 +659,6 @@ mod tests {
         assert_eq!(memory_args(&s, false, || "--mlock --no-mmap".into()).unwrap(), ["--no-mmap"]);
         s.load_mode = Some("bogus".into());
         assert!(memory_args(&s, false, || help.into()).is_err());
-    }
-
-    #[test]
-    fn mlx_memory_flags() {
-        let mut s = base_settings();
-        s.cache_ram_mib = Some(-1);
-        assert!(mlx_memory_args(&s, || panic!("help is not needed")).unwrap().is_empty());
-        s.kv_bits = Some(4);
-        s.prompt_cache_count = Some(2);
-        s.cache_ram_mib = Some(1024);
-        s.prompt_batch_size = Some(512);
-        let help = "--kv-bits --quantized-kv-start --prompt-cache-size --prompt-cache-bytes --prefill-step-size";
-        assert_eq!(mlx_memory_args(&s, || help.into()).unwrap().join(" "),
-            "--kv-bits 4 --quantized-kv-start 0 --prompt-cache-size 2 --prompt-cache-bytes 1073741824 --prefill-step-size 512");
-        assert!(mlx_memory_args(&s, || "--prompt-cache-size".into()).unwrap_err().contains("--kv-bits"));
-        s.kv_bits = Some(5);
-        assert!(mlx_memory_args(&s, || help.into()).is_err());
     }
 
     #[test]

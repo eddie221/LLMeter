@@ -15,7 +15,6 @@ use tokio::time::{sleep, Duration};
 
 const MAX_LOG_LINES: usize = 500;
 const CACHE_TTL_TICK_SECS: u64 = 10;
-const MLX_KV_BITS_UNSUPPORTED: &str = "mlx-lm could not run this model with a quantized KV cache. Models with sliding-window attention, such as Gemma, do not support it. Set KV cache quantization to Off and load it again; if it still fails, check the runtime logs.";
 
 /// Who a queued request belongs to, so users can see where their own requests are.
 #[derive(Debug, Clone)]
@@ -511,7 +510,11 @@ impl ModelRuntime {
     pub async fn prepare_chat_payload(&self, model_name: &str, payload: serde_json::Value) -> Result<serde_json::Value, String> {
         let inner = self.inner.lock().await;
         let loaded = inner.get(model_name).ok_or_else(|| format!("Model '{model_name}' is not loaded."))?;
-        crate::runtime_backend::prepare_payload(loaded.backend, payload, loaded.load_settings.as_ref(), loaded.reasoning.as_ref())
+        let mut payload = crate::runtime_backend::prepare_payload(loaded.backend, payload, loaded.load_settings.as_ref(), loaded.reasoning.as_ref())?;
+        if loaded.backend == RuntimeBackend::Mlx {
+            payload["model"] = crate::omlx::model_id(&loaded.model).into();
+        }
+        Ok(payload)
     }
 
     /// The context window of a loaded model and what to do as a chat fills it.
@@ -522,7 +525,6 @@ impl ModelRuntime {
         Some(crate::compact::ContextPolicy {
             window,
             percent: loaded.load_settings.as_ref().and_then(|s| s.compact_percent),
-            enforce: loaded.backend == RuntimeBackend::Mlx && loaded.model.context_length_max != Some(window),
         })
     }
 
@@ -614,7 +616,6 @@ impl ModelRuntime {
             RuntimeBackend::for_format(&model.format)?
         };
         let effective_context_length = if backend == RuntimeBackend::Mlx {
-            // mlx-lm has no limit of its own, so a lower one is applied by `compact.rs`.
             match (context_length, model.context_length_max) {
                 (Some(chosen), Some(max)) => Some(chosen.min(max)),
                 (chosen, max) => chosen.or(max),
@@ -658,7 +659,12 @@ impl ModelRuntime {
             None => None,
         };
         let port = find_free_port()?;
-        let (executable, args) = launch_command(backend, &model, &settings, port, effective_context_length, n_threads, &load_settings, draft_model_path.as_deref())?;
+        let slots = if backend == RuntimeBackend::MlxEmbeddings { 1 } else { ModelLoadSettings::slots(load_settings.as_ref(), &settings) };
+        let omlx_base = crate::omlx::base_dir(&db.omlx_dir(), &runtime_name);
+        let (executable, args) = launch_command(backend, &model, &settings, port, effective_context_length, n_threads, &load_settings, draft_model_path.as_deref(), &omlx_base)?;
+        if backend == RuntimeBackend::Mlx {
+            crate::omlx::write_config(&omlx_base, &model, effective_context_length, load_settings.as_ref(), slots)?;
+        }
         let engine = backend.label();
 
         // Record the exact command line for this model load.
@@ -687,13 +693,12 @@ impl ModelRuntime {
 
         let mut child = cmd
             .spawn()
-            .map_err(|err| format!("Failed to start {engine} process: {err}. For MLX, configure a Python environment with mlx-lm installed."))?;
+            .map_err(|err| format!("Failed to start {engine} process: {err}. For MLX, configure a Python environment with oMLX installed."))?;
         let guard = ChildGuard::new(child.id());
 
         // Drain stderr into the shared log buffer on a background task.
-        // For MLX it also watches for the model failing to load: mlx-lm loads
-        // weights on a background thread and keeps answering /health even when
-        // that thread dies, so stderr is the only place the failure shows up.
+        // For MLX it also watches for the model failing to load: oMLX logs the reason and
+        // then answers /health as if nothing happened.
         let load_error: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
         if let Some(stderr) = child.stderr.take() {
             let logs = self.logs.clone();
@@ -751,13 +756,11 @@ impl ModelRuntime {
                 Ok(None) => {}
                 Err(err) => return Err(err.to_string()),
             }
-            // Newer mlx-lm answers /health with 503 once its loading thread has
-            // died, so a load failure must also end this wait, not only the warmup.
             if load_error.lock().unwrap().is_some() {
                 sleep(Duration::from_millis(300)).await;
                 let err = load_error.lock().unwrap().clone().unwrap_or_default();
                 let _ = child.kill().await;
-                self.push_log(format!("[{runtime_name}] ERROR — mlx-lm could not load the model: {err}")).await;
+                self.push_log(format!("[{runtime_name}] ERROR — {engine} could not load the model: {err}")).await;
                 return Err(mlx_load_error_message(engine, &err));
             }
             if let Ok(resp) = self.client
@@ -773,20 +776,15 @@ impl ModelRuntime {
             sleep(Duration::from_millis(500)).await;
         }
 
-        // mlx-lm answers /health before the weights are loaded, and keeps doing
-        // so if loading fails. A one-token request waits for the load to finish;
-        // a load failure on stderr ends the wait with the model's own error.
+        // A one-token request proves that the model can answer.
         if backend == RuntimeBackend::Mlx {
             let warmup_url = format!("http://127.0.0.1:{port}/v1/completions");
             let warmup = self.client
                 .post(&warmup_url)
-                .json(&serde_json::json!({ "prompt": "hi", "max_tokens": 1 }))
+                .json(&serde_json::json!({ "model": crate::omlx::model_id(&model), "prompt": "hi", "max_tokens": 1 }))
                 .timeout(timeout.saturating_sub(start.elapsed()))
                 .send();
             tokio::pin!(warmup);
-            // mlx-lm drops the connection or answers with an error when a model's cache cannot
-            // be quantized (the flag quantizes from the first token, so the warmup finds out).
-            let kv_quantized = load_settings.as_ref().is_some_and(|s| s.kv_bits.is_some());
             loop {
                 let failure = load_error.lock().unwrap().clone();
                 if failure.is_some() {
@@ -795,7 +793,7 @@ impl ModelRuntime {
                     sleep(Duration::from_millis(300)).await;
                     let err = load_error.lock().unwrap().clone().unwrap_or_default();
                     let _ = child.kill().await;
-                    self.push_log(format!("[{runtime_name}] ERROR — mlx-lm could not load the model: {err}")).await;
+                    self.push_log(format!("[{runtime_name}] ERROR — {engine} could not load the model: {err}")).await;
                     return Err(mlx_load_error_message(engine, &err));
                 }
                 if let Ok(Some(exit)) = child.try_wait() {
@@ -809,18 +807,12 @@ impl ModelRuntime {
                         let body = resp.text().await.unwrap_or_default();
                         let _ = child.kill().await;
                         self.push_log(format!("[{runtime_name}] ERROR — warmup request failed: {status} {body}")).await;
-                        if kv_quantized {
-                            return Err(MLX_KV_BITS_UNSUPPORTED.into());
-                        }
-                        return Err(format!("mlx-lm could not run the model ({status}). Check runtime logs."));
+                        return Err(format!("{engine} could not run the model ({status}). Check runtime logs."));
                     }
                     Ok(Err(err)) => {
                         let _ = child.kill().await;
                         self.push_log(format!("[{runtime_name}] ERROR — warmup request failed: {err}")).await;
-                        if kv_quantized {
-                            return Err(MLX_KV_BITS_UNSUPPORTED.into());
-                        }
-                        return Err(format!("mlx-lm did not finish loading the model: {err}. Check runtime logs."));
+                        return Err(format!("{engine} did not finish loading the model: {err}. Check runtime logs."));
                     }
                     Err(_) => {}
                 }
@@ -850,8 +842,6 @@ impl ModelRuntime {
 
         tracing::info!("[{}] model ready on port {}", runtime_name, port);
         self.push_log(format!("[{runtime_name}] Ready — model loaded on :{port}")).await;
-        // llama.cpp serves `max_concurrency` requests at once (matching --parallel); mlx-lm one.
-        let slots = if backend != RuntimeBackend::LlamaCpp { 1 } else { settings.concurrency() };
         self.gates.lock().await.insert(runtime_name.clone(), Arc::new(Semaphore::new(slots)));
         self.last_used.lock().await.insert(runtime_name.clone(), std::time::Instant::now());
         self.compactor.forget(&runtime_name);
@@ -1083,11 +1073,9 @@ fn find_free_port() -> Result<u16, String> {
     Ok(port)
 }
 
-/// Spots mlx-lm's model-loading thread dying. Older mlx-lm prints
-/// `Exception in thread ... (_generate):`, newer releases log
-/// `... ERROR - mlx_lm.server generation thread died: <reason>`; either is
-/// followed by a Python traceback whose last `SomeError: message` line is the
-/// reason.
+/// Spots the reason an MLX engine could not load its model on stderr: oMLX logs
+/// `Failed to preload pinned model <id>: <reason>`, `serve_embeddings.py` its own line, and a
+/// crash prints a Python traceback whose last `SomeError: message` line is the reason.
 #[derive(Default)]
 struct MlxLoadWatch {
     in_traceback: bool,
@@ -1098,6 +1086,10 @@ impl MlxLoadWatch {
         if line.starts_with("Exception in thread") && line.contains("_generate") {
             self.in_traceback = true;
             return None;
+        }
+        if let Some((_, rest)) = line.split_once("Failed to preload pinned model ") {
+            let reason = rest.split_once(": ").map_or(rest, |(_, reason)| reason);
+            return Some(reason.trim().to_string());
         }
         // Printed by python/serve_embeddings.py before it exits.
         if let Some(reason) = line.strip_prefix("embedding model load failed:") {
@@ -1120,7 +1112,7 @@ impl MlxLoadWatch {
 }
 
 /// True when an MLX folder holds an embedding model (a sentence-transformers
-/// export or an `*Embedding*` architecture). mlx-lm only generates text, so
+/// export or an `*Embedding*` architecture). oMLX runs chat models, so
 /// these run on mlx-vlm instead.
 fn is_mlx_embedding_model(dir: &std::path::Path) -> bool {
     if dir.join("modules.json").is_file() || dir.join("config_sentence_transformers.json").is_file() {
@@ -1170,7 +1162,9 @@ pub fn model_domain(model: &ModelRecord) -> &'static str {
 }
 
 fn mlx_load_error_message(engine: &str, err: &str) -> String {
-    if err.contains("No module named 'mlx_vlm") {
+    if err.contains("No module named 'omlx") {
+        "The Python in Settings → MLX Python path has no oMLX, which chat models need. Install oMLX there, or leave the path blank to use the app's own environment.".into()
+    } else if err.contains("No module named 'mlx_vlm") {
         "The Python in Settings → MLX Python path has no mlx-vlm, which embedding models need. Run `pip install mlx-vlm` there, or leave the path blank to use the app's own environment.".into()
     } else if err.contains("not supported") && err.contains("Model type") {
         format!("{engine} does not support this model's architecture ({err}). Try a GGUF build of the model with llama.cpp, or a model {engine} supports.")
@@ -1337,7 +1331,7 @@ mod tests {
         let mut watch = MlxLoadWatch::default();
         let found: Vec<String> = log.iter().filter_map(|l| watch.feed(l)).collect();
         assert_eq!(found.last().unwrap(), "ValueError: Model type qwen4_moe not supported.");
-        assert!(mlx_load_error_message("mlx-lm", found.last().unwrap()).contains("does not support this model's architecture"));
+        assert!(mlx_load_error_message("oMLX", found.last().unwrap()).contains("does not support this model's architecture"));
 
         // Warnings and log lines outside a load traceback are ignored.
         let mut quiet = MlxLoadWatch::default();
@@ -1345,11 +1339,11 @@ mod tests {
         assert!(quiet.feed("2026-12-17 15:50:00,317 - INFO - Starting httpd").is_none());
     }
 
-    // mlx-lm keeps answering /health after its model-loading thread dies; the
+    // oMLX answers /health with 200 even when its model failed to load; the
     // load must fail with the traceback's error instead of reporting ready.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[tokio::test]
-    async fn mlx_load_fails_when_mlx_lm_cannot_load_the_model() {
+    async fn mlx_load_fails_when_omlx_cannot_load_the_model() {
         let root = std::env::temp_dir().join(crate::auth::generate_secret("llmeter-mlx-fail-test"));
         let snapshot = root.join("mlx-model");
         std::fs::create_dir_all(&snapshot).unwrap();
@@ -1365,9 +1359,7 @@ mod tests {
         std::fs::write(&executable, r#"#!/usr/bin/env python3
 import sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-print("Exception in thread Thread-1 (_generate):", file=sys.stderr)
-print("Traceback (most recent call last):", file=sys.stderr)
-print("ValueError: Model type qwen4_moe not supported.", file=sys.stderr, flush=True)
+print("2026-12-25 18:00:00,000 - omlx.engine_pool - ERROR - Failed to preload pinned model mlx-model: Model type qwen4_moe not supported.", file=sys.stderr, flush=True)
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200 if self.path == '/health' else 404)
@@ -1554,7 +1546,7 @@ HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port')+1])), Handler).se
         let infos = runtime.model_infos().await;
         assert_eq!(infos[&gguf.name].context_length, Some(4096));
         assert_eq!(infos[&mlx.name].context_length, None);
-        for (model, expected) in [(&gguf, gguf.name.as_str()), (&mlx, "default_model")] {
+        for (model, expected) in [(&gguf, gguf.name.as_str()), (&mlx, "mlx-model")] {
             let request: ChatCompletionRequest = serde_json::from_value(serde_json::json!({
                 "model":model.name,"messages":[{"role":"user","content":"hello"}]
             })).unwrap();

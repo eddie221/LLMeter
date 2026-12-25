@@ -52,6 +52,8 @@ export type ModelStructure = {
   recurrent: boolean;
   /** Extra per-token cache of layers with a sparse-attention index (Qwen4), kept at 16 bits. */
   kvElementsIndex?: number;
+  /** Parameters of Qwen4's n-gram table, which can stay on disk. */
+  ngramParams?: number;
 };
 
 export type FitTier = 'good' | 'tight' | 'no' | 'unknown';
@@ -141,7 +143,7 @@ export function parseGgufMetadata(buffer: ArrayBuffer): Record<string, unknown> 
   return out;
 }
 
-const STRUCTURE_CACHE_KEY = 'llmeter.modelStructure.v2';
+const STRUCTURE_CACHE_KEY = 'llmeter.modelStructure.v3';
 const memoryCache = new Map<string, Promise<ModelStructure | null>>();
 
 function readCache(): Record<string, ModelStructure> {
@@ -301,6 +303,7 @@ export function structureFromConfig(root: Record<string, unknown>, totalParams: 
     contextMax: num(text.max_position_embeddings), expertCount, expertUsed, expertShare, totalParams: params,
     quantBits: num(quant?.bits), quantGroupSize: num(quant?.group_size), recurrent,
     kvElementsIndex: indexDim * indexedLayers,
+    ngramParams: (num(text.ngram_vocab_size_base) ?? 0) * (num(text.ple_embed_dim) ?? 0),
   };
 }
 
@@ -460,7 +463,7 @@ export function estimateFit(input: FitInput): FitEstimate {
 const KV_TYPE_BYTES: Record<string, number> = { f16: 2, q8_0: 1.0625, q5_1: 0.75, q5_0: 0.6875, q4_1: 0.625, q4_0: 0.5625 };
 
 type ContextLoadOptions = {
-  cache_type_k: string | null; cache_type_v: string | null; kv_bits: number | null; prompt_cache_count: number | null; prompt_batch_size: number | null;
+  cache_type_k: string | null; cache_type_v: string | null; kv_bits: number | null; cache_ram_mib: number | null; ple_on_ssd: boolean; prompt_batch_size: number | null;
 };
 
 /**
@@ -471,20 +474,20 @@ type ContextLoadOptions = {
 export function contextThatFits(structure: ModelStructure | null, format: string, weightsBytes: number, limit: number, hardware: HardwareProfile | null, options: ContextLoadOptions): number | null {
   if (!structure || !hardware || structure.kvElementsFull + structure.kvElementsSwa === 0) return null;
   const mlx = format === 'mlx';
-  const batch = options.prompt_batch_size ?? (mlx ? 2048 : 512);
-  // Buffers while reading a prompt. MLX: measured 1.1 to 2.8 GB at its default batch of 2048.
-  const working = mlx ? (0.5 + 1.7 * (batch / 2048)) * GIB : (0.3 + 0.4 * (batch / 512)) * GIB + 0.02 * weightsBytes;
-  // mlx-lm skips quantization for models with an attention index (their cache type has none).
+  const batch = options.prompt_batch_size ?? 512; // llama.cpp only
+  // Buffers while reading a prompt.
+  const working = mlx ? 2.2 * GIB : (0.3 + 0.4 * (batch / 512)) * GIB + 0.02 * weightsBytes;
+  // oMLX cannot compress the cache of models with an attention index.
   const quantized = mlx && options.kv_bits !== null && !structure.kvElementsIndex;
   const elementBytes = mlx
     ? (quantized ? (options.kv_bits! + 0.5) / 8 : 2)
     : ((KV_TYPE_BYTES[options.cache_type_k ?? 'f16'] ?? 2) + (KV_TYPE_BYTES[options.cache_type_v ?? 'f16'] ?? 2)) / 2;
-  // mlx-lm keeps finished prompts beside the running one. By default up to 10, but older
-  // turns of a chat are smaller, so count two.
-  const copies = mlx ? 1 + Math.min(2, options.prompt_cache_count ?? 2) : 1;
-  const free = hardware.model_capacity_bytes - weightsBytes - working;
+  // oMLX keeps finished prompts on disk, plus this much in memory.
+  const promptCache = mlx ? Math.max(0, options.cache_ram_mib ?? 0) * 1024 ** 2 : 0;
+  const onDisk = mlx && options.ple_on_ssd ? (structure.ngramParams ?? 0) * ((structure.quantBits ?? 16) + (structure.quantBits ? 0.5 : 0)) / 8 : 0;
+  const free = hardware.model_capacity_bytes - (weightsBytes - onDisk) - working - promptCache;
   if (free <= 0) return 0;
-  const memoryAt = (context: number) => kvBytes(structure, context, weightsBytes, elementBytes) * copies;
+  const memoryAt = (context: number) => kvBytes(structure, context, weightsBytes, elementBytes);
   if (memoryAt(limit) <= free) return limit;
   let lo = 0;
   let hi = limit;

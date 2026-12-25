@@ -30,7 +30,17 @@ impl Db {
         }
     }
 
-    /// The one Python venv for every MLX model: mlx-lm (chat) and mlx-vlm (embeddings).
+    /// The Python venv of oMLX, which runs MLX chat models.
+    pub fn omlx_env_dir(&self) -> PathBuf {
+        self.mlx_env_dir().with_file_name("omlx")
+    }
+
+    /// oMLX's settings and prompt caches, one folder per loaded model.
+    pub fn omlx_dir(&self) -> PathBuf {
+        self.path.parent().unwrap_or_else(|| Path::new(".")).join("omlx")
+    }
+
+    /// The Python venv of mlx-vlm, which runs MLX embedding models.
     pub fn mlx_env_dir(&self) -> PathBuf {
         self.path.parent().unwrap_or_else(|| Path::new(".")).join("python-envs").join("mlx")
     }

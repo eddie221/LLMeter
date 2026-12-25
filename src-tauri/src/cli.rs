@@ -259,7 +259,7 @@ async fn daemon_main(db_path: PathBuf) -> Result<(), String> {
     let _ = std::fs::write(&pid_path, pid.to_string());
 
     // Block until SIGTERM (what `server stop` sends) or Ctrl-C. Plain SIGTERM would kill this
-    // process outright and leave the llama-server / mlx-lm children running, holding their RAM.
+    // process outright and leave the llama-server / oMLX children running, holding their RAM.
     wait_for_shutdown_signal().await?;
     server.stop();
     runtime.shutdown_all().await;
@@ -621,7 +621,9 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let cache_ttl_secs = a.flag_u32("cache-ttl").map(|m| m * 60);
             let cache_ram_mib = a.get("cache-ram", "cram").and_then(|v| v.parse::<i32>().ok());
             let kv_bits = a.flag_u32("kv-bits");
-            let prompt_cache_count = a.flag_u32("prompt-cache-size");
+            let ssd_cache_gb = a.flag_u32("ssd-cache");
+            let ple_on_ssd = a.flags.contains_key("ple-on-ssd");
+            let parallel = a.flag_u32("parallel");
             let prompt_batch_size = a.flag_u32("prompt-batch");
             let load_mode = a.get("load-mode", "lm").map(str::to_string);
             let lazy_tensors = a.flags.contains_key("lazy-embeddings");
@@ -634,7 +636,9 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let compact_percent = a.flag_u32("compact");
             let has_memory = kv_bits.is_some()
                 || compact_percent.is_some()
-                || prompt_cache_count.is_some()
+                || ssd_cache_gb.is_some()
+                || ple_on_ssd
+                || parallel.is_some()
                 || prompt_batch_size.is_some()
                 || load_mode.is_some()
                 || lazy_tensors
@@ -698,7 +702,8 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                     cache_ttl_secs,
                     cache_ram_mib,
                     kv_bits,
-                    prompt_cache_count,
+                    ssd_cache_gb,
+                    ple_on_ssd,
                     prompt_batch_size,
                     load_mode,
                     lazy_tensors,
@@ -709,6 +714,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                     n_cpu_moe,
                     kv_on_cpu,
                     compact_percent,
+                    parallel,
                 })
             } else {
                 None
@@ -1069,9 +1075,11 @@ fn print_help() {
     println!("    --draft-max <n>              Max draft tokens per step (default 16)");
     println!("    --cache-ttl <n>              Clear the KV cache after <n> idle minutes");
     println!("    --cache-ram <MiB>            Prompt-cache limit, GGUF and MLX (0 = off, -1 = no limit)");
-    println!("    --prompt-batch <n>           Prompt tokens processed at once; smaller uses less memory");
-    println!("    --kv-bits <n>                MLX: quantize the KV cache to 8, 6, 4, 3 or 2 bits");
-    println!("    --prompt-cache-size <n>      MLX: prompts kept in the prompt cache (default 10)");
+    println!("    --prompt-batch <n>           GGUF: prompt tokens processed at once; smaller uses less memory");
+    println!("    --kv-bits <n>                MLX: compress the KV cache to 8, 6, 4, 3 or 2 bits");
+    println!("    --ssd-cache <GB>             MLX: disk space for finished prompts (default 20)");
+    println!("    --ple-on-ssd                 MLX: read Qwen4's n-gram table from disk");
+    println!("    --parallel <n>               Requests answered at once, batched together (1-16)");
     println!("    --sleep-idle <n>             GGUF: free the model's memory after <n> idle minutes; next request reloads it");
     println!("    --ctx-checkpoints <n>        GGUF: saved states for sliding-window and hybrid models (default 32)");
     println!("    --load-mode <s>              GGUF: mmap | none | mlock");
