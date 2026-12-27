@@ -620,6 +620,28 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let draft_max = a.flag_u32("draft-max");
             let cache_ttl_secs = a.flag_u32("cache-ttl").map(|m| m * 60);
             let cache_ram_mib = a.get("cache-ram", "cram").and_then(|v| v.parse::<i32>().ok());
+            let kv_bits = a.flag_u32("kv-bits");
+            let prompt_cache_count = a.flag_u32("prompt-cache-size");
+            let prompt_batch_size = a.flag_u32("prompt-batch");
+            let load_mode = a.get("load-mode", "lm").map(str::to_string);
+            let lazy_tensors = a.flags.contains_key("lazy-embeddings");
+            let ctx_checkpoints = a.flag_u32("ctx-checkpoints");
+            let sleep_idle_secs = a.flag_u32("sleep-idle").map(|m| m * 60);
+            let draft_cache_type = a.get("draft-cache-type", "ctd").map(str::to_string);
+            let n_gpu_layers = a.flag_u32("gpu-layers");
+            let n_cpu_moe = a.flag_u32("cpu-moe");
+            let kv_on_cpu = a.flags.contains_key("kv-on-cpu");
+            let has_memory = kv_bits.is_some()
+                || prompt_cache_count.is_some()
+                || prompt_batch_size.is_some()
+                || load_mode.is_some()
+                || lazy_tensors
+                || ctx_checkpoints.is_some()
+                || sleep_idle_secs.is_some()
+                || draft_cache_type.is_some()
+                || n_gpu_layers.is_some()
+                || n_cpu_moe.is_some()
+                || kv_on_cpu;
             let has_acceleration = flash_attention.is_some()
                 || cache_type_k.is_some()
                 || cache_type_v.is_some()
@@ -641,7 +663,8 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 || pooling.is_some()
                 || lifetime_secs.is_some()
                 || reasoning_effort.is_some()
-                || has_acceleration;
+                || has_acceleration
+                || has_memory;
 
             let load_settings = if has_any_setting {
                 Some(ModelLoadSettings {
@@ -672,6 +695,17 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                     draft_max: draft_max.or(draft_model_id.map(|_| 16)),
                     cache_ttl_secs,
                     cache_ram_mib,
+                    kv_bits,
+                    prompt_cache_count,
+                    prompt_batch_size,
+                    load_mode,
+                    lazy_tensors,
+                    ctx_checkpoints,
+                    sleep_idle_secs,
+                    draft_cache_type,
+                    n_gpu_layers,
+                    n_cpu_moe,
+                    kv_on_cpu,
                 })
             } else {
                 None
@@ -1030,7 +1064,18 @@ fn print_help() {
     println!("    --draft <name|id>            Draft model for speculative decoding (smaller GGUF, same family)");
     println!("    --draft-max <n>              Max draft tokens per step (default 16)");
     println!("    --cache-ttl <n>              Clear the KV cache after <n> idle minutes");
-    println!("    --cache-ram <MiB>            llama.cpp host prompt-cache size (0 = off, -1 = no limit)");
+    println!("    --cache-ram <MiB>            Prompt-cache limit, GGUF and MLX (0 = off, -1 = no limit)");
+    println!("    --prompt-batch <n>           Prompt tokens processed at once; smaller uses less memory");
+    println!("    --kv-bits <n>                MLX: quantize the KV cache to 8, 6, 4, 3 or 2 bits");
+    println!("    --prompt-cache-size <n>      MLX: prompts kept in the prompt cache (default 10)");
+    println!("    --sleep-idle <n>             GGUF: free the model's memory after <n> idle minutes; next request reloads it");
+    println!("    --ctx-checkpoints <n>        GGUF: saved states for sliding-window and hybrid models (default 32)");
+    println!("    --load-mode <s>              GGUF: mmap | none | mlock");
+    println!("    --lazy-embeddings            GGUF: read per-layer embeddings from disk on demand");
+    println!("    --draft-cache-type <t>       GGUF: KV cache type of the draft model");
+    println!("    --gpu-layers <n>             GGUF: layers on the GPU (default: as many as fit)");
+    println!("    --cpu-moe <n>                GGUF: keep the MoE experts of the first <n> layers in system RAM");
+    println!("    --kv-on-cpu                  GGUF: keep the KV cache in system RAM");
     println!("  model unload [--name <n>]    Unload a named model (omit to unload all)");
     println!("  model status                 Show currently loaded models");
     println!("    --detail                     Show inference settings for each loaded model\n");

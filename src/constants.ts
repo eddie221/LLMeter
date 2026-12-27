@@ -60,6 +60,17 @@ export const defaultModelLoadSettings: ModelLoadSettings = {
   draft_max: null,
   cache_ttl_secs: null,
   cache_ram_mib: null,
+  kv_bits: null,
+  prompt_cache_count: null,
+  prompt_batch_size: null,
+  load_mode: null,
+  lazy_tensors: false,
+  ctx_checkpoints: null,
+  sleep_idle_secs: null,
+  draft_cache_type: null,
+  n_gpu_layers: null,
+  n_cpu_moe: null,
+  kv_on_cpu: false,
 };
 
 // Instrument palette: amber first, then hues that stay apart on graphite.

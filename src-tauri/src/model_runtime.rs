@@ -15,6 +15,7 @@ use tokio::time::{sleep, Duration};
 
 const MAX_LOG_LINES: usize = 500;
 const CACHE_TTL_TICK_SECS: u64 = 10;
+const MLX_KV_BITS_UNSUPPORTED: &str = "mlx-lm could not run this model with a quantized KV cache. Models with sliding-window attention, such as Gemma, do not support it. Set KV cache quantization to Off and load it again; if it still fails, check the runtime logs.";
 
 /// Who a queued request belongs to, so users can see where their own requests are.
 #[derive(Debug, Clone)]
@@ -764,6 +765,9 @@ impl ModelRuntime {
                 .timeout(timeout.saturating_sub(start.elapsed()))
                 .send();
             tokio::pin!(warmup);
+            // mlx-lm drops the connection or answers with an error when a model's cache cannot
+            // be quantized (the flag quantizes from the first token, so the warmup finds out).
+            let kv_quantized = load_settings.as_ref().is_some_and(|s| s.kv_bits.is_some());
             loop {
                 let failure = load_error.lock().unwrap().clone();
                 if failure.is_some() {
@@ -786,11 +790,17 @@ impl ModelRuntime {
                         let body = resp.text().await.unwrap_or_default();
                         let _ = child.kill().await;
                         self.push_log(format!("[{runtime_name}] ERROR — warmup request failed: {status} {body}")).await;
+                        if kv_quantized {
+                            return Err(MLX_KV_BITS_UNSUPPORTED.into());
+                        }
                         return Err(format!("mlx-lm could not run the model ({status}). Check runtime logs."));
                     }
                     Ok(Err(err)) => {
                         let _ = child.kill().await;
                         self.push_log(format!("[{runtime_name}] ERROR — warmup request failed: {err}")).await;
+                        if kv_quantized {
+                            return Err(MLX_KV_BITS_UNSUPPORTED.into());
+                        }
                         return Err(format!("mlx-lm did not finish loading the model: {err}. Check runtime logs."));
                     }
                     Err(_) => {}
@@ -956,7 +966,12 @@ impl ModelRuntime {
                 .iter()
                 .filter(|(_, loaded)| loaded.backend == RuntimeBackend::LlamaCpp)
                 .filter_map(|(name, loaded)| {
-                    let ttl = loaded.load_settings.as_ref()?.cache_ttl_secs.filter(|t| *t > 0)?;
+                    let settings = loaded.load_settings.as_ref()?;
+                    let ttl = settings.cache_ttl_secs.filter(|t| *t > 0)?;
+                    // A sleeping llama-server has no cache left, and erasing would wake it up.
+                    if settings.sleep_idle_secs.is_some_and(|s| s > 0 && s <= ttl + CACHE_TTL_TICK_SECS as u32) {
+                        return None;
+                    }
                     let used = *last_used.get(name)?;
                     let idle = now.duration_since(used).as_secs() >= ttl as u64;
                     let already = cleared.get(name).is_some_and(|at| *at >= used);

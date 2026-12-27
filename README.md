@@ -211,7 +211,18 @@ llmeter model status              Show currently loaded models
 | `--draft <name\|id>` | Draft model for speculative decoding (a smaller GGUF of the same family) |
 | `--draft-max <n>` | Max draft tokens per step (default `16`) |
 | `--cache-ttl <n>` | Clear the model's KV cache after `<n>` idle minutes |
-| `--cache-ram <MiB>` | llama.cpp host prompt-cache size (`0` = off, `-1` = no limit) |
+| `--cache-ram <MiB>` | Prompt-cache limit, GGUF and MLX (`0` = off, `-1` = no limit) |
+| `--prompt-batch <n>` | Prompt tokens processed at once; smaller uses less memory |
+| `--kv-bits <n>` | MLX: quantize the KV cache to `8`, `6`, `4`, `3` or `2` bits (not for sliding-window models such as Gemma) |
+| `--prompt-cache-size <n>` | MLX: prompts kept in the cache (default `10`) |
+| `--sleep-idle <n>` | GGUF: free the model's memory after `<n>` idle minutes; the next request reloads it |
+| `--ctx-checkpoints <n>` | GGUF: saved states for sliding-window and hybrid models |
+| `--load-mode <s>` | GGUF: `mmap`, `none` or `mlock` |
+| `--lazy-embeddings` | GGUF: read per-layer embeddings from disk on demand |
+| `--draft-cache-type <t>` | GGUF: KV cache type of the draft model |
+| `--gpu-layers <n>` | GGUF: layers on the GPU (default: as many as fit) |
+| `--cpu-moe <n>` | GGUF: keep the MoE experts of the first `<n>` layers in system RAM |
+| `--kv-on-cpu` | GGUF: keep the KV cache in system RAM |
 
 ---
 

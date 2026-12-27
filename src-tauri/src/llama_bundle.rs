@@ -189,7 +189,6 @@ fn system_llama_server_candidates() -> Vec<PathBuf> {
 pub fn help_text(executable: &std::path::Path) -> String {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    use std::time::{Duration, Instant};
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Option<std::time::SystemTime>, String)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     // Re-read when the binary is replaced (e.g. the user points Settings at a newer build).
@@ -199,9 +198,17 @@ pub fn help_text(executable: &std::path::Path) -> String {
             return text.clone();
         }
     }
-    let text = (|| {
+    let text = run_help(executable, &["--help"]);
+    cache.lock().unwrap().insert(executable.to_path_buf(), (modified, text.clone()));
+    text
+}
+
+/// Runs a command that prints help and returns its output, or "" if it could not be run.
+pub fn run_help(executable: &std::path::Path, args: &[&str]) -> String {
+    use std::time::{Duration, Instant};
+    (|| {
         let mut child = StdCommand::new(executable)
-            .arg("--help")
+            .args(args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -226,7 +233,5 @@ pub fn help_text(executable: &std::path::Path) -> String {
         }
         Some(format!("{}{}", out.join().unwrap_or_default(), err.join().unwrap_or_default()))
     })()
-    .unwrap_or_default();
-    cache.lock().unwrap().insert(executable.to_path_buf(), (modified, text.clone()));
-    text
+    .unwrap_or_default()
 }

@@ -1191,7 +1191,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                             {mmprojectPathInput !== (selectedModel?.mmproj_path ?? '') && (
                               <Button size="xs" loading={savingMmproj} onClick={() => void saveMmproj()}>Save projector path</Button>
                             )}
-                            <Text size="xs" fw={800} c="dimmed" mt="xs" style={{ textTransform: 'uppercase', letterSpacing: '0.08em', fontSize: 10 }}>Acceleration</Text>
+                            <Text size="xs" fw={800} c="dimmed" mt="xs" style={{ textTransform: 'uppercase', letterSpacing: '0.08em', fontSize: 10 }}>Memory &amp; acceleration</Text>
                             <AccelerationFields size="xs" settings={loadSettings} onChange={setLoadSettings} disabled={loadControlsDisabled} isMlx={isMlxModel} draftCandidates={draftCandidates} />
                           </Stack>
                         </Tabs.Panel>
@@ -1328,7 +1328,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                           <Select label="Pooling" description="How token vectors are pooled into one embedding (--pooling)" data={[{ value: 'none', label: 'None (per-token)' }, { value: 'mean', label: 'Mean' }, { value: 'cls', label: 'CLS' }, { value: 'last', label: 'Last' }, { value: 'rank', label: 'Rank' }]} value={loadSettings.pooling} placeholder={selectedModel?.pooling_type ? `Model default (${selectedModel.pooling_type})` : 'Model default'} clearable onChange={(v) => setLoadSettings({ ...loadSettings, pooling: v })} disabled={loadControlsDisabled} />
                         )}
                       </LoadSettingsSection>
-                      <LoadSettingsSection title="KV cache & acceleration" open={accelerationSectionOpen} onToggle={() => setAccelerationSectionOpen(!accelerationSectionOpen)}>
+                      <LoadSettingsSection title="Memory & acceleration" open={accelerationSectionOpen} onToggle={() => setAccelerationSectionOpen(!accelerationSectionOpen)}>
                         <AccelerationFields settings={loadSettings} onChange={setLoadSettings} disabled={loadControlsDisabled} isMlx={isMlxModel} draftCandidates={draftCandidates} />
                       </LoadSettingsSection>
                       <LoadSettingsSection title="Lifetime" open={lifetimeSectionOpen} onToggle={() => setLifetimeSectionOpen(!lifetimeSectionOpen)}>
@@ -1380,14 +1380,14 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                 })}
               </div>
             )}
-            {!pickedModel && loadableModels.length > 0 ? <Text size="xs" c="dimmed">Pick a model to choose its context, KV cache and cache expiry before loading.</Text> : null}
+            {!pickedModel && loadableModels.length > 0 ? <Text size="xs" c="dimmed">Pick a model to choose its context, memory and speed options before loading.</Text> : null}
           </Stack>
           {pickedModel ? (
             <div className="loadModelDialogSettings">
               <Text fw={700} size="sm">Load <Text span c="teal" fw={700}>{pickedModel.name}</Text></Text>
               <Stack gap="sm" className="loadModelDialogFields">
               {pickedIsMlx ? (
-                <Text size="xs" c="dimmed">MLX uses the model’s context configuration and manages its own prompt cache.</Text>
+                <Text size="xs" c="dimmed">MLX uses the model’s own context length.</Text>
               ) : (
                 <NumberInput
                   label="Context Length"
@@ -1410,7 +1410,6 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                 onChange={(v) => setPickedSettings({ ...pickedSettings, lifetime_secs: v !== '' && Number(v) > 0 ? Number(v) * 60 : null })}
               />
               <ReasoningEffortField settings={pickedSettings} onChange={setPickedSettings} disabled={modelLoading || pickedSettings.enable_embeddings} />
-              <Divider label="KV cache and acceleration" labelPosition="left" />
               <AccelerationFields settings={pickedSettings} onChange={setPickedSettings} disabled={modelLoading} isMlx={pickedIsMlx} draftCandidates={pickedDraftCandidates} />
               </Stack>
               <Group justify="flex-end" gap="sm">

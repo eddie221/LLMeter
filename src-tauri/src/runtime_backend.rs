@@ -1,4 +1,4 @@
-use crate::types::{ModelLoadSettings, ModelRecord, SettingsRecord, KV_CACHE_TYPES};
+use crate::types::{ModelLoadSettings, ModelRecord, SettingsRecord, KV_CACHE_TYPES, LOAD_MODES, MLX_KV_BITS};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,20 +79,23 @@ pub fn launch_command(
             .as_deref()
             .filter(|p| !p.trim().is_empty())
             .unwrap_or("python3");
-        return Ok((
-            PathBuf::from(python),
-            vec![
-                "-m".into(),
-                "mlx_lm".into(),
-                "server".into(),
-                "--model".into(),
-                model.path.clone(),
-                "--host".into(),
-                "127.0.0.1".into(),
-                "--port".into(),
-                port.to_string(),
-            ],
-        ));
+        let mut args: Vec<String> = vec![
+            "-m".into(),
+            "mlx_lm".into(),
+            "server".into(),
+            "--model".into(),
+            model.path.clone(),
+            "--host".into(),
+            "127.0.0.1".into(),
+            "--port".into(),
+            port.to_string(),
+        ];
+        if let Some(settings) = load_settings {
+            args.extend(mlx_memory_args(settings, || {
+                crate::llama_bundle::run_help(Path::new(python), &["-m", "mlx_lm", "server", "--help"])
+            })?);
+        }
+        return Ok((PathBuf::from(python), args));
     }
     if !Path::new(&model.path).is_file() {
         return Err(format!(
@@ -122,6 +125,9 @@ pub fn launch_command(
         "--cont-batching".into(),
     ];
     acceleration_args(&executable, load_settings.as_ref(), draft_model_path, &mut args)?;
+    if let Some(settings) = load_settings {
+        args.extend(memory_args(settings, draft_model_path.is_some(), || crate::llama_bundle::help_text(&executable))?);
+    }
     if let Some(ctx) = context_length {
         args.push("--ctx-size".into());
         args.push(ctx.to_string());
@@ -259,6 +265,127 @@ fn acceleration_args(
         }
     }
     Ok(())
+}
+
+/// Fails when the user asked for an option this engine build does not have, instead of
+/// loading the model without it. An empty help text (it could not be read) passes.
+fn require_flag(help: &str, flag: &str, option: &str, engine: &str) -> Result<(), String> {
+    if help.is_empty() || help.contains(flag) {
+        return Ok(());
+    }
+    Err(format!("The installed {engine} has no {flag} option, which \"{option}\" needs. Update {engine}, or clear that option."))
+}
+
+/// llama-server flags for the "Memory" load options.
+fn memory_args(settings: &ModelLoadSettings, has_draft: bool, help: impl FnOnce() -> String) -> Result<Vec<String>, String> {
+    let load_mode = settings.load_mode.as_deref();
+    if let Some(mode) = load_mode.filter(|m| !LOAD_MODES.contains(m)) {
+        return Err(format!("Unknown weight loading mode '{mode}'. Use {}.", LOAD_MODES.join(", ")));
+    }
+    if settings.lazy_tensors && load_mode.is_some_and(|m| m != "mmap") {
+        return Err("Reading embeddings from disk on demand needs memory-mapped weights. Set Weight loading to Auto or Memory-map.".into());
+    }
+    let draft_type = settings.draft_cache_type.as_deref().filter(|_| has_draft);
+    if let Some(t) = draft_type.filter(|t| !KV_CACHE_TYPES.contains(t)) {
+        return Err(format!("Unsupported KV cache type for the draft model: '{t}'."));
+    }
+
+    let mut args: Vec<String> = Vec::new();
+    let mut push = |flag: &str, value: Option<String>| {
+        args.push(flag.into());
+        args.extend(value);
+    };
+    if let Some(n) = settings.prompt_batch_size.filter(|n| *n > 0) {
+        // The logical batch (default 2048) caps the physical one.
+        if n > 2048 {
+            push("--batch-size", Some(n.to_string()));
+        }
+        push("--ubatch-size", Some(n.to_string()));
+    }
+    if let Some(n) = settings.n_gpu_layers {
+        push("--n-gpu-layers", Some(n.to_string()));
+    }
+    if settings.kv_on_cpu {
+        push("--no-kv-offload", None);
+    }
+    if let Some(t) = draft_type {
+        push("--cache-type-k-draft", Some(t.into()));
+        push("--cache-type-v-draft", Some(t.into()));
+    }
+
+    let n_cpu_moe = settings.n_cpu_moe.filter(|n| *n > 0);
+    let sleep = settings.sleep_idle_secs.filter(|n| *n > 0);
+    if load_mode.is_none() && !settings.lazy_tensors && settings.ctx_checkpoints.is_none() && n_cpu_moe.is_none() && sleep.is_none() {
+        return Ok(args);
+    }
+    // The flags below are newer or were renamed, so look at what this build has.
+    let help = help();
+    let engine = "llama-server";
+    let mut push = |flag: &str, value: Option<String>| {
+        args.push(flag.into());
+        args.extend(value);
+    };
+    if let Some(mode) = load_mode {
+        if help.is_empty() || help.contains("--load-mode") {
+            push("--load-mode", Some(mode.into()));
+        } else if mode == "none" {
+            push("--no-mmap", None);
+        } else if mode == "mlock" {
+            push("--mlock", None);
+        }
+    }
+    if settings.lazy_tensors {
+        require_flag(&help, "--lazy-mode", "Read embeddings from disk", engine)?;
+        push("--lazy-mode", Some("on".into()));
+    }
+    if let Some(n) = settings.ctx_checkpoints {
+        require_flag(&help, "--ctx-checkpoints", "Context checkpoints", engine)?;
+        push("--ctx-checkpoints", Some(n.to_string()));
+    }
+    if let Some(n) = n_cpu_moe {
+        require_flag(&help, "--n-cpu-moe", "MoE layers in system RAM", engine)?;
+        push("--n-cpu-moe", Some(n.to_string()));
+    }
+    if let Some(n) = sleep {
+        require_flag(&help, "--sleep-idle-seconds", "Sleep when idle", engine)?;
+        push("--sleep-idle-seconds", Some(n.to_string()));
+    }
+    Ok(args)
+}
+
+/// `mlx_lm server` flags for the "Memory" load options.
+fn mlx_memory_args(settings: &ModelLoadSettings, help: impl FnOnce() -> String) -> Result<Vec<String>, String> {
+    let mut wanted: Vec<(&str, &str, String)> = Vec::new();
+    if let Some(bits) = settings.kv_bits {
+        if !MLX_KV_BITS.contains(&bits) {
+            return Err(format!("Unsupported KV cache quantization: {bits} bits. Use 8, 6, 4, 3 or 2."));
+        }
+        wanted.push(("--kv-bits", "KV cache quantization", bits.to_string()));
+        // Quantize from the first token. Some models' caches cannot be quantized, and mlx-lm
+        // only finds out when it tries; this way the warmup request fails at load time
+        // instead of the first long conversation (mlx-lm's own default is 5000 tokens).
+        wanted.push(("--quantized-kv-start", "KV cache quantization", "0".into()));
+    }
+    if let Some(n) = settings.prompt_cache_count {
+        wanted.push(("--prompt-cache-size", "Prompt caches kept", n.to_string()));
+    }
+    if let Some(mib) = settings.cache_ram_mib.filter(|n| *n >= 0) {
+        wanted.push(("--prompt-cache-bytes", "Prompt cache limit", (mib as u64 * 1024 * 1024).to_string()));
+    }
+    if let Some(n) = settings.prompt_batch_size.filter(|n| *n > 0) {
+        wanted.push(("--prefill-step-size", "Prompt batch size", n.to_string()));
+    }
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let help = help();
+    let mut args = Vec::new();
+    for (flag, option, value) in wanted {
+        require_flag(&help, flag, option, "mlx-lm")?;
+        args.push(flag.to_string());
+        args.push(value);
+    }
+    Ok(args)
 }
 
 /// Validate a local model snapshot, including all indexed weight shards.
@@ -419,6 +546,7 @@ mod tests {
     #[test]
     fn mlx_load_defaults_apply_only_when_request_omits_values() {
         let settings = ModelLoadSettings {
+            reasoning_effort: None,
             temperature: 0.7,
             limit_response_length: true,
             max_tokens: Some(64),
@@ -436,15 +564,7 @@ mod tests {
             enable_embeddings: false,
             pooling: None,
             lifetime_secs: None,
-            reasoning_effort: None,
-            flash_attention: None,
-            cache_reuse: Some(256),
-            cache_type_k: None,
-            cache_type_v: None,
-            draft_model_id: None,
-            draft_max: None,
-            cache_ttl_secs: None,
-            cache_ram_mib: None,
+            ..base_settings()
         };
         let result = prepare_payload(
             RuntimeBackend::Mlx,
@@ -558,6 +678,55 @@ mod tests {
         let old_help = "-fa, --flash-attn  enable Flash Attention\n--draft-max N";
         let args = accel(&s, old_help, Some("/m/draft.gguf")).unwrap();
         assert_eq!(args.join(" "), "--flash-attn --cache-type-k q8_0 --cache-type-v q8_0 --model-draft /m/draft.gguf --draft-max 16");
+    }
+
+    #[test]
+    fn memory_flags_follow_the_llama_server_version() {
+        let mut s = base_settings();
+        assert!(memory_args(&s, true, || panic!("help is not needed")).unwrap().is_empty());
+        s.prompt_batch_size = Some(256);
+        s.n_gpu_layers = Some(0);
+        s.kv_on_cpu = true;
+        s.draft_cache_type = Some("q8_0".into());
+        assert_eq!(memory_args(&s, false, || panic!("help is not needed")).unwrap().join(" "), "--ubatch-size 256 --n-gpu-layers 0 --no-kv-offload");
+        assert!(memory_args(&s, true, String::new).unwrap().join(" ").ends_with("--cache-type-k-draft q8_0 --cache-type-v-draft q8_0"));
+
+        let mut s = base_settings();
+        s.prompt_batch_size = Some(4096);
+        s.load_mode = Some("mmap".into());
+        s.lazy_tensors = true;
+        s.ctx_checkpoints = Some(0);
+        s.n_cpu_moe = Some(4);
+        s.sleep_idle_secs = Some(300);
+        let help = "--load-mode MODE --lazy-mode MODE --ctx-checkpoints N --n-cpu-moe N --sleep-idle-seconds N";
+        assert_eq!(memory_args(&s, false, || help.into()).unwrap().join(" "),
+            "--batch-size 4096 --ubatch-size 4096 --load-mode mmap --lazy-mode on --ctx-checkpoints 0 --n-cpu-moe 4 --sleep-idle-seconds 300");
+        assert!(memory_args(&s, false, || "--mlock --no-mmap".into()).unwrap_err().contains("--lazy-mode"));
+        s.load_mode = Some("none".into());
+        assert!(memory_args(&s, false, || help.into()).is_err());
+
+        let mut s = base_settings();
+        s.load_mode = Some("none".into());
+        assert_eq!(memory_args(&s, false, || "--mlock --no-mmap".into()).unwrap(), ["--no-mmap"]);
+        s.load_mode = Some("bogus".into());
+        assert!(memory_args(&s, false, || help.into()).is_err());
+    }
+
+    #[test]
+    fn mlx_memory_flags() {
+        let mut s = base_settings();
+        s.cache_ram_mib = Some(-1);
+        assert!(mlx_memory_args(&s, || panic!("help is not needed")).unwrap().is_empty());
+        s.kv_bits = Some(4);
+        s.prompt_cache_count = Some(2);
+        s.cache_ram_mib = Some(1024);
+        s.prompt_batch_size = Some(512);
+        let help = "--kv-bits --quantized-kv-start --prompt-cache-size --prompt-cache-bytes --prefill-step-size";
+        assert_eq!(mlx_memory_args(&s, || help.into()).unwrap().join(" "),
+            "--kv-bits 4 --quantized-kv-start 0 --prompt-cache-size 2 --prompt-cache-bytes 1073741824 --prefill-step-size 512");
+        assert!(mlx_memory_args(&s, || "--prompt-cache-size".into()).unwrap_err().contains("--kv-bits"));
+        s.kv_bits = Some(5);
+        assert!(mlx_memory_args(&s, || help.into()).is_err());
     }
 
     #[test]
