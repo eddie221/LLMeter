@@ -173,6 +173,7 @@ impl Db {
         .map_err(|err| err.to_string())?;
         let _ = conn.execute_batch("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;");
         let _ = conn.execute_batch("ALTER TABLE users ADD COLUMN temp_password_expires_at INTEGER;");
+        let _ = conn.execute_batch("ALTER TABLE users ADD COLUMN deleted_at INTEGER;");
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS recovery_codes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -338,6 +339,7 @@ impl Db {
         self.get_user(user_id)
     }
 
+    /// Every account, deleted ones included (`UserAccount::deleted`): usage views need their names.
     pub fn list_users(&self) -> Result<Vec<UserAccount>, String> {
         let conn = self.connect()?;
         let mut stmt = conn
@@ -366,6 +368,9 @@ impl Db {
     pub fn update_user(&self, input: UpdateUserRequest) -> Result<UserAccount, String> {
         validate_role(&input.role)?;
         let conn = self.connect()?;
+        if self.get_user(input.id)?.deleted {
+            return Err("This user was deleted.".into());
+        }
         if let Some(password) = input.password.filter(|value| !value.is_empty()) {
             validate_password_strength(&password)?;
             self.set_password(&conn, input.id, &password)?;
@@ -378,6 +383,8 @@ impl Db {
         self.get_user(input.id)
     }
 
+    /// Ends an account but keeps its usage and request logs, so past totals and costs stay the
+    /// same. The username becomes free for a new account.
     pub fn delete_user(&self, user_id: i64) -> Result<(), String> {
         let mut conn = self.connect()?;
         let tx = conn.transaction().map_err(|err| err.to_string())?;
@@ -385,13 +392,15 @@ impl Db {
             .map_err(|err| err.to_string())?;
         tx.execute("DELETE FROM recovery_codes WHERE user_id = ?1", params![user_id])
             .map_err(|err| err.to_string())?;
+        tx.execute("DELETE FROM user_provider_keys WHERE user_id = ?1", params![user_id])
+            .map_err(|err| err.to_string())?;
         tx.execute(
-            "DELETE FROM request_logs WHERE user_id = ?1",
-            params![user_id],
+            "UPDATE users SET username = username || ' (deleted ' || id || ')', display_name = display_name || ' (deleted)',
+                    password_salt = '', password_hash = '', enabled = 0, deleted_at = ?2
+             WHERE id = ?1 AND id > 0 AND deleted_at IS NULL",
+            params![user_id, now_ts()],
         )
         .map_err(|err| err.to_string())?;
-        tx.execute("DELETE FROM users WHERE id = ?1", params![user_id])
-            .map_err(|err| err.to_string())?;
         tx.commit().map_err(|err| err.to_string())?;
         Ok(())
     }
@@ -1505,7 +1514,7 @@ fn summarize_cost(usage: &[BillableUsage], prices: &HashMap<String, ModelPrice>)
     summary
 }
 
-const USER_COLUMNS: &str = "id, uid, username, display_name, role, enabled, created_at, must_change_password";
+const USER_COLUMNS: &str = "id, uid, username, display_name, role, enabled, created_at, must_change_password, deleted_at IS NOT NULL";
 
 fn user_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserAccount> {
     Ok(UserAccount {
@@ -1517,6 +1526,7 @@ fn user_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserAccount> {
         enabled: row.get::<_, i64>(5)? == 1,
         created_at: row.get(6)?,
         must_change_password: row.get::<_, i64>(7)? == 1,
+        deleted: row.get(8)?,
     })
 }
 
@@ -1546,7 +1556,7 @@ pub const SOURCE_CLI: &str = "cli";
 impl Db {
     fn find_user_id(&self, conn: &Connection, username: &str) -> Result<Option<i64>, String> {
         conn.query_row(
-            "SELECT id FROM users WHERE username = ?1 AND id > 0",
+            "SELECT id FROM users WHERE username = ?1 AND id > 0 AND deleted_at IS NULL",
             params![username],
             |row| row.get(0),
         )
@@ -1711,7 +1721,7 @@ impl Db {
         if user_id <= 0 {
             return Err("User not found.".into());
         }
-        let user = self.get_user(user_id).map_err(|_| "User not found.".to_string())?;
+        let user = self.get_user(user_id).ok().filter(|user| !user.deleted).ok_or("User not found.")?;
         let password = generate_temporary_password();
         let expires_at = now_ts() + TEMP_PASSWORD_TTL_SECS;
         let conn = self.connect()?;
@@ -2279,6 +2289,33 @@ mod usage_detail_tests {
             tokens_per_second: tps,
         })
         .unwrap();
+    }
+
+    #[test]
+    fn deleting_a_user_keeps_their_usage_and_frees_the_name() {
+        let dir = std::env::temp_dir().join(generate_secret("llmeter-delete-user-test"));
+        let db = Db::new(dir.join("test.db"), dir.join("models"));
+        db.init().unwrap();
+        let new_bob = || db.create_user(CreateUserRequest { username: "bob".into(), display_name: "Bob".into(), password: "Str0ng!Passw0rd".into(), role: "user".into() });
+        let bob = new_bob().unwrap().id;
+        let key = db.create_api_key(bob, "laptop".into()).unwrap().secret;
+        log(&db, bob, "alpha", "", (10, 5), 200, 1_000, None);
+        db.delete_user(bob).unwrap();
+
+        let usage = db.dashboard(1, "admin".into(), None, None, None, Some(bob), None).unwrap();
+        assert_eq!((usage.request_count, usage.input_tokens, usage.output_tokens), (1, 10, 5));
+        assert_eq!(db.list_logs(None, 1, "admin".into()).unwrap()[0].display_name.as_deref(), Some("Bob (deleted)"));
+        assert!(db.resolve_api_key(&key).unwrap().is_none());
+        assert!(db.login(LoginRequest { username: "bob".into(), password: "Str0ng!Passw0rd".into() }).is_err());
+        assert!(db.issue_temporary_password(bob, "admin", SOURCE_CLI).is_err());
+        let gone = db.get_user(bob).unwrap();
+        assert!(gone.deleted && !gone.enabled);
+        assert!(db.update_user(UpdateUserRequest { id: bob, username: "x".into(), display_name: "x".into(), role: "admin".into(), enabled: true, password: None }).is_err());
+        // The name can be used again, and deleted again.
+        let second = new_bob().unwrap().id;
+        assert_ne!(second, bob);
+        db.delete_user(second).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -35,7 +35,7 @@ The Hugging Face browser estimates, before download, whether each version runs h
 
 ## Persistence
 
-SQLite is stored under the Tauri app data directory as `llmeter.sqlite`. First launch creates tables for users, API keys, models, request logs, and settings. No default admin is seeded; the first admin is created through setup.
+SQLite is stored under the Tauri app data directory as `llmeter.sqlite`. First launch creates tables for users, API keys, models, request logs, and settings. No default admin is seeded; the first admin is created through setup. Deleting a user keeps the `users` row (`deleted_at` set, renamed, password and keys removed) so that usage, costs and request logs keep their owner; `list_users` returns such rows with `deleted: true`.
 
 ## API Surface
 

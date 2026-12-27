@@ -468,7 +468,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 "ID", "Username", "Display Name", "Role", "Enabled"
             );
             println!("{}", "─".repeat(68));
-            for u in users {
+            for u in users.into_iter().filter(|u| !u.deleted) {
                 println!(
                     "{:<6} {:<20} {:<25} {:<8} {}",
                     u.id,
@@ -521,7 +521,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             authenticate(&db, &a)?;
             let id = a.parse_id("id", "i")?;
             db.delete_user(id)?;
-            println!("deleted user id={id}");
+            println!("deleted user id={id} (their usage and request logs are kept)");
             Ok(())
         }
 

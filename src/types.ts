@@ -1,5 +1,5 @@
 export type Page = 'dashboard' | 'chat' | 'models' | 'logs' | 'queue' | 'skills' | 'admin' | 'pricing' | 'profile' | 'settings' | 'cli';
-export type UserAccount = { id: number; uid: string; username: string; display_name: string; role: 'admin' | 'user'; enabled: boolean; created_at: number; must_change_password?: boolean };
+export type UserAccount = { id: number; uid: string; username: string; display_name: string; role: 'admin' | 'user'; enabled: boolean; created_at: number; must_change_password?: boolean; deleted?: boolean };
 export type TemporaryPassword = { password: string; expires_at: number };
 export type RecoveryCodeStatus = { remaining: number; total: number; generated_at: number | null };
 export type RecoveryResetResult = { remaining_codes: number };

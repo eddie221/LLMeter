@@ -13,6 +13,9 @@ pub struct UserAccount {
     /// before they can sign in.
     #[serde(default)]
     pub must_change_password: bool,
+    /// The account is gone; the row stays so its usage and request logs keep their owner.
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 /// Change a password by proving the current one (used after signing in with a temporary

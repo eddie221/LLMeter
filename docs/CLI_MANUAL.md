@@ -180,7 +180,7 @@ created user 'alice' (id=2)
 
 ### `user delete`
 
-Permanently deletes a user account, all their API keys, and their request logs.
+Permanently deletes a user account and all their API keys. Their usage and request logs are kept, shown under their name with "(deleted)". The username can be used again.
 
 ```bash
 llmeter user delete -u <username> -p <password> --id <id>
@@ -197,7 +197,7 @@ llmeter user delete -u admin -p adminpass --id 3
 
 **Output:**
 ```
-deleted user id=3
+deleted user id=3 (their usage and request logs are kept)
 ```
 
 ---

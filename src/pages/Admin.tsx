@@ -36,7 +36,7 @@ const authEventLabels: Record<string, string> = {
 const authEventSources: Record<string, string> = { desktop: 'Desktop app', web: 'Browser', cli: 'CLI' };
 
 export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
-  const users = useAsyncData<UserAccount[]>(() => invoke('list_users', { requesterRole: currentUser.role }), []);
+  const users = useAsyncData<UserAccount[]>(async () => (await invoke<UserAccount[]>('list_users', { requesterRole: currentUser.role })).filter((user) => !user.deleted), []);
   const keys = useAsyncData<ApiKeyRecord[]>(() => invoke('list_api_keys', { userId: null }), []);
   const authEvents = useAsyncData<AuthEventRecord[]>(() => invoke('list_auth_events', { requesterRole: currentUser.role }), []);
   const [resetTarget, setResetTarget] = useState<UserAccount | null>(null);
@@ -168,7 +168,7 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
       ? <>Delete API key <Text span fw={700}>{adminDeleteTarget.key.label}</Text> for {adminDeleteTarget.key.display_name ?? adminDeleteTarget.key.username ?? `User ${adminDeleteTarget.key.user_id}`}?</>
       : '';
   const adminDeleteDetail = adminDeleteTarget?.type === 'user'
-    ? 'Their API keys stop working too. This cannot be undone.'
+    ? 'They can no longer sign in and their API keys stop working. Their usage, costs and request logs are kept. This cannot be undone.'
     : 'Apps using this key will stop working immediately. This cannot be undone.';
 
   return (
