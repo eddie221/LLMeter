@@ -259,3 +259,9 @@ The downloaded unauthorized application will be quarantined by default.
 # (default will be /Applications/LLMeter.app)
 xattr -cr /Applications/YourAppName.app
 ```
+
+---
+
+## License
+
+LLMeter is licensed under the [Apache License 2.0](LICENSE). The bundled third-party binaries keep their own licenses; see [NOTICE](NOTICE).
