@@ -145,7 +145,8 @@ sent readable. This computer can keep using `http://localhost:1234`.
 LLMeter makes its own certificate, which other devices do not know yet. Copy `llmeter-ca.crt` to each of them (the
 Settings page shows where it is) and trust it once:
 
-- **Windows, macOS, iPhone/iPad, Android, Linux:** follow the steps on the Settings page, under Connect other devices.
+- **Windows, macOS, iPhone/iPad, Android, Linux:** on the Settings page, choose **Installation guide** and pick the system
+  of this computer and of the other device.
 - **Claude Code** uses the system's certificates, so that is enough. **Other Node.js programs:**
   `NODE_EXTRA_CA_CERTS=/path/to/llmeter-ca.crt`. **curl:** `--cacert`.
 

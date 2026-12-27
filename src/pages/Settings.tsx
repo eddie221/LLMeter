@@ -163,7 +163,7 @@ export function ApplicationSettingsPage({ currentUser }: { currentUser: UserAcco
     { label: 'Hugging Face cache', value: data.hf_cache_dir, description: 'Original Hugging Face model files are staged here before GGUF conversion.' },
     { label: 'Session folder', value: data.session_store_dir, description: 'Chat groups are stored here as user_<unique-id>/group subfolders with one JSON file per session.' },
     { label: 'Database', value: data.database_path, description: 'SQLite database for users, API keys, models, logs, and server settings.' },
-    { label: 'HTTPS certificate', value: data.ca_cert_path, description: 'Other devices that connect need to trust this file; the steps are below. Created when the server first starts with a non-localhost host. Never share llmeter-ca-key.pem next to it.' },
+    { label: 'HTTPS certificate', value: data.ca_cert_path, description: 'Other devices that connect need to trust this file; see the installation guide below. Created when the server first starts with a non-localhost host. Never share llmeter-ca-key.pem next to it.' },
     { label: 'Log folder', value: data.log_dir, description: 'One log file per day, with startup check, install and model errors.' },
     { label: 'Application data', value: data.app_data_dir, description: 'Root folder managed by the desktop application.' },
   ] : [];
