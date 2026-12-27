@@ -3,7 +3,7 @@
 //! One port speaks both: a connection that opens with a TLS handshake is decrypted here,
 //! anything else is plain HTTP, which `server.rs` accepts only from this computer. The
 //! certificates come from a certificate authority made on first use, so other devices have to
-//! trust one file (`llmeter-ca.pem`) once, even when this computer's address changes.
+//! trust one file (`llmeter-ca.crt`) once, even when this computer's address changes.
 use axum::extract::connect_info::Connected;
 use axum::serve::{IncomingStream, Listener};
 use rcgen::{
@@ -29,7 +29,7 @@ const SERVER_CERT_DAYS: u64 = 397;
 
 /// The certificate other devices need to trust.
 pub fn ca_cert_path(dir: &Path) -> PathBuf {
-    dir.join("llmeter-ca.pem")
+    dir.join("llmeter-ca.crt")
 }
 
 pub fn is_loopback_host(host: &str) -> bool {

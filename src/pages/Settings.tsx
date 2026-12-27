@@ -16,6 +16,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import type { AppStorageDirs, ServerStatus, SettingsRecord, UserAccount } from '../types';
 import { Bi } from '../components/Bi';
+import { CertificateGuide } from '../components/CertificateGuide';
 import { ErrorCard, Header, StatusToast } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
 
@@ -81,7 +82,7 @@ export function SettingsPanel({ currentUser, onSaved }: { currentUser: UserAccou
               <TextInput label="Host" value={settings.host} onChange={(e) => updateSettings({ ...settings, host: e.currentTarget.value })} />
               <NumberInput label="Port" min={1} max={65535} value={settings.port} onChange={(value) => updateSettings({ ...settings, port: Number(value) })} />
             </SimpleGrid>
-            <Switch className="settingsSwitchAfterInputs" label="Allow non-localhost bind" description="Lets other computers connect when Host is 0.0.0.0. They must use https:// so passwords, API keys and chats are encrypted; this computer can keep using http://. Settings in the sidebar shows the certificate they need to trust." checked={settings.allow_non_localhost} onChange={(e) => updateSettings({ ...settings, allow_non_localhost: e.currentTarget.checked })} />
+            <Switch className="settingsSwitchAfterInputs" label="Allow non-localhost bind" description="Lets other computers connect when Host is 0.0.0.0. They must use https:// so passwords, API keys and chats are encrypted; this computer can keep using http://. Settings in the sidebar explains how to set up those computers." checked={settings.allow_non_localhost} onChange={(e) => updateSettings({ ...settings, allow_non_localhost: e.currentTarget.checked })} />
           </Card>
 
           <Card withBorder className="settingsSection">
@@ -162,7 +163,7 @@ export function ApplicationSettingsPage({ currentUser }: { currentUser: UserAcco
     { label: 'Hugging Face cache', value: data.hf_cache_dir, description: 'Original Hugging Face model files are staged here before GGUF conversion.' },
     { label: 'Session folder', value: data.session_store_dir, description: 'Chat groups are stored here as user_<unique-id>/group subfolders with one JSON file per session.' },
     { label: 'Database', value: data.database_path, description: 'SQLite database for users, API keys, models, logs, and server settings.' },
-    { label: 'HTTPS certificate', value: data.ca_cert_path, description: 'Install this file as a trusted certificate on other devices that connect. Created when the server first starts with a non-localhost host. Never share llmeter-ca-key.pem next to it.' },
+    { label: 'HTTPS certificate', value: data.ca_cert_path, description: 'Other devices that connect need to trust this file; the steps are below. Created when the server first starts with a non-localhost host. Never share llmeter-ca-key.pem next to it.' },
     { label: 'Log folder', value: data.log_dir, description: 'One log file per day, with startup check, install and model errors.' },
     { label: 'Application data', value: data.app_data_dir, description: 'Root folder managed by the desktop application.' },
   ] : [];
@@ -201,6 +202,7 @@ export function ApplicationSettingsPage({ currentUser }: { currentUser: UserAcco
           )) : <Text c="dimmed">Loading storage settings...</Text>}
         </Stack>
       </Card>
+      <CertificateGuide />
     </Stack>
   );
 }

@@ -142,13 +142,12 @@ By default only this computer can reach the server, over `http://127.0.0.1:1234`
 `https://<this computer's address>:1234`; plain HTTP from them is refused, so passwords, API keys and chats are never
 sent readable. This computer can keep using `http://localhost:1234`.
 
-LLMeter makes its own certificate, which other devices do not know yet. Copy `llmeter-ca.pem` to each of them (the
+LLMeter makes its own certificate, which other devices do not know yet. Copy `llmeter-ca.crt` to each of them (the
 Settings page shows where it is) and trust it once:
 
-- **macOS:** open it in Keychain Access and set it to Always Trust. **Windows:** import it into Trusted Root
-  Certification Authorities. **iPhone/iPad:** install the profile, then turn it on in Settings > General > About >
-  Certificate Trust Settings.
-- **Claude Code and other Node.js programs:** `NODE_EXTRA_CA_CERTS=/path/to/llmeter-ca.pem`. **curl:** `--cacert`.
+- **Windows, macOS, iPhone/iPad, Android, Linux:** follow the steps on the Settings page, under Connect other devices.
+- **Claude Code** uses the system's certificates, so that is enough. **Other Node.js programs:**
+  `NODE_EXTRA_CA_CERTS=/path/to/llmeter-ca.crt`. **curl:** `--cacert`.
 
 A browser also works after clicking through its warning, but then nothing proves that it is talking to your computer.
 Never copy `llmeter-ca-key.pem`. The certificate covers local addresses and names, so use a VPN or a reverse proxy with its

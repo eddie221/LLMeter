@@ -42,7 +42,7 @@
 4. Log in with username and password.
 5. Confirm request totals, token totals, model usage, and recent logs load.
 6. Confirm invalid login credentials show an authorization error.
-7. For LAN access, set Host to `0.0.0.0`, enable non-localhost bind, restart the server, and open `http://<computer-ip>:1234/` from another device: it moves to `https://`. With `llmeter-ca.pem` trusted there is no warning. `curl http://<computer-ip>:1234/v1/models` from that device gets 403.
+7. For LAN access, set Host to `0.0.0.0`, enable non-localhost bind, restart the server, and open `http://<computer-ip>:1234/` from another device: it moves to `https://`. With `llmeter-ca.crt` trusted there is no warning. `curl http://<computer-ip>:1234/v1/models` from that device gets 403.
 
 ## Model Residency Acceptance
 

@@ -12,7 +12,7 @@
 
 ## Unreleased
 
-- **Connections from other computers are now encrypted.** The server speaks HTTPS on its usual port and refuses plain HTTP from other computers; this computer can keep using `http://localhost`. Other devices trust `<app-data>/tls/llmeter-ca.pem` once (see the README). Clients on other computers that used `http://` have to switch to `https://`.
+- **Connections from other computers are now encrypted.** The server speaks HTTPS on its usual port and refuses plain HTTP from other computers; this computer can keep using `http://localhost`. Other devices trust `<app-data>/tls/llmeter-ca.crt` once (steps for each system are in Settings and the README). Clients on other computers that used `http://` have to switch to `https://`.
   - The first admin account can only be created on the computer that runs LLMeter.
   - Changing your password in Profile asks for the current one. A changed password ends the user's web session, also when an admin sets it. Web sessions end after 30 days.
   - Other websites can no longer call the web UI's routes, and the web UI has a Content-Security-Policy.
