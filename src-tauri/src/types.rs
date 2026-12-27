@@ -372,6 +372,8 @@ pub struct AppStorageDirs {
     pub session_store_dir: String,
     pub hf_cache_dir: String,
     pub log_dir: String,
+    /// Made the first time the server accepts other computers.
+    pub ca_cert_path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

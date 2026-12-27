@@ -1,4 +1,4 @@
-import { invoke } from '../lib/backend';
+import { invoke, isWeb } from '../lib/backend';
 import {
   Button,
   Card,
@@ -26,6 +26,7 @@ export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAc
   const [username, setUsername] = useState(currentUser.username);
   const [displayName, setDisplayName] = useState(currentUser.display_name);
   const [password, setPassword] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
   const [saveError, setSaveError] = useState<string | null>(null);
   const [createdKey, setCreatedKey] = useState<{ secret: string; label: string } | null>(null);
   const [keyModalOpen, setKeyModalOpen] = useState(false);
@@ -45,10 +46,17 @@ export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAc
     setSaveError(null);
     try {
       const updated = await invoke<UserAccount>('update_user', {
-        input: { id: currentUser.id, username, display_name: displayName, role: currentUser.role, enabled: currentUser.enabled, password: password || null },
+        input: { id: currentUser.id, username, display_name: displayName, role: currentUser.role, enabled: currentUser.enabled, password: null },
+        requesterRole: currentUser.role,
       });
       onUpdateUser(updated);
+      if (password) {
+        await invoke('change_password', { input: { username, current_password: currentPassword, new_password: password } });
+        // Changing the password ends every web session, this one included.
+        if (isWeb) await invoke('login', { input: { username, password } });
+      }
       setPassword('');
+      setCurrentPassword('');
       setToast('Profile saved.');
     } catch (err) { setSaveError(String(err)); }
   };
@@ -91,12 +99,15 @@ export function ProfilePage({ currentUser, onUpdateUser }: { currentUser: UserAc
           <TextInput label="Username" value={username} onChange={e => setUsername(e.currentTarget.value)} />
           <TextInput label="True name" value={displayName} onChange={e => setDisplayName(e.currentTarget.value)} />
           <PasswordInput label="New password" description="Leave blank to keep current password." value={password} onChange={e => setPassword(e.currentTarget.value)} />
-          {password && <PasswordRules password={password} />}
+          {password && <>
+            <PasswordRules password={password} />
+            <PasswordInput label="Current password" required autoComplete="current-password" value={currentPassword} onChange={e => setCurrentPassword(e.currentTarget.value)} />
+          </>}
           <Group>
             <Text size="sm" c="dimmed">Role: <Text span c="var(--text)">{currentUser.role}</Text></Text>
             <Text size="sm" c="dimmed" className="profileUid">User ID: <Text span className="mono" c="var(--text)">{currentUser.uid}</Text></Text>
           </Group>
-          <Group justify="end"><Button onClick={saveProfile} disabled={!username.trim() || !displayName.trim()}>Save changes</Button></Group>
+          <Group justify="end"><Button onClick={saveProfile} disabled={!username.trim() || !displayName.trim() || (Boolean(password) && !currentPassword)}>Save changes</Button></Group>
         </Stack>
       </Card>
       <RecoveryCodesCard currentUser={currentUser} onToast={setToast} />

@@ -85,6 +85,7 @@ src-tauri/src/
 ├── download.rs         # Downloads, checks (SHA-256) and unpacks runtimes into <app-data>/runtimes
 ├── omlx.rs             # Settings files and arguments of oMLX (MLX chat models)
 ├── compact.rs          # Summarizes older messages when a chat nears the context length
+├── tls.rs              # HTTPS for other computers: certificates and the listener that takes TLS and HTTP
 ├── skills.rs           # SKILL.md parsing for skills (instruction packs added to the system prompt)
 ├── model_runtime.rs    # llama-server process lifecycle (start/stop/health) (~396 lines)
 ├── server.rs           # Axum HTTP server — OpenAI-compatible /v1/ routes (~1 733 lines)

@@ -135,6 +135,27 @@ real model generation; that requires a configured runtime and local weights.
 
 ---
 
+## Connecting from other computers
+
+By default only this computer can reach the server, over `http://127.0.0.1:1234`. To let others in, set Host to
+`0.0.0.0` and turn on **Allow non-localhost bind**, then restart the server. Other computers must use
+`https://<this computer's address>:1234`; plain HTTP from them is refused, so passwords, API keys and chats are never
+sent readable. This computer can keep using `http://localhost:1234`.
+
+LLMeter makes its own certificate, which other devices do not know yet. Copy `llmeter-ca.crt` to each of them (the
+Settings page shows where it is) and trust it once:
+
+- **Windows, macOS, iPhone/iPad, Android, Linux:** on the Settings page, choose **Installation guide** and pick the system
+  of this computer and of the other device.
+- **Claude Code** uses the system's certificates, so that is enough. **Other Node.js programs:**
+  `NODE_EXTRA_CA_CERTS=/path/to/llmeter-ca.crt`. **curl:** `--cacert`.
+
+A browser also works after clicking through its warning, but then nothing proves that it is talking to your computer.
+Never copy `llmeter-ca-key.pem`. The certificate covers local addresses and names, so use a VPN or a reverse proxy with its
+own certificate to reach LLMeter over the internet. A proxy on this computer counts as this computer.
+
+---
+
 ## CLI Reference
 
 The same binary that runs the GUI also exposes an admin CLI. Any invocation with arguments is routed to the CLI; bare invocation opens the GUI.
@@ -167,7 +188,7 @@ llmeter server status             Show running state and address
 |---|---|
 | `--host <ip>` | Bind address (default: `127.0.0.1`) |
 | `--port <n>` | Port number (default: from settings) |
-| `--allow-remote` | Allow non-localhost bind addresses |
+| `--allow-remote` | Allow non-localhost bind addresses (other computers must use HTTPS) |
 
 ---
 

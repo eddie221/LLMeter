@@ -16,6 +16,7 @@ mod reasoning;
 mod runtime_backend;
 mod server;
 mod skills;
+mod tls;
 mod tray;
 mod types;
 
@@ -1292,6 +1293,7 @@ fn get_app_storage_dirs(
         session_store_dir: state.session_store_dir.to_string_lossy().to_string(),
         hf_cache_dir: state.hf_cache_dir.to_string_lossy().to_string(),
         log_dir: state.app_data_dir.join("logs").to_string_lossy().to_string(),
+        ca_cert_path: tls::ca_cert_path(&state.db.tls_dir()).to_string_lossy().to_string(),
     })
 }
 

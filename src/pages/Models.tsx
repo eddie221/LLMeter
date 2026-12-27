@@ -1,4 +1,4 @@
-import { invoke, isWeb } from '../lib/backend';
+import { invoke, isWeb, serverUrl } from '../lib/backend';
 import { listen } from '../lib/backend';
 import {
   ActionIcon,
@@ -357,8 +357,8 @@ function InfoRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-function chatCurlExample(modelName: string, host: string, port: number, variant: 'v1' | 'api' = 'v1'): string {
-  const base = variant === 'v1' ? `http://${host}:${port}/v1` : `http://${host}:${port}/api/v1`;
+function chatCurlExample(modelName: string, baseUrl: string, variant: 'v1' | 'api' = 'v1'): string {
+  const base = variant === 'v1' ? `${baseUrl}/v1` : `${baseUrl}/api/v1`;
   return `curl ${base}/chat/completions \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${modelName}","messages":[{"role":"user","content":"Hello!"}],"stream":false}'`;
 }
 
@@ -434,6 +434,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const isRunning = serverStatus?.state === 'running';
   const host = serverStatus?.host === '0.0.0.0' ? 'localhost' : (serverStatus?.host ?? '127.0.0.1');
   const port = serverStatus?.port ?? 1234;
+  const baseUrl = isWeb ? window.location.origin : serverUrl(host, port);
 
   const refresh = async () => { await reload(); await loadedStatus.reload(); await reloadServerStatus(); };
 
@@ -1035,13 +1036,13 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                         <div className="serverControlCopy">
                           <Text fw={800} size="sm">{isRunning ? 'API server is accepting client requests' : 'API server is off'}</Text>
                           <Text c="dimmed" size="xs">
-                            {isRunning ? `Clients can use http://${host}:${port}/v1 and /api/v1/chat.` : 'Turn it on so clients can call the API. You can still import, load and eject models while it is off.'}
+                            {isRunning ? `Clients can use ${baseUrl}/v1 and /api/v1/chat.` : 'Turn it on so clients can call the API. You can still import, load and eject models while it is off.'}
                           </Text>
                         </div>
                       </Group>
                       <Group gap="sm">
                         {isRunning
-                          ? <Tooltip label="Copy base URL" withArrow><Button size="sm" variant="subtle" color="dimmed" leftSection={<Bi name="copy" />} onClick={() => navigator.clipboard.writeText(`http://${host}:${port}`)}>{`http://${host}:${port}`}</Button></Tooltip>
+                          ? <Tooltip label="Copy base URL" withArrow><Button size="sm" variant="subtle" color="dimmed" leftSection={<Bi name="copy" />} onClick={() => navigator.clipboard.writeText(baseUrl)}>{baseUrl}</Button></Tooltip>
                           : null}
                         <Button size="sm" variant="default" onClick={() => setSettingsOpen(true)}>Settings</Button>
                       </Group>
@@ -1093,10 +1094,10 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                                 </Menu.Target>
                                 <Menu.Dropdown onClick={e => e.stopPropagation()}>
                                   <Menu.Label>Copy example request</Menu.Label>
-                                  <Menu.Item leftSection={<Bi name="clipboard" />} onClick={() => navigator.clipboard.writeText(chatCurlExample(loadedModel.name, host, port, 'v1'))}>
+                                  <Menu.Item leftSection={<Bi name="clipboard" />} onClick={() => navigator.clipboard.writeText(chatCurlExample(loadedModel.name, baseUrl, 'v1'))}>
                                     /v1/chat/completions
                                   </Menu.Item>
-                                  <Menu.Item leftSection={<Bi name="clipboard" />} onClick={() => navigator.clipboard.writeText(chatCurlExample(loadedModel.name, host, port, 'api'))}>
+                                  <Menu.Item leftSection={<Bi name="clipboard" />} onClick={() => navigator.clipboard.writeText(chatCurlExample(loadedModel.name, baseUrl, 'api'))}>
                                     /api/v1/chat (legacy)
                                   </Menu.Item>
                                 </Menu.Dropdown>
