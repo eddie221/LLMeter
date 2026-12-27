@@ -22,7 +22,7 @@ npm run license:check        # license allowlist: Node deps + cargo-deny (deny.t
 npm run bundle:llama [path]  # stage a llama-server build into src-tauri/resources/llama/<os>-<arch>/
 ```
 
-Rust unit tests live in `#[cfg(test)] mod tests` at the bottom of `model_runtime.rs`, `runtime_backend.rs` and `server.rs`. CI (`.github/workflows/ci.yml`, Linux/macOS/Windows) runs `npx tsc --noEmit`, `npm run build`, `cargo build`, `cargo test`, and CLI smoke tests (`--help` and a bad-credentials rejection); pushes to main also build a draft Tauri release.
+Rust unit tests live in `#[cfg(test)]` modules at the bottom of the file they test (most files in `src-tauri/src/` have one). CI (`.github/workflows/ci.yml`, Linux/macOS/Windows) runs `npx tsc --noEmit`, `npm run build`, `cargo build`, `cargo test`, and CLI smoke tests (`--help` and a bad-credentials rejection); pushes to main also build a draft Tauri release.
 
 `docs/` holds ARCHITECTURE, PROJECT_STRUCTURE, SPEC, CLI, CLI_MANUAL, TEST_PLAN, TODO and CHANGELOG. Update them when you change what they describe.
 
@@ -34,6 +34,8 @@ Rust unit tests live in `#[cfg(test)] mod tests` at the bottom of `model_runtime
   - `server.rs` – axum API: `/v1/*` and `/api/v1/*` (public API), `/web/*` (browser UI), and the embedded web UI as fallback.
   - `model_runtime.rs` – loads/ejects model processes, per-model request queue. `runtime_backend.rs` – builds the llama-server / mlx-lm command lines.
   - `inference.rs` – talks to the model process (streaming and non-streaming). `chat_service.rs` – the in-app chat flow shared by desktop and web.
+  - Public API formats: OpenAI-compatible `/v1/models`, `/v1/chat/completions` and `/v1/embeddings`, and Anthropic-compatible `/v1/messages`, all in `server.rs`.
+  - `auth.rs` – password and API-key hashing, temporary passwords, recovery codes, the token estimate. `hardware.rs` – detects this machine's memory, bandwidth and backends for the fit estimates in `src/lib/modelFit.ts`.
   - `skills.rs` – `SKILL.md` parsing; skills live in the `skills` table and Chat adds the chosen ones to the system prompt. Managed on the Skills page (`src/pages/Skills.tsx`).
   - No MCP: LLMeter is a token meter, API-key manager and gateway. Tool use belongs to the client (e.g. Claude Code); the gateway only forwards `tools` / `tool_calls` unchanged.
   - `db.rs` – SQLite. `mlx_env.rs` + `python/` – one app-managed MLX venv shared by mlx-lm (chat) and mlx-vlm (embedding models; `python/serve_embeddings.py`, `RuntimeBackend::MlxEmbeddings`).
@@ -75,5 +77,7 @@ Rust unit tests live in `#[cfg(test)] mod tests` at the bottom of `model_runtime
 
 ## Git
 
+- The GitHub remote may be named `main` instead of `origin` in a local checkout; check `git remote -v`, and write `refs/heads/main` when `main` is ambiguous.
 - Commit subjects start with an uppercase verb: `ADD`, `UPDATE`, `FIX` (e.g. `FIX Linux and Windows build by gating the macOS-only Reopen event`).
 - macOS-only Tauri items (e.g. `RunEvent::Reopen`) must be `cfg`-gated or Linux/Windows builds break.
+- CI pins its runner images (`macos-*`, `ubuntu-*`, `windows-*`) in two matrices, `build` and `tauri-release`; change both. GitHub retires old images, and a job on a retired one is cancelled at once without a log.
