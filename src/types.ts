@@ -6,6 +6,8 @@ export type RecoveryResetResult = { remaining_codes: number };
 export type AuthEventRecord = { id: number; user_id: number | null; username: string; event: string; actor: string | null; source: string; created_at: number };
 export type LoginResult = { user: UserAccount; api_key: string | null };
 export type ApiKeyRecord = { id: number; user_id: number; username: string | null; display_name: string | null; label: string; key_prefix: string; enabled: boolean; created_at: number };
+/** Limits of one user or API key and the tokens it has used. `null` means no limit. */
+export type UsageLimit = { scope: 'user' | 'key'; target_id: number; requests_per_minute: number | null; tokens_per_day: number | null; tokens_per_month: number | null; tokens_today: number; tokens_this_month: number };
 export type CreatedApiKey = { record: ApiKeyRecord; secret: string };
 export type ModelRecord = { id: number; name: string; path: string; size_bytes: number; format: string; status: string; context_length_max: number | null; created_at: number; hf_repo: string | null; model_type: string | null; mmproj_path: string | null; pooling_type: string | null; domain: string | null };
 /** `none` turns thinking off. */

@@ -2,6 +2,7 @@ use crate::auth::{
     generate_recovery_code, generate_secret, generate_temporary_password, hash_password, hash_secret,
     normalize_recovery_code, now_ts, verify_password, PasswordCheck, RECOVERY_CODE_COUNT,
 };
+use crate::model_runtime::TaskOwner;
 use crate::types::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{BTreeMap, HashMap};
@@ -211,6 +212,21 @@ impl Db {
             );",
         )
         .map_err(|err| err.to_string())?;
+        // The index holds every column the usage sums read, so that checking a limit does not
+        // have to read the logged prompts.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS usage_limits (
+                scope TEXT NOT NULL CHECK(scope IN ('user', 'key')),
+                target_id INTEGER NOT NULL,
+                requests_per_minute INTEGER,
+                tokens_per_day INTEGER,
+                tokens_per_month INTEGER,
+                PRIMARY KEY (scope, target_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_request_logs_usage
+                ON request_logs(user_id, created_at, api_key_prefix, status_code, input_tokens, output_tokens);",
+        )
+        .map_err(|err| err.to_string())?;
         let _ = conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS user_provider_keys (
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -388,6 +404,12 @@ impl Db {
     pub fn delete_user(&self, user_id: i64) -> Result<(), String> {
         let mut conn = self.connect()?;
         let tx = conn.transaction().map_err(|err| err.to_string())?;
+        tx.execute(
+            "DELETE FROM usage_limits WHERE (scope = 'user' AND target_id = ?1)
+                OR (scope = 'key' AND target_id IN (SELECT id FROM api_keys WHERE user_id = ?1))",
+            params![user_id],
+        )
+        .map_err(|err| err.to_string())?;
         tx.execute("DELETE FROM api_keys WHERE user_id = ?1", params![user_id])
             .map_err(|err| err.to_string())?;
         tx.execute("DELETE FROM recovery_codes WHERE user_id = ?1", params![user_id])
@@ -469,10 +491,71 @@ impl Db {
     }
 
     pub fn delete_api_key(&self, key_id: i64) -> Result<(), String> {
-        self.connect()?
-            .execute("DELETE FROM api_keys WHERE id = ?1", params![key_id])
+        let conn = self.connect()?;
+        conn.execute("DELETE FROM api_keys WHERE id = ?1", params![key_id])
+            .map_err(|err| err.to_string())?;
+        conn.execute("DELETE FROM usage_limits WHERE scope = 'key' AND target_id = ?1", params![key_id])
             .map_err(|err| err.to_string())?;
         Ok(())
+    }
+
+    /// Every usage limit with the tokens used so far, or only those a request of `owner` has to
+    /// respect. Days and months are the ones of this computer's time zone.
+    pub fn usage_limits(&self, owner: Option<&TaskOwner>) -> Result<Vec<UsageLimit>, String> {
+        let conn = self.connect()?;
+        let used_since = |start: &str| {
+            format!(
+                "(SELECT COALESCE(SUM(input_tokens + output_tokens), 0) FROM request_logs
+                  WHERE request_logs.user_id = COALESCE(api_keys.user_id, target_id)
+                    AND created_at >= CAST(strftime('%s', 'now', 'localtime', '{start}', 'utc') AS INTEGER)
+                    AND (scope = 'user' OR api_key_prefix = api_keys.key_prefix)
+                    AND {BILLABLE})"
+            )
+        };
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT scope, target_id, requests_per_minute, tokens_per_day, tokens_per_month, {}, {}
+                 FROM usage_limits
+                 LEFT JOIN api_keys ON scope = 'key' AND api_keys.id = target_id
+                 WHERE ?1 IS NULL OR (scope = 'user' AND target_id = ?1)
+                    OR (scope = 'key' AND api_keys.user_id = ?1 AND api_keys.key_prefix = ?2)
+                 ORDER BY scope, target_id",
+                used_since("start of day"),
+                used_since("start of month"),
+            ))
+            .map_err(|err| err.to_string())?;
+        let rows = stmt
+            .query_map(params![owner.map(|o| o.user_id), owner.map(|o| &o.source)], |row| {
+                Ok(UsageLimit {
+                    scope: row.get(0)?,
+                    target_id: row.get(1)?,
+                    requests_per_minute: row.get(2)?,
+                    tokens_per_day: row.get(3)?,
+                    tokens_per_month: row.get(4)?,
+                    tokens_today: row.get(5)?,
+                    tokens_this_month: row.get(6)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        collect_rows(rows)
+    }
+
+    pub fn set_usage_limit(&self, input: SetUsageLimitRequest) -> Result<(), String> {
+        let limits = [input.requests_per_minute, input.tokens_per_day, input.tokens_per_month];
+        if limits.iter().flatten().any(|limit| *limit < 1) {
+            return Err("Limits must be 1 or more. Leave a field empty for no limit.".into());
+        }
+        let conn = self.connect()?;
+        if limits.iter().all(Option::is_none) {
+            conn.execute("DELETE FROM usage_limits WHERE scope = ?1 AND target_id = ?2", params![input.scope, input.target_id])
+        } else {
+            conn.execute(
+                "INSERT OR REPLACE INTO usage_limits (scope, target_id, requests_per_minute, tokens_per_day, tokens_per_month) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![input.scope, input.target_id, limits[0], limits[1], limits[2]],
+            )
+        }
+        .map(|_| ())
+        .map_err(|err| err.to_string())
     }
 
     /// Deletes all API keys with a specific label for a user (used to clean up web session keys).

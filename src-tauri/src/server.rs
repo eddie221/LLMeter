@@ -1494,10 +1494,10 @@ async fn sse_after_first(mut rx: tokio::sync::mpsc::UnboundedReceiver<StreamMsg>
         .into_response()
 }
 
-/// HTTP status for a failed chat request: 429 when the model's queue is full, 503 when the
+/// HTTP status for a failed chat request: 429 at a usage limit or a full queue, 503 when the
 /// request waited too long for a slot, 400 otherwise.
 fn chat_error_status(err: &str) -> StatusCode {
-    if err.starts_with(crate::model_runtime::QUEUE_FULL_ERROR) {
+    if err.starts_with(crate::model_runtime::QUEUE_FULL_ERROR) || err.starts_with(crate::limits::LIMIT_ERROR) {
         StatusCode::TOO_MANY_REQUESTS
     } else if err.starts_with(crate::model_runtime::QUEUE_TIMEOUT_ERROR) {
         StatusCode::SERVICE_UNAVAILABLE
@@ -1819,7 +1819,12 @@ async fn embeddings(
         }
     };
 
-    let _slot = match state.runtime.acquire_slot(&model, &TaskOwner::new(auth.user_id, auth.api_key_prefix.clone(), "/v1/embeddings"), state.db.get_settings().map(|s| s.queue_limits()).unwrap_or_default()).await {
+    let owner = TaskOwner::new(auth.user_id, auth.api_key_prefix.clone(), "/v1/embeddings");
+    let slot = match crate::limits::admit(&state.db, &state.runtime, &owner) {
+        Ok(()) => state.runtime.acquire_slot(&model, &owner, state.db.get_settings().map(|s| s.queue_limits()).unwrap_or_default()).await,
+        Err(err) => Err(err),
+    };
+    let _slot = match slot {
         Ok(slot) => slot,
         Err(err) => {
             let status = chat_error_status(&err);

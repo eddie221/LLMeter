@@ -65,6 +65,11 @@ Each entry of `GET /v1/models` keeps OpenAI's `id`, `object`, `created` and `own
 ### Request queue limits
 
 Each loaded model runs `max_concurrency` requests at once; the rest wait in order. Settings → Runtime caps the wait: `max_queue_length` (default 32, 0 = no limit) refuses further requests with **429**, and `queue_timeout_secs` (default 600, 0 = no limit) fails a request that waited too long with **503**. Both apply to chat and embeddings.
+
+### Usage limits
+
+Admins can limit each user and each API key to a number of tokens a day, tokens a month and requests a minute (`usage_limits` table; desktop only, `set_usage_limit`). `limits::admit` checks them before a request joins the queue, in `run_chat_with` and the embeddings handler, so the API, the web chat and the desktop chat all go through it; a refused request is logged and answered with **429**. A user's limits cover all their keys and app chats. Tokens are the input and output tokens in `request_logs` that also count for cost, read through the covering index `idx_request_logs_usage`; days and months follow this computer's time zone. Tokens are counted when a request ends, so requests already running can go past a limit. Requests a minute are counted in memory. Anonymous requests (when no API key is required) have no limits.
+
 - `GET /` web UI (the same React app as the desktop app, embedded from `dist/` at build time)
 - `POST /web/chat` (streaming chat, Server-Sent Events: `delta`, `done`/`error`), `POST /web/chat/cancel`, `GET /web/settings`
 - `GET /web/skills` (signed-in users: skills for the Skills page and the Chat skills picker)

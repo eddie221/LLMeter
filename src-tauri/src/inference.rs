@@ -337,6 +337,7 @@ pub async fn run_chat_with(
     if let Some(effort) = &request.reasoning_effort {
         crate::reasoning::validate(effort)?;
     }
+    crate::limits::admit(db, runtime, owner)?;
 
     runtime.push_log(format!(
         "[{}] Generating...  (messages: {})",

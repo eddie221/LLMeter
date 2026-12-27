@@ -108,6 +108,30 @@ pub struct ApiKeyRecord {
     pub created_at: i64,
 }
 
+/// Limits of one user or API key (`limits.rs`) and what it has used. `None` means no limit.
+#[derive(Debug, Clone, Serialize)]
+pub struct UsageLimit {
+    /// "user" or "key".
+    pub scope: String,
+    /// The user's or the API key's id.
+    pub target_id: i64,
+    pub requests_per_minute: Option<i64>,
+    pub tokens_per_day: Option<i64>,
+    pub tokens_per_month: Option<i64>,
+    pub tokens_today: i64,
+    pub tokens_this_month: i64,
+}
+
+/// Replaces the limits of a user or API key; none at all removes them.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SetUsageLimitRequest {
+    pub scope: String,
+    pub target_id: i64,
+    pub requests_per_minute: Option<i64>,
+    pub tokens_per_day: Option<i64>,
+    pub tokens_per_month: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreatedApiKey {
     pub record: ApiKeyRecord,

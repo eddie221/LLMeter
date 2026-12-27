@@ -7,6 +7,7 @@ mod db;
 mod download;
 mod hardware;
 mod inference;
+mod limits;
 mod llama_server;
 mod model_info;
 mod omlx;
@@ -1723,6 +1724,19 @@ fn delete_api_key(state: State<'_, AppState>, key_id: i64) -> Result<(), String>
 }
 
 #[tauri::command]
+fn list_usage_limits(state: State<'_, AppState>, requester_role: String) -> Result<Vec<UsageLimit>, String> {
+    require_admin(&requester_role)?;
+    state.db.usage_limits(None)
+}
+
+#[tauri::command]
+#[tracing::instrument(skip_all, fields(scope = %input.scope, target_id = input.target_id), err)]
+fn set_usage_limit(state: State<'_, AppState>, input: SetUsageLimitRequest, requester_role: String) -> Result<(), String> {
+    require_admin(&requester_role)?;
+    state.db.set_usage_limit(input)
+}
+
+#[tauri::command]
 #[tracing::instrument(skip_all, fields(requester_user_id, search = ?search))]
 fn list_logs(
     state: State<'_, AppState>,
@@ -2064,6 +2078,8 @@ pub fn run() {
             list_api_keys,
             create_api_key,
             delete_api_key,
+            list_usage_limits,
+            set_usage_limit,
             list_logs,
             queue_status,
             dashboard,
