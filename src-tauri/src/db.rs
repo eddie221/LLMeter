@@ -45,6 +45,11 @@ impl Db {
         self.path.parent().unwrap_or_else(|| Path::new(".")).join("python-envs").join("mlx")
     }
 
+    /// Programs LLMeter downloads when the computer lacks them (llama.cpp, Python).
+    pub fn runtimes_dir(&self) -> PathBuf {
+        self.path.parent().unwrap_or_else(|| Path::new(".")).join("runtimes")
+    }
+
     fn connect(&self) -> Result<Connection, String> {
         Connection::open(&self.path).map_err(|err| err.to_string())
     }

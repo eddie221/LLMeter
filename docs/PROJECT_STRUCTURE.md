@@ -81,7 +81,8 @@ src-tauri/src/
 ├── db.rs               # SQLite via rusqlite — models, users, API keys, sessions, usage (~1 065 lines)
 ├── hardware.rs         # Machine profile for model fit: usable memory, bandwidth, runtimes
 ├── inference.rs        # Chat completion request/response types, token helpers (~465 lines)
-├── llama_bundle.rs     # Resolves bundled llama-server binary path at runtime (~185 lines)
+├── llama_server.rs     # Finds a llama-server that runs, or installs the official llama.cpp build
+├── download.rs         # Downloads, checks (SHA-256) and unpacks runtimes into <app-data>/runtimes
 ├── omlx.rs             # Settings files and arguments of oMLX (MLX chat models)
 ├── compact.rs          # Summarizes older messages when a chat nears the context length
 ├── skills.rs           # SKILL.md parsing for skills (instruction packs added to the system prompt)
@@ -119,11 +120,6 @@ src-tauri/
 │   └── default.json        # Tauri capability grants (filesystem, shell, etc.)
 ├── gen/schemas/            # Auto-generated Tauri ACL/capability JSON schemas
 ├── icons/                  # All platform icon sizes (macOS .icns, Windows .ico, iOS, Android)
-├── resources/
-│   └── llama/
-│       └── darwin-arm64/   # Bundled llama-server + shared libs for macOS ARM
-│           ├── bin/llama-server
-│           └── lib/*.dylib
 └── build.rs                # Embeds ../dist (the built React UI) so the API server can serve it
 ```
 
@@ -133,8 +129,7 @@ src-tauri/
 
 ```
 scripts/
-├── llmeter-cli.mjs        # Node wrapper that invokes the Tauri binary as a CLI tool
-└── stage-llama-server.mjs  # Copies the correct llama-server build into resources/
+└── llmeter-cli.mjs        # Node wrapper that invokes the Tauri binary as a CLI tool
 ```
 
 ---
@@ -176,6 +171,6 @@ External Client (curl / OpenAI SDK)
 ## Key Architectural Decisions
 
 - **Single binary, three modes** — the Tauri binary acts as a GUI app, a CLI tool (`user`/`model`/`key`/`server` subcommands), or a headless daemon (`--daemon-worker`), selected before Tauri initialises.
-- **llama-server as a subprocess** — inference is delegated to a bundled `llama-server` process managed by `model_runtime.rs`. The Tauri process proxies/streams responses.
+- **llama-server as a subprocess** — inference is delegated to a `llama-server` process managed by `model_runtime.rs`. The Tauri process proxies/streams responses.
 - **SQLite for all state** — users, API keys, loaded-model config, usage logs, and chat sessions are stored in a single SQLite file under the OS data directory.
 - **mmproj auto-download** — when downloading a GGUF from HuggingFace, `fetch_hf_repo_meta` checks the repo for an mmproj file and downloads it automatically after the main model; the file is excluded from the manual download list in the UI.

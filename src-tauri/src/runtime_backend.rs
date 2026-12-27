@@ -87,7 +87,7 @@ pub fn launch_command(
             model.path
         ));
     }
-    let executable = crate::llama_bundle::resolve_llama_server(settings.llama_cpp_path.as_deref())?;
+    let executable = PathBuf::from(settings.llama_cpp_path.as_deref().ok_or("llama-server is not installed.")?);
     // Build the arg list separately so we can log the full command.
     let mut args: Vec<String> = vec![
         "-m".into(),
@@ -110,7 +110,7 @@ pub fn launch_command(
     ];
     acceleration_args(&executable, load_settings.as_ref(), draft_model_path, &mut args)?;
     if let Some(settings) = load_settings {
-        args.extend(memory_args(settings, draft_model_path.is_some(), || crate::llama_bundle::help_text(&executable))?);
+        args.extend(memory_args(settings, draft_model_path.is_some(), || crate::llama_server::help_text(&executable))?);
     }
     if let Some(ctx) = context_length {
         args.push("--ctx-size".into());
@@ -215,7 +215,7 @@ fn acceleration_args(
     }
 
     if flash != "auto" {
-        let help = crate::llama_bundle::help_text(executable);
+        let help = crate::llama_server::help_text(executable);
         if help.contains("on|off|auto") || help.is_empty() {
             push("--flash-attn", Some(flash.into()));
         } else if flash == "on" {
@@ -230,13 +230,13 @@ fn acceleration_args(
         push("--cache-type-v", Some(t));
     }
     if let Some(mib) = settings.cache_ram_mib {
-        let help = crate::llama_bundle::help_text(executable);
+        let help = crate::llama_server::help_text(executable);
         if help.is_empty() || help.contains("--cache-ram") {
             push("--cache-ram", Some(mib.to_string()));
         }
     }
     if let Some(draft) = draft_model_path {
-        let help = crate::llama_bundle::help_text(executable);
+        let help = crate::llama_server::help_text(executable);
         push("--model-draft", Some(draft.to_string()));
         // Newer llama.cpp picks the speculative type explicitly; a plain small model of the
         // same family is "draft-simple".

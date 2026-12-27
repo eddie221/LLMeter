@@ -12,6 +12,10 @@
 
 ## Unreleased
 
+- LLMeter now checks at startup that what its models run on is installed, and installs what is missing (desktop app and daemon):
+  - **llama-server:** one that is installed but does not run is skipped. Without a working one, the official llama.cpp build b13368 (v1.2.0) is downloaded to `<app-data>/runtimes` and checked by SHA-256, on macOS (Apple Silicon), Linux and Windows. This replaces the copy bundled with the app, which macOS killed for its invalid signature and which the app never found because of its folder name. `npm run bundle:llama` is gone.
+  - **Python for MLX:** when no Python 3.11 to 3.13 is installed, Python 3.13 is downloaded to the same folder. A missing Git is reported with the fix.
+  - **Errors are saved:** failures of the check, the installs and model loads go to `<app-data>/logs/llmeter.log.<date>`. The daemon now writes this file too. Settings shows the folder.
 - **MLX chat models now run on [oMLX](https://github.com/jundot/omlx) 0.8.9 (Apache-2.0) instead of mlx-lm.** LLMeter installs it into its own venv (`python-envs/omlx`) the first time, which takes several minutes and needs Python 3.11-3.13 and Git. Embedding models still use mlx-vlm. A custom MLX Python path must now have oMLX for chat models.
   - **Batched requests:** MLX models can answer several requests at once instead of one at a time. New load option Parallel requests (GGUF and MLX, `--parallel`); empty uses Concurrent requests per model in Settings.
   - **Prompt cache on disk:** finished prompts are kept in `<app-data>/omlx/<model>` (20 GB per model by default) instead of in memory, and survive a reload. Deleting the model deletes them.

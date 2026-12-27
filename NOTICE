@@ -1,13 +1,14 @@
 LLMeter
 Copyright 2026 Bor-Shiun Wang
 
-This repository includes prebuilt third-party binaries in
-src-tauri/resources/llama/. They keep their own licenses:
+LLMeter does not include these programs. It downloads them from their own
+releases when the computer has none; they keep their own licenses:
 
-- llama.cpp (llama-server, libllama, libggml, libmtmd)
+- llama.cpp (llama-server and its libraries), MIT License, see below
   https://github.com/ggml-org/llama.cpp
-- OpenSSL 3 (libssl, libcrypto), Apache License 2.0, see LICENSE
-  https://www.openssl.org/
+- Python from python-build-standalone (Apple Silicon Macs, for MLX models),
+  Python Software Foundation License and the licenses of its libraries
+  https://github.com/astral-sh/python-build-standalone
 
 llama.cpp license
 -----------------

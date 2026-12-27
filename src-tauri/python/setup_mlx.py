@@ -38,6 +38,17 @@ def run_python(python, *args):
     subprocess.run([str(python), *args], check=True, timeout=1800)
 
 
+def check_git():
+    # Without Apple's Command Line Tools, /usr/bin/git only opens the dialog that installs them.
+    try:
+        subprocess.run(["git", "--version"], check=True, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError(
+            "Git is not installed. Accept the macOS dialog that installs the Command Line Tools "
+            "(or run `xcode-select --install`), then restart LLMeter or load the model again."
+        ) from error
+
+
 def prepare(env_dir, runtime="omlx"):
     requirement, installed_check, import_check = RUNTIMES[runtime]
     if not supports_mlx():
@@ -62,6 +73,8 @@ def prepare(env_dir, runtime="omlx"):
             check=False, timeout=30,
         )
         if installed.returncode == 1:
+            if "git+" in requirement:
+                check_git()
             print(f"Installing {runtime} into its venv. This can take several minutes...", flush=True)
             # The pip bundled with Python can crash on mlx-audio's "music" extra
             # (InvalidVersion: 'music'); a current pip resolves it.

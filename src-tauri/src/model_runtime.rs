@@ -216,6 +216,10 @@ impl ModelRuntime {
     }
 
     pub async fn push_log(&self, line: String) {
+        // Runtime Logs are only in memory; errors must outlive the app, so they also go to the log file.
+        if line.contains("ERROR") {
+            tracing::error!("{line}");
+        }
         let mut buf = self.logs.lock().await;
         buf.push(line);
         if buf.len() > MAX_LOG_LINES {
@@ -641,6 +645,9 @@ impl ModelRuntime {
                 crate::mlx_env::ensure(db, self).await?
             };
             settings.mlx_python_path = python.map(|p| p.to_string_lossy().into_owned());
+        }
+        if backend == RuntimeBackend::LlamaCpp {
+            settings.llama_cpp_path = Some(crate::llama_server::ensure(db, self).await?.to_string_lossy().into_owned());
         }
         let draft_model_path = match load_settings.as_ref().and_then(|s| s.draft_model_id) {
             Some(_) if backend != RuntimeBackend::LlamaCpp => None,

@@ -371,6 +371,7 @@ pub struct AppStorageDirs {
     pub model_store_dir: String,
     pub session_store_dir: String,
     pub hf_cache_dir: String,
+    pub log_dir: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

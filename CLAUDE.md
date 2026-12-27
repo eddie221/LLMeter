@@ -19,7 +19,6 @@ cd src-tauri && cargo test <name_substring>   # one Rust test, e.g. `cargo test 
 cd src-tauri && cargo build  # also builds the `llmeter` CLI/daemon binary
 python3 -m unittest discover -s src-tauri/python -p 'test_*.py'   # MLX venv bootstrap tests
 npm run license:check        # license allowlist: Node deps + cargo-deny (deny.toml)
-npm run bundle:llama [path]  # stage a llama-server build into src-tauri/resources/llama/<os>-<arch>/
 ```
 
 Rust unit tests live in `#[cfg(test)]` modules at the bottom of the file they test (most files in `src-tauri/src/` have one). CI (`.github/workflows/ci.yml`, Linux/macOS/Windows) runs `npx tsc --noEmit`, `npm run build`, `cargo build`, `cargo test`, and CLI smoke tests (`--help` and a bad-credentials rejection); pushes to main also build a draft Tauri release.
@@ -39,7 +38,8 @@ Rust unit tests live in `#[cfg(test)]` modules at the bottom of the file they te
   - `skills.rs` – `SKILL.md` parsing; skills live in the `skills` table and Chat adds the chosen ones to the system prompt. Managed on the Skills page (`src/pages/Skills.tsx`).
   - No MCP: LLMeter is a token meter, API-key manager and gateway. Tool use belongs to the client (e.g. Claude Code); the gateway only forwards `tools` / `tool_calls` unchanged.
   - `db.rs` – SQLite. `mlx_env.rs` + `python/` – two app-managed venvs: `python-envs/omlx` (chat; the release is pinned in `setup_mlx.py`, needs Python 3.11-3.13) and `python-envs/mlx` with mlx-vlm (embedding models; `python/serve_embeddings.py`, `RuntimeBackend::MlxEmbeddings`).
-  - `llama_bundle.rs` – resolves the llama-server binary: Settings override, then the bundled copy (`resources/llama/*.tar.gz`, extracted on first use), then system paths.
+  - `llama_server.rs` – `ensure` picks the llama-server: Settings override, then a system one that passes `--version`, then the official build pinned in `LLAMA_BUILD` (release file and SHA-256 per platform), which `download.rs` installs into `<app-data>/runtimes`. Nothing is bundled. `mlx_env.rs` gets Python from there too when none fits.
+  - `start_environment_check` (`lib.rs`) runs both checks at start of the app and the daemon; model loads wait for the same install. `push_log` lines containing `ERROR` also go to `<app-data>/logs`.
 - `src-tauri/src/main.rs`: `--daemon-worker` runs the headless server; any other argument runs the Rust admin CLI; no arguments opens the GUI.
 - `scripts/llmeter-cli.mjs` (`npm run cli`) is a separate Node CLI with LM Studio-style commands (`ls`, `ps`, `load`, `chat`, ...) that talks to a running server over HTTP with an API key. It is not the Rust CLI in `cli.rs`.
 - `src-tauri/build.rs` embeds `dist/` into the binary so the server can serve the web UI.
