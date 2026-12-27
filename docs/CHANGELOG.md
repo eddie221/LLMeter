@@ -12,6 +12,7 @@
 
 ## Unreleased
 
+- **Backup and restore.** Settings has a Backup card, and the CLI has `llmeter backup create` and `llmeter backup restore`. One file holds accounts, API keys, usage, request logs, prices, skills, settings and chats; models and the HTTPS certificate are left out. Backups can be made while LLMeter runs. A restore first saves the data it replaces, then restarts the app. The file is not encrypted.
 - **Usage limits per user and per API key.** Users & keys has a Limits button that sets tokens per day, tokens per month and requests per minute, and shows how much is used. A request over a limit is refused with HTTP 429 and a message that says which limit and when it resets.
 - **Deleting a user keeps their usage.** Totals, costs and request logs used to disappear with the account. They now stay, shown with "(deleted)" after the name; the user filter in Overview still lists them. The username can be used again.
 - **Logs show the whole reply of Claude Code and other coding agents.** Replies that only called tools were logged with an empty output. The output now holds the model's thinking (`<thinking>`), its text and every tool call with its arguments, for all chat endpoints and also for replies that were cut short. Requests logged before this change stay empty: the text was never saved.

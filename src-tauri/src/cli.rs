@@ -1020,6 +1020,35 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             Ok(())
         }
 
+        // ── backup ───────────────────────────────────────────────────────────
+        ("backup", "create") => {
+            let db = open_db(&a)?;
+            authenticate(&db, &a)?;
+            let dir = match a.positional.get(2) {
+                Some(dir) => std::path::absolute(dir).map_err(|err| err.to_string())?,
+                None => crate::backup::default_dir(&db),
+            };
+            let saved = crate::backup::create(&db, &dir)?;
+            println!("saved {} ({})", saved.path, format_bytes(saved.size_bytes));
+            Ok(())
+        }
+
+        ("backup", "restore") => {
+            let db = open_db(&a)?;
+            // A new installation has nobody to sign in as, and nothing to protect.
+            if !db.needs_setup()? {
+                authenticate(&db, &a)?;
+            }
+            if read_pid(&pid_file_path(&resolve_db_path(&a))).is_some_and(process_running) {
+                return Err("the server is running; stop it with `llmeter server stop` first".into());
+            }
+            let file = a.positional.get(2).ok_or("usage: llmeter backup restore <file>")?;
+            let replaced = crate::backup::restore(&db, Path::new(file))?;
+            println!("restored {file}");
+            println!("the data it replaced was saved to {}", replaced.path);
+            Ok(())
+        }
+
         _ => {
             eprintln!("unknown command: {group} {sub}");
             eprintln!("run `llmeter --help` for usage");
@@ -1108,5 +1137,9 @@ fn print_help() {
     println!("  key create                   Create an API key");
     println!("    --user-id <id>               Target user id (required)");
     println!("    --label   <l>                Key label     (required)");
-    println!("  key delete --id <id>         Delete an API key");
+    println!("  key delete --id <id>         Delete an API key\n");
+    println!("BACKUP COMMANDS");
+    println!("  backup create [<folder>]     Save accounts, keys, usage, logs, settings and chats in one file");
+    println!("                               (default folder: backups, next to the database)");
+    println!("  backup restore <file>        Replace all data with a backup (quit the app and stop the server first)");
 }

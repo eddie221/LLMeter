@@ -37,6 +37,8 @@ The Hugging Face browser estimates, before download, whether each version runs h
 
 SQLite is stored under the Tauri app data directory as `llmeter.sqlite`. First launch creates tables for users, API keys, models, request logs, and settings. No default admin is seeded; the first admin is created through setup. Deleting a user keeps the `users` row (`deleted_at` set, renamed, password and keys removed) so that usage, costs and request logs keep their owner; `list_users` returns such rows with `deleted: true`.
 
+`backup.rs` writes a backup as one SQLite file: `VACUUM INTO` copies the database while it is in use, and the chat files go into a `backup_files` table. `restore` checks the file, saves the current data to `<app-data>/backups`, copies the backup over the live database with SQLite's backup API, runs `Db::init` (so backups of older versions get the new columns) and swaps the sessions folder. The app then restarts, because loaded models and signed-in users belong to the old data. Commands: `list_backups`, `create_backup`, `restore_backup` (desktop only) and `llmeter backup` in the CLI.
+
 ## API Surface
 
 - `GET /v1/models` (loaded models, with context window, default sampling values and thinking support; see Model information)

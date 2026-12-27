@@ -108,6 +108,21 @@ pub struct ApiKeyRecord {
     pub created_at: i64,
 }
 
+/// One backup file (`backup.rs`).
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupRecord {
+    pub path: String,
+    pub name: String,
+    pub size_bytes: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupList {
+    pub default_folder: String,
+    pub backups: Vec<BackupRecord>,
+}
+
 /// Limits of one user or API key (`limits.rs`) and what it has used. `None` means no limit.
 #[derive(Debug, Clone, Serialize)]
 pub struct UsageLimit {

@@ -56,7 +56,12 @@ impl Db {
         self.path.parent().unwrap_or_else(|| Path::new(".")).join("tls")
     }
 
-    fn connect(&self) -> Result<Connection, String> {
+    /// The folder that holds the database and everything else LLMeter stores.
+    pub fn data_dir(&self) -> &Path {
+        self.path.parent().unwrap_or_else(|| Path::new("."))
+    }
+
+    pub(crate) fn connect(&self) -> Result<Connection, String> {
         Connection::open(&self.path).map_err(|err| err.to_string())
     }
 

@@ -16,6 +16,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import type { AppStorageDirs, ServerStatus, SettingsRecord, UserAccount } from '../types';
 import { Bi } from '../components/Bi';
+import { BackupsCard } from '../components/Backups';
 import { CertificateGuide } from '../components/CertificateGuide';
 import { ErrorCard, Header, StatusToast } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
@@ -170,7 +171,7 @@ export function ApplicationSettingsPage({ currentUser }: { currentUser: UserAcco
 
   return (
     <Stack>
-      <Header title="Settings" subtitle="Application storage locations" onRefresh={reload} />
+      <Header title="Settings" subtitle="Storage locations, backups and secure connections" onRefresh={reload} />
       {error ? <ErrorCard message={error} /> : null}
       {copied ? <Card withBorder className="settingsSaved"><Text c="green" size="sm">{copied} copied.</Text></Card> : null}
       <Card withBorder className="appSettingsCard">
@@ -202,6 +203,7 @@ export function ApplicationSettingsPage({ currentUser }: { currentUser: UserAcco
           )) : <Text c="dimmed">Loading storage settings...</Text>}
         </Stack>
       </Card>
+      <BackupsCard currentUser={currentUser} />
       <CertificateGuide />
     </Stack>
   );
