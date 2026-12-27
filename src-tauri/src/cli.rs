@@ -239,18 +239,22 @@ async fn daemon_main(db_path: PathBuf) -> Result<(), String> {
     let model_store_dir = parent.join("models");
     let session_store_dir = parent.join("sessions");
 
+    // `server start` discards the daemon's output, so errors have to go to the log file.
+    let _log_guard = crate::init_file_log(&parent.join("logs")).map_err(|err| format!("cannot open the log file: {err}"))?;
+
     let db = Db::new(db_path.clone(), model_store_dir);
-    db.init()?;
+    db.init().inspect_err(|err| tracing::error!("cannot open the database: {err}"))?;
 
     let runtime = ModelRuntime::new();
-    crate::mlx_env::start_background(db.clone(), runtime.clone());
+    crate::start_environment_check(db.clone(), runtime.clone());
     let server = ServerManager::new();
     // Lifetime auto-eject and cache TTL apply to the headless server too.
     runtime.start_auto_eject_loop();
 
     server
         .ensure_service(db, runtime.clone(), session_store_dir)
-        .await?;
+        .await
+        .inspect_err(|err| tracing::error!("cannot start the server: {err}"))?;
     server.start_api();
 
     // Write our own PID so 'server stop' can find us

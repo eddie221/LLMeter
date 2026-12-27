@@ -18,7 +18,7 @@ export type InferenceParams = { temperature?: number; max_tokens?: number; top_p
 export type SettingsRecord = { host: string; port: number; default_model: string | null; llama_cpp_path: string | null; mlx_python_path?: string | null; hf_convert_script_path: string | null; allow_non_localhost: boolean; require_api_key: boolean; anthropic_api_key: string | null; inference_defaults?: InferenceParams | null; max_concurrency?: number | null; max_queue_length?: number | null; queue_timeout_secs?: number | null };
 /** A SKILL.md instruction pack; `instructions` is the text after the front matter. */
 export type SkillRecord = { id: number; name: string; description: string; content: string; instructions: string; created_at: number; updated_at: number };
-export type AppStorageDirs = { app_data_dir: string; database_path: string; model_store_dir: string; session_store_dir: string; hf_cache_dir: string };
+export type AppStorageDirs = { app_data_dir: string; database_path: string; model_store_dir: string; session_store_dir: string; hf_cache_dir: string; log_dir: string };
 export type QueueTask = { id: number; model: string; state: 'queued' | 'running'; position: number | null; user_id: number; username: string | null; source: string; endpoint: string; enqueued_at: number; started_at: number | null };
 export type QueueModelSummary = { model: string; running: number; queued: number; slots: number };
 export type QueueSnapshot = { tasks: QueueTask[]; models: QueueModelSummary[]; now: number };

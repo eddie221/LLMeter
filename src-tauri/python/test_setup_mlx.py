@@ -55,6 +55,20 @@ class SetupMlxTests(unittest.TestCase):
                 self.assertEqual(run_python.call_count, calls, check)
 
     @unittest.skipUnless(importlib.util.find_spec('fcntl'), 'requires file locking')
+    def test_missing_git_stops_the_omlx_install_with_a_clear_message(self):
+        with tempfile.TemporaryDirectory() as folder:
+            env = Path(folder) / 'mlx'
+            (env / 'bin').mkdir(parents=True)
+            (env / 'bin/python').touch()
+            git_missing = subprocess.CalledProcessError(1, 'git')
+            with patch.object(setup_mlx, 'supports_mlx', return_value=True), \
+                 patch.object(setup_mlx, 'run_python') as run_python, \
+                 patch.object(setup_mlx.subprocess, 'run', side_effect=[subprocess.CompletedProcess([], 1), git_missing]):
+                with self.assertRaisesRegex(RuntimeError, 'Command Line Tools'):
+                    setup_mlx.prepare(env)
+                self.assertEqual(run_python.call_count, 1)  # no pip
+
+    @unittest.skipUnless(importlib.util.find_spec('fcntl'), 'requires file locking')
     def test_embedding_runtime_updates_pip_then_installs_mlx_vlm(self):
         with tempfile.TemporaryDirectory() as folder:
             env = Path(folder) / 'mlx'

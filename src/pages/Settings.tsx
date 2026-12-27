@@ -93,7 +93,7 @@ export function SettingsPanel({ currentUser, onSaved }: { currentUser: UserAccou
             <Text className="settingsSectionLabel">Runtime</Text>
             <TextInput
               label="llama-server path"
-              placeholder="Leave blank to use bundled or system llama-server"
+              placeholder="Leave blank to use the installed llama-server"
               value={settings.llama_cpp_path ?? ''}
               onChange={(e) => updateSettings({ ...settings, llama_cpp_path: e.currentTarget.value.trim() || null })}
             />
@@ -162,6 +162,7 @@ export function ApplicationSettingsPage({ currentUser }: { currentUser: UserAcco
     { label: 'Hugging Face cache', value: data.hf_cache_dir, description: 'Original Hugging Face model files are staged here before GGUF conversion.' },
     { label: 'Session folder', value: data.session_store_dir, description: 'Chat groups are stored here as user_<unique-id>/group subfolders with one JSON file per session.' },
     { label: 'Database', value: data.database_path, description: 'SQLite database for users, API keys, models, logs, and server settings.' },
+    { label: 'Log folder', value: data.log_dir, description: 'One log file per day, with startup check, install and model errors.' },
     { label: 'Application data', value: data.app_data_dir, description: 'Root folder managed by the desktop application.' },
   ] : [];
 

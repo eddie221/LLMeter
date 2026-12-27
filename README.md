@@ -59,6 +59,14 @@ at the same time when memory permits. Clients use the same public API and select
 loaded model by its name.
 The GGUF backend uses the native executable, rather than linking llama.cpp into Rust.
 
+At startup LLMeter looks for a `llama-server` that runs: the path in Settings, then one installed on
+the computer (PATH, Homebrew). If there is none, it downloads a fixed official llama.cpp build to
+`<app-data>/runtimes`, checks its SHA-256 and uses that. This needs network access once. There is no
+ready-made build for Intel Macs; install one there with `brew install llama.cpp`.
+
+Startup check, install and model errors are saved in `<app-data>/logs/llmeter.log.<date>`, for the
+desktop app and the daemon. Settings shows the folder.
+
 ### Set up MLX (Apple Silicon)
 
 At desktop or daemon startup, LLMeter checks its private environment at
@@ -67,12 +75,13 @@ Python's `venv` module: `omlx` for [oMLX](https://github.com/jundot/omlx) (chat 
 `mlx-vlm` (embedding models). It installs them through pip if missing,
 and verifies that the MLX runtime imports successfully. Already installed packages
 are checked without reinstalling or upgrading them. Windows, Linux and Intel Macs
-skip this step. oMLX needs an ARM64 Python 3.11, 3.12 or 3.13
-(for example `brew install python@3.13`) and Git; Python 3.14 is not supported by oMLX yet.
+skip this step. oMLX needs an ARM64 Python 3.11, 3.12 or 3.13; without one, LLMeter downloads Python
+3.13 to `<app-data>/runtimes`. It also needs Git: on a Mac without it, macOS shows a dialog to install
+the Command Line Tools. Accept it, then restart LLMeter or load the model again.
 
 Setup runs in the background, so the interface and GGUF service remain available.
 Loading an MLX model waits for setup when necessary. Failures appear in Runtime
-Logs and the next startup or MLX load retries. The first install needs network access.
+Logs and the log file, and the next startup or MLX load retries. The first install needs network access.
 A file lock prevents desktop and daemon instances from installing simultaneously.
 
 1. Leave **Settings → Runtime → MLX Python path** blank to use the managed venv.
@@ -279,4 +288,4 @@ xattr -cr /Applications/YourAppName.app
 
 ## License
 
-LLMeter is licensed under the [Apache License 2.0](LICENSE). The bundled third-party binaries keep their own licenses; see [NOTICE](NOTICE).
+LLMeter is licensed under the [Apache License 2.0](LICENSE). The third-party programs it downloads keep their own licenses; see [NOTICE](NOTICE).

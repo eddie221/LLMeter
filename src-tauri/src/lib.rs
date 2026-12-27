@@ -4,9 +4,10 @@ mod child_guard;
 mod compact;
 pub mod cli;
 mod db;
+mod download;
 mod hardware;
 mod inference;
-mod llama_bundle;
+mod llama_server;
 mod model_info;
 mod omlx;
 mod model_runtime;
@@ -1290,6 +1291,7 @@ fn get_app_storage_dirs(
         model_store_dir: state.db.model_store_dir().to_string_lossy().to_string(),
         session_store_dir: state.session_store_dir.to_string_lossy().to_string(),
         hf_cache_dir: state.hf_cache_dir.to_string_lossy().to_string(),
+        log_dir: state.app_data_dir.join("logs").to_string_lossy().to_string(),
     })
 }
 
@@ -1905,6 +1907,29 @@ pub fn run_daemon_worker(args: &[String]) -> i32 {
     cli::run_daemon_worker(args)
 }
 
+/// Sends `tracing` output to a daily file, {log_dir}/llmeter.log.YYYY-MM-DD. Keep the guard:
+/// dropping it stops the writing.
+fn init_file_log(log_dir: &Path) -> std::io::Result<tracing_appender::non_blocking::WorkerGuard> {
+    std::fs::create_dir_all(log_dir)?;
+    let (writer, guard) = tracing_appender::non_blocking(tracing_appender::rolling::daily(log_dir, "llmeter.log"));
+    tracing_subscriber::fmt().with_writer(writer).with_target(true).with_ansi(false).init();
+    Ok(guard)
+}
+
+/// Checks at startup that the programs models run on are there, and installs what is missing.
+/// Loading a model waits for the same install. Failures are logged and retried at the next
+/// start or model load.
+fn start_environment_check(db: Db, runtime: ModelRuntime) {
+    tauri::async_runtime::spawn(async move {
+        if let Ok(path) = llama_server::ensure(&db, &runtime).await {
+            tracing::info!("environment check: llama-server at {}", path.display());
+        }
+        if mlx_env::ensure(&db, &runtime).await.is_ok() && mlx_env::ensure_embeddings(&db, &runtime).await.is_ok() {
+            tracing::info!("environment check: MLX finished");
+        }
+    });
+}
+
 pub fn run() {
     let builder = tauri::Builder::default();
     // Dev-only: lets Claude Code inspect and screenshot the running app via the Tauri MCP server.
@@ -1931,17 +1956,8 @@ pub fn run() {
                 .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
             std::fs::create_dir_all(&hf_cache_dir)
                 .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
-            std::fs::create_dir_all(&log_dir)
-                .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
 
-            // Rolling daily log file: {app_data_dir}/logs/llmeter.YYYY-MM-DD.log
-            let file_appender = tracing_appender::rolling::daily(&log_dir, "llmeter.log");
-            let (non_blocking, log_guard) = tracing_appender::non_blocking(file_appender);
-            tracing_subscriber::fmt()
-                .with_writer(non_blocking)
-                .with_target(true)
-                .with_ansi(false)
-                .init();
+            let log_guard = init_file_log(&log_dir)?;
 
             tracing::info!(log_dir = %log_dir.display(), "LLMeter starting — log file initialised");
 
@@ -1949,7 +1965,7 @@ pub fn run() {
             db.init()
                 .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
             let runtime = ModelRuntime::new();
-            mlx_env::start_background(db.clone(), runtime.clone());
+            start_environment_check(db.clone(), runtime.clone());
             let server = ServerManager::new();
             let auto_start_db = db.clone();
             let auto_start_runtime = runtime.clone();
