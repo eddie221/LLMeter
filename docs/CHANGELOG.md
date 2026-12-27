@@ -12,6 +12,7 @@
 
 ## Unreleased
 
+- **Logs show the whole reply of Claude Code and other coding agents.** Replies that only called tools were logged with an empty output. The output now holds the model's thinking (`<thinking>`), its text and every tool call with its arguments, for all chat endpoints and also for replies that were cut short. Requests logged before this change stay empty: the text was never saved.
 - **Connections from other computers are now encrypted.** The server speaks HTTPS on its usual port and refuses plain HTTP from other computers; this computer can keep using `http://localhost`. Other devices trust `<app-data>/tls/llmeter-ca.crt` once (steps for each system are in Settings and the README). Clients on other computers that used `http://` have to switch to `https://`.
   - The first admin account can only be created on the computer that runs LLMeter.
   - Changing your password in Profile asks for the current one. A changed password ends the user's web session, also when an admin sets it. Web sessions end after 30 days.
