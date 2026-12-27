@@ -75,7 +75,7 @@ pub fn describe(
             .and_then(|r| r["n_ctx"].as_u64())
             .and_then(|n| u32::try_from(n).ok())
             .or(context_length),
-        // mlx-lm has no context setting: the length chosen at load, else the model's limit.
+        // The length chosen at load, else the model's limit.
         RuntimeBackend::Mlx => context_length.or(max_context_length),
         RuntimeBackend::MlxEmbeddings => context_length,
     };
@@ -93,7 +93,7 @@ pub fn describe(
     }
 }
 
-/// llama-server reports every value it uses. Without its answer, and for mlx-lm (which has no
+/// llama-server reports every value it uses. Without its answer, and for oMLX (which has no
 /// such report), only the load settings are known.
 fn default_parameters(settings: Option<&ModelLoadSettings>, running: Option<&Value>) -> DefaultParameters {
     let set = settings

@@ -1730,7 +1730,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                           </Stack>
                         ) : (
                           <Stack gap="sm">
-                            <Text c="dimmed" size="sm">{selectedHfIsMlx ? 'Download the MLX model directly and run it with mlx-lm.' : 'No GGUF file listed. Download weights and convert locally with llama.cpp.'}</Text>
+                            <Text c="dimmed" size="sm">{selectedHfIsMlx ? 'Download the MLX model directly and run it with oMLX.' : 'No GGUF file listed. Download weights and convert locally with llama.cpp.'}</Text>
                             {convertProgress ? (
                               <div className="hfProgressBlock">
                                 <Group justify="space-between" gap="xs">

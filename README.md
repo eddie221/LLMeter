@@ -2,7 +2,7 @@
 
 A desktop application for running and managing local large language models (LLMs). LLMeter bundles a full HTTP inference server, a multi-user access control system, and a chat interface into a single native app — no cloud required.
 
-Built with **Tauri 2** (Rust backend) and **React + TypeScript** (frontend). A Rust Runtime Manager loads **GGUF** models through a native **llama-server** process and **MLX** models through a **mlx-lm Python** process on Apple Silicon.
+Built with **Tauri 2** (Rust backend) and **React + TypeScript** (frontend). A Rust Runtime Manager loads **GGUF** models through a native **llama-server** process and **MLX** models through a **oMLX Python** process on Apple Silicon.
 
 ---
 
@@ -50,23 +50,25 @@ Tauri + React
       │
 Rust Runtime Manager
       ├── llama-server (native process) ── GGUF file
-      └── Python / mlx-lm (process) ───── MLX model folder
+      └── Python / oMLX (process) ─────── MLX model folder
 ```
 
 Each loaded model has its own child process and localhost port. Rust handles startup,
 health checks, request routing, logs and unloading. Both backends can stay loaded
 at the same time when memory permits. Clients use the same public API and select a
-loaded model by its name; MLX's internal `default_model` alias is never required by clients.
+loaded model by its name.
 The GGUF backend uses the native executable, rather than linking llama.cpp into Rust.
 
 ### Set up MLX (Apple Silicon)
 
 At desktop or daemon startup, LLMeter checks its private environment at
-`<app-data>/python-envs/mlx`. On Apple Silicon it creates this environment using
-Python's `venv` module, checks for `mlx-lm` and `mlx-vlm`, installs them through pip if missing,
+`<app-data>/python-envs`. On Apple Silicon it creates two environments using
+Python's `venv` module: `omlx` for [oMLX](https://github.com/jundot/omlx) (chat models, a fixed release) and `mlx` for
+`mlx-vlm` (embedding models). It installs them through pip if missing,
 and verifies that the MLX runtime imports successfully. Already installed packages
 are checked without reinstalling or upgrading them. Windows, Linux and Intel Macs
-skip this step. An ARM64 Python 3.10+ installation with `venv` is required.
+skip this step. oMLX needs an ARM64 Python 3.11, 3.12 or 3.13
+(for example `brew install python@3.13`) and Git; Python 3.14 is not supported by oMLX yet.
 
 Setup runs in the background, so the interface and GGUF service remain available.
 Loading an MLX model waits for setup when necessary. Failures appear in Runtime
@@ -85,7 +87,7 @@ A file lock prevents desktop and daemon instances from installing simultaneously
 The same bootstrap can be run manually from this repository:
 
 ```bash
-python3 src-tauri/python/setup_mlx.py "$HOME/Library/Application Support/com.local.llmeter/python-envs/mlx"
+python3 src-tauri/python/setup_mlx.py "$HOME/Library/Application Support/com.local.llmeter/python-envs/omlx" omlx
 ```
 
 MLX folders are registered in place, not copied. Deleting their catalog entries
@@ -93,22 +95,21 @@ leaves the folders intact. In the Hugging Face browser, MLX-tagged models offer 
 and tokenizer files are downloaded to a fresh snapshot and imported directly as
 MLX. Other transformer models retain the optional GGUF conversion flow.
 
-The manager invokes `python -m mlx_lm server --model <folder> --host 127.0.0.1
---port <port>` with Hub offline mode enabled. Models requiring missing downloads
-or unsupported architectures will fail to load and report runtime logs. Python and MLX weights are not bundled in the desktop build; mlx-lm and mlx-vlm are installed
-automatically into the private venv.
+The manager starts one oMLX server per loaded model, on a localhost port and with Hub offline mode
+enabled. Its settings and prompt cache are in `<app-data>/omlx/<model>`. Unsupported architectures
+fail to load and report runtime logs. Python and MLX weights are not bundled in the desktop build.
+
+Finished prompts are cached on disk (20 GB per model by default), so a chat continues without
+being read again, even after a reload. The cache holds conversation data; deleting the model in LLMeter deletes it.
 
 This MLX integration supports text chat and text embeddings. Images and GGUF projectors
-are not supported. Embedding models run on [mlx-vlm](https://github.com/Blaizzy/mlx-vlm) in the
-same managed venv as mlx-lm, installed at startup, and serve
+are not supported. Embedding models run on [mlx-vlm](https://github.com/Blaizzy/mlx-vlm) in
+their own managed venv, installed at startup, and serve
 `/v1/embeddings` only. Add the model's own task prefixes to the input.
 
-MLX uses the model's maximum context from `config.json` and
-its server-side prompt KV cache; the llama.cpp CPU-thread control has no MLX equivalent.
-The model configuration governs MLX context capacity. Sampling defaults are
-applied by Rust, with explicit request values taking precedence. Use a current
-[mlx-lm server](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/server.py)
-with the `/health` endpoint; older versions without it will time out at startup.
+oMLX batches requests: set **Parallel requests** when loading a model, or **Concurrent requests per
+model** in Settings. The context length is chosen at load. Sampling defaults are applied by Rust, with
+explicit request values taking precedence. The llama.cpp CPU-thread control has no MLX equivalent.
 
 ### Verify the integration
 
@@ -212,10 +213,12 @@ llmeter model status              Show currently loaded models
 | `--draft <name\|id>` | Draft model for speculative decoding (a smaller GGUF of the same family) |
 | `--draft-max <n>` | Max draft tokens per step (default `16`) |
 | `--cache-ttl <n>` | Clear the model's KV cache after `<n>` idle minutes |
-| `--cache-ram <MiB>` | Prompt-cache limit, GGUF and MLX (`0` = off, `-1` = no limit) |
-| `--prompt-batch <n>` | Prompt tokens processed at once; smaller uses less memory |
-| `--kv-bits <n>` | MLX: quantize the KV cache to `8`, `6`, `4`, `3` or `2` bits (not for sliding-window models such as Gemma) |
-| `--prompt-cache-size <n>` | MLX: prompts kept in the cache (default `10`) |
+| `--cache-ram <MiB>` | Prompt cache in memory (GGUF: `0` = off, `-1` = no limit; MLX: default off, finished prompts stay on disk) |
+| `--prompt-batch <n>` | GGUF: prompt tokens processed at once; smaller uses less memory |
+| `--kv-bits <n>` | MLX: compress the KV cache to `8`, `6`, `4`, `3` or `2` bits |
+| `--ssd-cache <GB>` | MLX: disk space for finished prompts (default `20`) |
+| `--ple-on-ssd` | MLX: read Qwen4's n-gram table from disk instead of memory |
+| `--parallel <n>` | Requests answered at once, batched together (`1`-`16`, default: Settings) |
 | `--sleep-idle <n>` | GGUF: free the model's memory after `<n>` idle minutes; the next request reloads it |
 | `--ctx-checkpoints <n>` | GGUF: saved states for sliding-window and hybrid models |
 | `--load-mode <s>` | GGUF: `mmap`, `none` or `mlock` |

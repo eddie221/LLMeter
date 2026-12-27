@@ -1,8 +1,9 @@
-"""Prepare LLMeter's private MLX venv. Also usable as a standalone setup command.
+"""Prepare one of LLMeter's private MLX venvs. Also usable as a standalone setup command.
 
-usage: setup_mlx.py ENV_DIR [mlx-lm | mlx-vlm]
+usage: setup_mlx.py ENV_DIR [omlx | mlx-vlm]
 
-Both packages share the one venv: mlx-lm runs chat models, mlx-vlm embedding models.
+oMLX runs chat models, mlx-vlm embedding models. Each has a venv of its own, because oMLX
+pins the versions of mlx, mlx-lm and mlx-vlm it was built for.
 """
 from pathlib import Path
 import platform
@@ -11,10 +12,21 @@ import sys
 import venv
 
 
-# pip requirement, modules that must exist, and the import that proves it works.
+# The oMLX release LLMeter's settings files (src/omlx.rs) are written for.
+OMLX_VERSION = "0.8.9"
+
+# pip requirement, check that it is installed, and the import that proves it works.
 RUNTIMES = {
-    "mlx-lm": ("mlx-lm", ("mlx", "mlx_lm"), "import mlx.core; import mlx_lm; import mlx_lm.server"),
-    "mlx-vlm": ("mlx-vlm>=0.8.5", ("mlx", "mlx_vlm"), "import mlx.core; import mlx_vlm.embedding_loader"),
+    "omlx": (
+        f"omlx @ git+https://github.com/jundot/omlx@v{OMLX_VERSION}",
+        f"from importlib.metadata import version; ok = version('omlx') == '{OMLX_VERSION}'",
+        "import mlx.core; import omlx.cli; import omlx.server",
+    ),
+    "mlx-vlm": (
+        "mlx-vlm>=0.8.5",
+        "from importlib.util import find_spec; ok = all(find_spec(name) for name in ('mlx', 'mlx_vlm'))",
+        "import mlx.core; import mlx_vlm.embedding_loader",
+    ),
 }
 
 
@@ -23,11 +35,11 @@ def supports_mlx():
 
 
 def run_python(python, *args):
-    subprocess.run([str(python), *args], check=True, timeout=900)
+    subprocess.run([str(python), *args], check=True, timeout=1800)
 
 
-def prepare(env_dir, runtime="mlx-lm"):
-    requirement, modules, import_check = RUNTIMES[runtime]
+def prepare(env_dir, runtime="omlx"):
+    requirement, installed_check, import_check = RUNTIMES[runtime]
     if not supports_mlx():
         print("MLX setup skipped: requires macOS on Apple Silicon.", flush=True)
         return
@@ -46,16 +58,15 @@ def prepare(env_dir, runtime="mlx-lm"):
         # Never let a malformed environment turn installation into a global pip install.
         run_python(python, "-c", "import sys; assert sys.prefix != sys.base_prefix, 'MLX requires a venv'")
         installed = subprocess.run(
-            [str(python), "-c", f"import importlib.util; raise SystemExit(0 if all(importlib.util.find_spec(name) for name in {modules!r}) else 1)"],
+            [str(python), "-c", f"try:\n    {installed_check.replace('; ', chr(10) + '    ')}\nexcept ImportError:\n    ok = False\nraise SystemExit(0 if ok else 1)"],
             check=False, timeout=30,
         )
         if installed.returncode == 1:
-            print(f"Installing {runtime} into the MLX venv...", flush=True)
-            if runtime == "mlx-vlm":
-                # The pip bundled with Python can crash on mlx-audio's "music" extra
-                # (InvalidVersion: 'music'); a current pip resolves it.
-                run_python(python, "-m", "pip", "--disable-pip-version-check", "--no-input",
-                           "install", "--timeout", "60", "--retries", "2", "--upgrade", "pip")
+            print(f"Installing {runtime} into its venv. This can take several minutes...", flush=True)
+            # The pip bundled with Python can crash on mlx-audio's "music" extra
+            # (InvalidVersion: 'music'); a current pip resolves it.
+            run_python(python, "-m", "pip", "--disable-pip-version-check", "--no-input",
+                       "install", "--timeout", "60", "--retries", "2", "--upgrade", "pip")
             run_python(python, "-m", "pip", "--disable-pip-version-check", "--no-input",
                        "install", "--timeout", "60", "--retries", "2", requirement)
         elif installed.returncode != 0:

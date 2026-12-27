@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -36,10 +37,22 @@ class SetupMlxTests(unittest.TestCase):
                  patch.object(setup_mlx.venv, 'EnvBuilder') as builder:
                 setup_mlx.prepare(env)
                 builder.assert_not_called()
-                self.assertEqual(run_python.call_count, 3)
-                self.assertIn('install', run_python.call_args_list[1].args)
-                self.assertIn('mlx-lm', run_python.call_args_list[1].args)
-                self.assertIn('import mlx_lm.server', run_python.call_args_list[2].args[-1])
+                self.assertEqual(run_python.call_count, 4)
+                self.assertEqual(run_python.call_args_list[1].args[-2:], ('--upgrade', 'pip'))
+                self.assertIn(f'jundot/omlx@v{setup_mlx.OMLX_VERSION}', run_python.call_args_list[2].args[-1])
+                self.assertIn('import omlx.server', run_python.call_args_list[3].args[-1])
+
+    def test_installed_check_tells_missing_from_installed(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(setup_mlx, 'supports_mlx', return_value=True), \
+             patch.object(setup_mlx, 'run_python') as run_python:
+            env = Path(folder) / 'mlx'
+            (env / 'bin').mkdir(parents=True)
+            (env / 'bin/python').symlink_to(sys.executable)
+            for check, calls in (("ok = True", 2), ("ok = False", 4), ("import not_a_module; ok = True", 4)):
+                run_python.reset_mock()
+                with patch.dict(setup_mlx.RUNTIMES, {'x': ('pkg', check, 'import x')}):
+                    setup_mlx.prepare(env, 'x')
+                self.assertEqual(run_python.call_count, calls, check)
 
     @unittest.skipUnless(importlib.util.find_spec('fcntl'), 'requires file locking')
     def test_embedding_runtime_updates_pip_then_installs_mlx_vlm(self):

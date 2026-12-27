@@ -16,7 +16,8 @@ LLMeter is a Tauri desktop app with a React + TypeScript frontend and a Rust bac
 - `src-tauri/src/db.rs` manages SQLite migrations and CRUD operations.
 - `src-tauri/src/server.rs` runs the OpenAI-compatible HTTP server with API-key authentication.
 - `src-tauri/src/model_runtime.rs` keeps one selected model resident through `llama-server`; `src-tauri/src/inference.rs` proxies chat requests to that loaded model.
-- `src-tauri/src/compact.rs` summarizes the older messages of a long conversation before they reach the model (setting: Compact long conversations) and applies the context length chosen for MLX models.
+- `src-tauri/src/omlx.rs` writes the settings files of oMLX, the engine for MLX chat models: one server process and one folder (settings, prompt cache) per loaded model.
+- `src-tauri/src/compact.rs` summarizes the older messages of a long conversation before they reach the model (setting: Compact long conversations).
 - `src-tauri/src/skills.rs` parses skills: Claude-style `SKILL.md` text (front matter `name`, `description`, then instructions), stored in the `skills` table. Admins edit them on the Skills page (desktop); everyone can turn them on in Chat, which adds them to the system prompt.
 - `src-tauri/src/auth.rs` centralizes key generation, hashing, timestamps, and approximate token counting. Passwords are stored as Argon2id PHC strings; accounts that still have the old salted SHA-256 hash are re-hashed with Argon2id the next time they sign in.
 
@@ -52,7 +53,7 @@ Each entry of `GET /v1/models` keeps OpenAI's `id`, `object`, `created` and `own
 | --- | --- |
 | `type` | `llm`, `vlm`, `embedding`, `reranker` or `audio` |
 | `input_modalities` | What the model accepts as LLMeter runs it: `text`, plus `image` for a GGUF with a projector |
-| `context_length` | Context window in use, in tokens. GGUF: what llama-server reports; mlx-lm has no such setting, so the model's own limit |
+| `context_length` | Context window in use, in tokens. GGUF: what llama-server reports; MLX: the length chosen at load, else the model's own limit |
 | `max_context_length` | The longest context the model was made for |
 | `default_parameters` | `temperature`, `top_k`, `top_p`, `min_p`, `repeat_penalty`, `presence_penalty` that apply when a request does not name them. GGUF: read from llama-server (`GET /props`), so its built-in defaults are included. MLX: the load settings; a value that is not set there is `null` and mlx-lm's own default applies. `null` as a whole for embedding and reranker models |
 | `reasoning` | `supported`; `levels` for `reasoning_effort` (empty = thinking is only on or off); `can_disable` (`none` turns it off); `default_effort` (`null` = the chat template decides). `null` as a whole when the chat template could not be read |

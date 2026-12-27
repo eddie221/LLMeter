@@ -122,7 +122,7 @@ export function FitPanel({ fit, structure, recommended, loading, optionLabel, re
           <dl className="fitStatGrid">
             <div><dt>Speed</dt><dd>{fit.tier === 'no' ? '—' : speedRange(fit)}</dd></div>
             <div><dt>Max context</dt><dd>{fit.maxContext ? formatContext(fit.maxContext) : '—'}{fit.contextLimit ? <small> / {formatContext(fit.contextLimit)}</small> : null}</dd></div>
-            <div><dt>Runtime</dt><dd>{fit.backend === 'mlx' ? 'mlx-lm' : 'llama.cpp'}</dd></div>
+            <div><dt>Runtime</dt><dd>{fit.backend === 'mlx' ? 'oMLX' : 'llama.cpp'}</dd></div>
             <div><dt>Architecture</dt><dd>{structure ? `${structure.architecture}${structure.expertCount ? ` · MoE ${structure.expertUsed ?? '?'}/${structure.expertCount}` : ''}` : loading ? '…' : 'Unknown'}</dd></div>
           </dl>
           {fit.weightsBytes ? <MemoryBar fit={fit} /> : null}

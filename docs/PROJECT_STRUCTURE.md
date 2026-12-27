@@ -82,6 +82,7 @@ src-tauri/src/
 ├── hardware.rs         # Machine profile for model fit: usable memory, bandwidth, runtimes
 ├── inference.rs        # Chat completion request/response types, token helpers (~465 lines)
 ├── llama_bundle.rs     # Resolves bundled llama-server binary path at runtime (~185 lines)
+├── omlx.rs             # Settings files and arguments of oMLX (MLX chat models)
 ├── compact.rs          # Summarizes older messages when a chat nears the context length
 ├── skills.rs           # SKILL.md parsing for skills (instruction packs added to the system prompt)
 ├── model_runtime.rs    # llama-server process lifecycle (start/stop/health) (~396 lines)

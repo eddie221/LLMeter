@@ -50,13 +50,18 @@ function OptionalNumber({ value, onChange, ...props }: {
   return <NumberInput {...props} allowDecimal={false} value={value ?? ''} onChange={(v) => onChange(v === '' || !Number.isFinite(Number(v)) ? null : Number(v))} />;
 }
 
-/** Load options that save memory or add speed. GGUF (llama.cpp) and MLX (mlx-lm) support
+/** Load options that save memory or add speed. GGUF (llama.cpp) and MLX (oMLX) support
  *  different ones, so only those of the model's engine show. Shared by the wide and compact load panels. */
 export function AccelerationFields({ isMlx, draftCandidates, ...props }: FieldsProps & {
   isMlx: boolean;
   draftCandidates: ModelRecord[];
 }) {
   return isMlx ? <MlxMemoryFields {...props} /> : <LlamaFields {...props} draftCandidates={draftCandidates} />;
+}
+
+/** How many requests the engine batches together (continuous batching). */
+function ParallelField({ settings, onChange, ...common }: FieldsProps) {
+  return <OptionalNumber {...common} label="Parallel requests" description="Requests answered at the same time, batched together. More requests finish sooner in total, each one runs slower and needs its own cache. Others wait in the queue." placeholder="Same as in Settings" min={1} max={16} value={settings.parallel} onChange={(v) => onChange({ ...settings, parallel: v })} />;
 }
 
 function MlxMemoryFields({ settings, onChange, disabled, size }: FieldsProps) {
@@ -68,26 +73,25 @@ function MlxMemoryFields({ settings, onChange, disabled, size }: FieldsProps) {
       <Select
         {...common}
         label="KV cache quantization"
-        description="Compress the conversation cache (--kv-bits). Saves most in long chats. Models with sliding-window attention, such as Gemma, do not support it and will not load. It has no effect on Qwen4 35B."
+        description="Compress the conversation cache (TurboQuant). Saves most in long chats; fewer bits can lower quality. Parts of the cache oMLX cannot compress stay as they are."
         data={mlxKvBits}
         value={settings.kv_bits === null ? 'off' : String(settings.kv_bits)}
         onChange={(v) => set({ kv_bits: !v || v === 'off' ? null : Number(v) })}
         allowDeselect={false}
       />
-      <OptionalNumber {...common} label="Prompt caches kept" description="How many earlier prompts stay cached for reuse (--prompt-cache-size). Fewer saves memory, but returning to an older chat is slower." placeholder="Default (10)" min={1} max={100} value={settings.prompt_cache_count} onChange={(v) => set({ prompt_cache_count: v })} />
-      <OptionalNumber
-        {...common}
-        label="Prompt cache limit (MiB)"
-        description={settings.kv_bits !== null
-          ? 'mlx-lm does not apply this limit while the KV cache is quantized. Use Prompt caches kept instead.'
-          : 'Drop the oldest cached prompts above this size (--prompt-cache-bytes).'}
-        placeholder="No limit"
-        min={0}
-        value={settings.cache_ram_mib}
-        onChange={(v) => set({ cache_ram_mib: v })}
-        disabled={disabled || settings.kv_bits !== null}
+      <Checkbox
+        size={size}
+        labelPosition="right"
+        label="Keep Qwen4 n-gram table on SSD"
+        description="Frees the memory of Qwen4's largest table (about 11.5 GB for 35B-A3B at 4-bit) and reads it from disk, which slows replies. Other models ignore it."
+        checked={settings.ple_on_ssd}
+        onChange={(e) => set({ ple_on_ssd: e.currentTarget.checked })}
+        disabled={disabled}
       />
-      <OptionalNumber {...common} label="Prompt batch size" description="Prompt tokens processed at once (--prefill-step-size). Smaller lowers the memory peak but reads long prompts more slowly." placeholder="Default (2048)" min={32} max={8192} value={settings.prompt_batch_size} onChange={(v) => set({ prompt_batch_size: v })} />
+      <OptionalNumber {...common} label="Prompt cache in memory (MiB)" description="Finished prompts are kept on disk. Keeping recent ones in memory as well resumes chats faster but uses this much more." placeholder="Off" min={0} value={settings.cache_ram_mib} onChange={(v) => set({ cache_ram_mib: v })} />
+      <OptionalNumber {...common} label="Prompt cache on disk (GB)" description="Lets a chat continue without reading it again, even after the model was reloaded. It holds conversation data in LLMeter's data folder and is removed with the model." placeholder="Default (20)" min={1} max={1000} value={settings.ssd_cache_gb} onChange={(v) => set({ ssd_cache_gb: v })} />
+      <Divider label="Speed" labelPosition="left" />
+      <ParallelField {...common} settings={settings} onChange={onChange} />
     </>
   );
 }
@@ -134,6 +138,7 @@ function LlamaFields({ settings, onChange, disabled, size, draftCandidates }: Fi
         disabled={disabled || lazyBlocked}
       />
       <Divider label="Speed" labelPosition="left" />
+      <ParallelField {...common} settings={settings} onChange={onChange} />
       <Checkbox
         size={size}
         labelPosition="right"
@@ -205,7 +210,7 @@ export function ReasoningEffortField({ settings, onChange, disabled, size }: {
 
 /** Load options remembered per model: memory, acceleration and reasoning effort. */
 const accelerationKeys = ['flash_attention', 'cache_reuse', 'cache_type_k', 'cache_type_v', 'draft_model_id', 'draft_max', 'cache_ttl_secs', 'cache_ram_mib', 'reasoning_effort',
-  'kv_bits', 'prompt_cache_count', 'prompt_batch_size', 'load_mode', 'lazy_tensors', 'ctx_checkpoints', 'sleep_idle_secs', 'draft_cache_type', 'n_gpu_layers', 'n_cpu_moe', 'kv_on_cpu', 'compact_percent'] as const;
+  'kv_bits', 'ssd_cache_gb', 'ple_on_ssd', 'prompt_batch_size', 'load_mode', 'lazy_tensors', 'ctx_checkpoints', 'sleep_idle_secs', 'draft_cache_type', 'n_gpu_layers', 'n_cpu_moe', 'kv_on_cpu', 'compact_percent', 'parallel'] as const;
 type Acceleration = Pick<ModelLoadSettings, typeof accelerationKeys[number]>;
 const storageKey = (modelId: number) => `llmeter.acceleration.${modelId}`;
 

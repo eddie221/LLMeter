@@ -5,7 +5,7 @@
 //! summary; the most recent ones stay as they are. API clients send the whole history every
 //! time, so summaries are remembered (in memory, per user, until the model is ejected) by the
 //! messages they replace and used again for later requests of the same conversation.
-//! Works the same for llama-server and mlx-lm because it only changes the request.
+//! Works the same for llama-server and oMLX because it only changes the request.
 
 use crate::auth::now_ts;
 use crate::db::Db;
@@ -19,14 +19,9 @@ use std::sync::{Arc, Mutex};
 
 pub const MIN_PERCENT: u32 = 30;
 pub const MAX_PERCENT: u32 = 90;
-/// Start of the error for a prompt over the limit. "prompt is too long" is the wording
-/// Anthropic's API uses, which clients such as Claude Code know how to handle.
-pub const TOO_LONG_ERROR: &str = "prompt is too long";
 const MAX_SUMMARIES: usize = 32;
-/// Until a model has answered once, compact as if the estimate were a little low, and refuse
-/// only prompts that are too long even if it is well over the real count.
+/// Until a model has answered once, assume the estimate is a little low.
 const DEFAULT_SCALE: f64 = 1.1;
-const UNSURE_REFUSE_SCALE: f64 = 0.8;
 
 const INSTRUCTION: &str = "The conversation is about to exceed the context window, so its older part will be replaced by your summary. \
 Write that summary now, in the language of the conversation. Keep everything needed to continue: the user's goals and explicit instructions, \
@@ -42,8 +37,6 @@ pub struct ContextPolicy {
     pub window: u32,
     /// Compact at this share of the window. `None` = off.
     pub percent: Option<u32>,
-    /// Refuse prompts over the window here, because the engine has no limit of its own (mlx-lm).
-    pub enforce: bool,
 }
 
 impl ContextPolicy {
@@ -216,8 +209,8 @@ fn summary_messages(mut messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
 }
 
 /// Applies the model's context policy to a request that already holds its slot: reuses or
-/// makes a summary, and refuses prompts that still do not fit. A failed summary does not
-/// fail a request that fits without it.
+/// makes a summary. A failed summary does not fail the request; the engine itself refuses
+/// prompts that do not fit.
 pub async fn fit_request(
     db: &Db,
     runtime: &ModelRuntime,
@@ -257,10 +250,6 @@ pub async fn fit_request(
                 }
             }
         }
-    }
-    let tokens = estimate(&request) * compactor.scale(&model).unwrap_or(UNSURE_REFUSE_SCALE);
-    if policy.enforce && tokens > policy.window as f64 {
-        return Err(format!("{TOO_LONG_ERROR}: about {tokens:.0} tokens > {} maximum, the context length this model was loaded with.", policy.window));
     }
     Ok(request)
 }

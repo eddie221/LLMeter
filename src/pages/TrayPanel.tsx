@@ -166,6 +166,8 @@ function describeSettings(s: ModelLoadSettings | null, draftName: string | null)
   if (s.cache_type_k || s.cache_type_v) out.push(`KV ${s.cache_type_k ?? 'f16'}/${s.cache_type_v ?? 'f16'}`);
   if (s.kv_bits) out.push(`KV ${s.kv_bits}-bit`);
   if (s.sleep_idle_secs) out.push(`sleep ${formatDuration(s.sleep_idle_secs)}`);
+  if (s.ple_on_ssd) out.push('n-gram table on SSD');
+  if (s.parallel) out.push(`${s.parallel} parallel`);
   if (s.compact_percent) out.push(`compact ${s.compact_percent}%`);
   if (draftName) out.push(`draft ${draftName}`);
   if (s.cache_ttl_secs) out.push(`cache TTL ${formatDuration(s.cache_ttl_secs)}`);

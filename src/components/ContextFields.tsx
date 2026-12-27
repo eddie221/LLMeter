@@ -72,7 +72,7 @@ export function ContextFields({ limits, value, onChange, settings, onSettings, i
       <NumberInput
         size={size}
         label="Context Length"
-        description={isMlx ? 'Longest conversation in tokens. mlx-lm has no limit of its own, so LLMeter refuses longer prompts instead of running out of memory.' : 'Token window size (--ctx-size).'}
+        description={isMlx ? 'Longest conversation in tokens. Longer prompts are refused.' : 'Token window size (--ctx-size).'}
         min={MIN_CONTEXT}
         max={max}
         step={512}

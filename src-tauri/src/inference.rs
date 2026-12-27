@@ -157,6 +157,9 @@ pub struct ChatUsage {
     pub total_tokens: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_tokens_details: Option<serde_json::Value>,
+    /// oMLX's decode speed. Read for metrics only, like `timings`.
+    #[serde(default, skip_serializing)]
+    pub generation_tokens_per_second: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -196,6 +199,7 @@ pub fn runtime_metrics(response: &ChatCompletionResponse) -> (Option<i64>, Optio
         });
     let speed = timings
         .and_then(|t| t["predicted_per_second"].as_f64())
+        .or_else(|| response.usage.as_ref().and_then(|u| u.generation_tokens_per_second))
         .filter(|v| v.is_finite() && *v > 0.0);
     (cached, speed)
 }
@@ -349,11 +353,7 @@ pub async fn run_chat_with(
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
-            return Err(if body.trim().is_empty() {
-                format!("Model runtime returned {status}")
-            } else {
-                body
-            });
+            return Err(runtime_error(status, &body));
         }
         let (response, streamed_thinking) = read_chat_stream(response, &request.model, on_delta, on_chunk).await?;
         streamed = Some(response);
@@ -369,11 +369,7 @@ pub async fn run_chat_with(
         let status = response.status();
         let body = response.text().await.map_err(|err| err.to_string())?;
         if !status.is_success() {
-            return Err(if body.trim().is_empty() {
-                format!("Model runtime returned {status}")
-            } else {
-                body
-            });
+            return Err(runtime_error(status, &body));
         }
         body
     };
@@ -409,6 +405,7 @@ pub async fn run_chat_with(
             completion_tokens: output_tokens,
             total_tokens: input_tokens + output_tokens,
             prompt_tokens_details: None,
+            generation_tokens_per_second: None,
         });
     }
     let (cached_tokens, runtime_speed) = runtime_metrics(&parsed);
@@ -430,6 +427,17 @@ pub async fn run_chat_with(
         cached_tokens,
         tokens_per_second,
     })
+}
+
+/// The message of a model runtime's error reply: llama-server and oMLX both wrap it in
+/// OpenAI's `{"error": {"message": ...}}`.
+fn runtime_error(status: reqwest::StatusCode, body: &str) -> String {
+    let message = serde_json::from_str::<serde_json::Value>(body).ok().and_then(|v| v["error"]["message"].as_str().map(str::to_string));
+    match message {
+        Some(message) if !message.trim().is_empty() => message,
+        _ if body.trim().is_empty() => format!("Model runtime returned {status}"),
+        _ => body.to_string(),
+    }
 }
 
 /// The thinking text in a streamed chunk: llama-server sends it as `reasoning_content`,
@@ -511,6 +519,7 @@ async fn read_chat_stream(
                     completion_tokens: u["completion_tokens"].as_i64().unwrap_or(0),
                     total_tokens: u["total_tokens"].as_i64().unwrap_or(0),
                     prompt_tokens_details: u.get("prompt_tokens_details").filter(|d| d.is_object()).cloned(),
+                    generation_tokens_per_second: u["generation_tokens_per_second"].as_f64(),
                 });
             }
             if let Some(t) = value.get("timings").filter(|t| t.is_object()) {
@@ -758,6 +767,7 @@ async fn run_anthropic_chat(
             completion_tokens: output_tokens,
             total_tokens: input_tokens + output_tokens,
             prompt_tokens_details: None,
+            generation_tokens_per_second: None,
         }),
         timings: None,
     };
@@ -830,6 +840,14 @@ mod tests {
 
     fn message(value: serde_json::Value) -> ChatMessage {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn runtime_errors_show_their_message() {
+        let status = reqwest::StatusCode::BAD_REQUEST;
+        assert_eq!(runtime_error(status, r#"{"error":{"message":"Prompt is too long: 9 tokens > 8"}}"#), "Prompt is too long: 9 tokens > 8");
+        assert_eq!(runtime_error(status, "plain"), "plain");
+        assert!(runtime_error(status, " ").contains("400"));
     }
 
     /// mlx-lm answers `"content": null` when the model wrote no text, e.g. when thinking used

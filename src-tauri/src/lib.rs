@@ -8,6 +8,7 @@ mod hardware;
 mod inference;
 mod llama_bundle;
 mod model_info;
+mod omlx;
 mod model_runtime;
 mod mlx_env;
 mod reasoning;
@@ -689,7 +690,13 @@ async fn delete_model(
     require_admin(&requester_role)?;
     tracing::info!("delete_model called");
     state.runtime.eject_model_id(model_id).await?;
-    state.db.delete_model(model_id)
+    let model = state.db.get_model_by_id(model_id)?;
+    state.db.delete_model(model_id)?;
+    // Its prompt cache on disk holds conversations; it goes with the model.
+    if let Some(model) = model.filter(|m| m.format == "mlx") {
+        let _ = std::fs::remove_dir_all(omlx::base_dir(&state.db.omlx_dir(), &model.name));
+    }
+    Ok(())
 }
 
 struct HfRepoMeta {
