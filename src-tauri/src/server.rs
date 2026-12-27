@@ -6,13 +6,14 @@ use crate::inference::{
     ChatMessageContent,
 };
 use crate::model_runtime::{ModelRuntime, TaskOwner};
+use crate::tls::{is_loopback_host, ConnInfo, SecureListener, Tls};
 use crate::types::{
     ChangePasswordRequest, ChatGroupRecord, ChatSessionRecord, CreateUserRequest, LoginRequest,
     ModelLoadSettings, RecoveryResetRequest, RequestLogRecord, ServerStatus, SetupAdminRequest,
     UpdateUserRequest,
 };
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Query, State};
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::header;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -123,7 +124,30 @@ impl ServerManager {
             }
         };
 
+        // Without a certificate the server must not start, rather than run unencrypted.
+        let tls = if is_loopback_host(&settings.host) {
+            None
+        } else {
+            match Tls::load_or_create(&db.tls_dir()) {
+                Ok(tls) => Some(tls),
+                Err(err) => {
+                    let mut inner = self.inner.lock().expect("server mutex poisoned");
+                    inner.status.state = "error".into();
+                    inner.status.error = Some(format!("HTTPS setup failed: {err}"));
+                    return Ok(inner.status.clone());
+                }
+            }
+        };
+
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        // Pages of other websites may call the public API (with a key), but never `/web/*`.
+        let public_api = Router::new()
+            .route("/v1/models", get(list_models))
+            .route("/v1/messages", post(anthropic_messages))
+            .route("/v1/chat/completions", post(chat_completions))
+            .route("/v1/embeddings", post(embeddings))
+            .route("/api/v1/chat", post(simple_chat))
+            .layer(CorsLayer::permissive());
         let app = Router::new()
             .route("/web/setup-state", get(web_setup_state))
             .route("/web/setup", post(web_setup))
@@ -167,17 +191,13 @@ impl ServerManager {
             .route("/web/admin/users/delete", post(web_admin_delete_user))
             .route("/web/admin/api-keys", post(web_admin_create_api_key))
             .route("/web/admin/api-keys/delete", post(web_admin_delete_api_key))
-            .route("/v1/models", get(list_models))
-            .route("/v1/messages", post(anthropic_messages))
-            .route("/v1/chat/completions", post(chat_completions))
-            .route("/v1/embeddings", post(embeddings))
-            .route("/api/v1/chat", post(simple_chat))
+            .merge(public_api)
             .fallback(web_ui)
             .layer(axum::middleware::from_fn_with_state(
                 self.clone(),
                 web_running_guard,
             ))
-            .layer(CorsLayer::permissive())
+            .layer(axum::middleware::from_fn(require_https))
             .with_state(ApiState {
                 db: db.clone(),
                 runtime,
@@ -198,7 +218,8 @@ impl ServerManager {
         }
 
         tokio::spawn(async move {
-            let _ = axum::serve(listener, app)
+            let service = app.into_make_service_with_connect_info::<ConnInfo>();
+            let _ = axum::serve(SecureListener::new(listener, tls), service)
                 .with_graceful_shutdown(async {
                     let _ = shutdown_rx.await;
                 })
@@ -285,7 +306,6 @@ struct WebGenerateRecoveryCodesRequest {
 struct WebUpdateProfileRequest {
     username: String,
     display_name: String,
-    password: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -421,8 +441,13 @@ async fn web_setup_state(State(state): State<ApiState>) -> Response {
 
 async fn web_setup(
     State(state): State<ApiState>,
+    ConnectInfo(conn): ConnectInfo<ConnInfo>,
     Json(payload): Json<SetupAdminRequest>,
 ) -> Response {
+    // Otherwise whoever on the network opens the page first would own the server.
+    if !conn.local {
+        return api_error(StatusCode::FORBIDDEN, "Create the first admin account on the computer that runs LLMeter.");
+    }
     match state.db.setup_admin(payload) {
         Ok(user) => match state.db.create_api_key(user.id, WEB_SESSION_LABEL.into()) {
             Ok(key) => Json(json!({ "user": user, "api_key": key.secret })).into_response(),
@@ -1006,7 +1031,8 @@ async fn web_update_profile(
         display_name: payload.display_name,
         role: current.role,
         enabled: current.enabled,
-        password: payload.password,
+        // Changed through `/web/change-password`, which asks for the current one.
+        password: None,
     };
     match state.db.update_user(input) {
         Ok(user) => Json(user).into_response(),
@@ -2797,6 +2823,12 @@ mod web_assets {
     include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
 }
 
+/// The page holds the session key, so it may only run its own scripts, talk to this server and
+/// Hugging Face's model search, and never be framed. Mantine needs inline styles.
+const WEB_UI_CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; \
+     img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://huggingface.co; \
+     object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
 /// Serves the built React UI. Unknown paths fall back to `index.html` so client-side
 /// routes work; API-looking paths that matched nothing stay 404.
 async fn web_ui(uri: axum::http::Uri) -> Response {
@@ -2837,7 +2869,17 @@ async fn web_ui(uri: axum::http::Uri) -> Response {
     } else {
         "no-cache"
     };
-    ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache)], bytes).into_response()
+    (
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, cache),
+            (header::CONTENT_SECURITY_POLICY, WEB_UI_CSP),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 fn authorize(db: &Db, headers: &HeaderMap) -> Result<Option<AuthContext>, String> {
@@ -2898,6 +2940,30 @@ fn api_auth(db: &Db, headers: &HeaderMap) -> Result<AuthContext, Response> {
             "Missing or invalid API key.",
         )),
         Err(err) => Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, &err)),
+    }
+}
+
+/// Plain HTTP from another computer would show passwords, API keys and chats to anyone on the
+/// network: pages are sent to HTTPS, everything else is refused.
+async fn require_https(
+    ConnectInfo(conn): ConnectInfo<ConnInfo>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if conn.encrypted || conn.local {
+        return next.run(req).await;
+    }
+    let path = req.uri().path();
+    let is_page = req.method() == axum::http::Method::GET
+        && !["/web/", "/v1/", "/api/"].iter().any(|prefix| path.starts_with(prefix));
+    match req.headers().get(header::HOST).and_then(|host| host.to_str().ok()) {
+        Some(host) if is_page => {
+            axum::response::Redirect::temporary(&format!("https://{host}{path}")).into_response()
+        }
+        _ => api_error(
+            StatusCode::FORBIDDEN,
+            "LLMeter accepts only HTTPS from other computers. Use https:// instead of http://, and trust the LLMeter certificate on this device (see the README).",
+        ),
     }
 }
 
@@ -3111,5 +3177,91 @@ mod tests {
         assert_eq!(tail[3].1["index"], 1);
         assert_eq!(tail[3].1["content_block"]["type"], "tool_use");
         assert_eq!(tail[6].1["delta"]["stop_reason"], "tool_use");
+    }
+}
+
+#[cfg(test)]
+mod secure_connection_tests {
+    use super::*;
+    use axum::extract::connect_info::MockConnectInfo;
+
+    const SETUP: &str = r#"{"username":"admin","display_name":"Admin","password":"Str0ng!Passw0rd"}"#;
+
+    async fn setup(client: &reqwest::Client, base: &str) -> reqwest::Response {
+        client.post(format!("{base}/web/setup")).header("content-type", "application/json").body(SETUP).send().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn one_port_serves_trusted_https_and_local_http() {
+        let root = std::env::temp_dir().join(format!("llmeter-tls-{}-{}", std::process::id(), now_ts()));
+        let db = Db::new(root.join("test.sqlite"), root.join("store"));
+        db.init().unwrap();
+        // A free port, released for the server to take.
+        let port = std::net::TcpListener::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
+        let settings = json!({ "host": "0.0.0.0", "port": port, "allow_non_localhost": true, "require_api_key": true });
+        db.save_settings(serde_json::from_value(settings).unwrap()).unwrap();
+        let server = ServerManager::new();
+        let status = server.start(db.clone(), ModelRuntime::new(), root.join("sessions")).await.unwrap();
+        assert_eq!(status.state, "running", "{:?}", status.error);
+
+        // A client that never says anything must not hold up the others.
+        let _silent = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let https = format!("https://127.0.0.1:{port}");
+        let plain = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert!(plain.get(format!("{https}/web/setup-state")).send().await.is_err(), "unknown certificate is refused");
+
+        let ca = std::fs::read(crate::tls::ca_cert_path(&db.tls_dir())).unwrap();
+        let trusting = reqwest::Client::builder()
+            .no_proxy()
+            .add_root_certificate(reqwest::Certificate::from_pem(&ca).unwrap())
+            .build()
+            .unwrap();
+        assert_eq!(setup(&trusting, &https).await.status(), 200);
+        assert_eq!(plain.get(format!("http://127.0.0.1:{port}/web/setup-state")).send().await.unwrap().status(), 200);
+
+        // Other websites may preflight the public API, but not the web UI's routes.
+        for (path, allowed) in [("/v1/chat/completions", true), ("/web/login", false)] {
+            let reply = plain
+                .request(reqwest::Method::OPTIONS, format!("http://127.0.0.1:{port}{path}"))
+                .header("origin", "https://evil.example")
+                .header("access-control-request-method", "POST")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(reply.headers().contains_key("access-control-allow-origin"), allowed, "{path}");
+        }
+
+        // The same authority is used again after a restart, so devices keep trusting it.
+        Tls::load_or_create(&db.tls_dir()).unwrap();
+        assert_eq!(std::fs::read(crate::tls::ca_cert_path(&db.tls_dir())).unwrap(), ca);
+        #[cfg(unix)]
+        for file in [root.join("test.sqlite"), db.tls_dir().join("llmeter-ca-key.pem")] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600, "{}", file.display());
+        }
+        server.stop();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn other_computers_need_https() {
+        let app = Router::new()
+            .fallback(|| async { "reached" })
+            .layer(axum::middleware::from_fn(require_https));
+        let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+        for (local, encrypted, page, api) in [(true, false, 200, 200), (false, true, 200, 200), (false, false, 307, 403)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let app = app.clone().layer(MockConnectInfo(ConnInfo { local, encrypted }));
+            let task = tokio::spawn(async move { axum::serve(listener, app).await });
+            let reply = client.get(format!("http://{addr}/")).send().await.unwrap();
+            assert_eq!(reply.status(), page);
+            if page == 307 {
+                assert_eq!(reply.headers()["location"], format!("https://{addr}/"));
+            }
+            assert_eq!(client.post(format!("http://{addr}/web/login")).send().await.unwrap().status(), api);
+            assert_eq!(client.get(format!("http://{addr}/v1/models")).send().await.unwrap().status(), api);
+            task.abort();
+        }
     }
 }

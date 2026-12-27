@@ -19,6 +19,12 @@ export const windowLabel: string | null = isTauri
   ? ((window as any).__TAURI_INTERNALS__?.metadata?.currentWindow?.label ?? null)
   : null;
 
+/** Address to show for the API server: plain HTTP works on this computer only, others need HTTPS. */
+export function serverUrl(host: string, port: number): string {
+  if (['0.0.0.0', '::', '[::]'].includes(host)) return `http://localhost:${port}`;
+  return `${['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host) ? 'http' : 'https'}://${host}:${port}`;
+}
+
 type Args = Record<string, any> | undefined;
 type Unlisten = () => void;
 
@@ -49,8 +55,9 @@ async function request(method: 'GET' | 'POST', path: string, body?: unknown, sig
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
   if (!res.ok) {
-    // A rejected key means the session is gone; send the user back to the login screen.
-    if (res.status === 401 && key && !path.startsWith('/web/login')) {
+    // A rejected key means the session is gone; send the user back to the login screen. On the
+    // routes that check a password, 401 means that the password was wrong.
+    if (res.status === 401 && key && !['/web/login', '/web/change-password'].includes(path)) {
       writeKey(null);
       window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
     }
@@ -178,7 +185,6 @@ const webCommands: Record<string, (a: Args) => Promise<unknown>> = {
   update_user: a => post('/web/profile', {
     username: a?.input?.username,
     display_name: a?.input?.display_name,
-    password: a?.input?.password ?? null,
   }),
 
   read_chat_attachment: notInWeb('read_chat_attachment'),

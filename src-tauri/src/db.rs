@@ -50,6 +50,11 @@ impl Db {
         self.path.parent().unwrap_or_else(|| Path::new(".")).join("runtimes")
     }
 
+    /// This computer's certificate authority for HTTPS.
+    pub fn tls_dir(&self) -> PathBuf {
+        self.path.parent().unwrap_or_else(|| Path::new(".")).join("tls")
+    }
+
     fn connect(&self) -> Result<Connection, String> {
         Connection::open(&self.path).map_err(|err| err.to_string())
     }
@@ -60,6 +65,12 @@ impl Db {
         }
         fs::create_dir_all(&self.model_store_dir).map_err(|err| err.to_string())?;
         let conn = self.connect()?;
+        // Holds password hashes, chat logs and provider keys: only this account may read it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&self.path, fs::Permissions::from_mode(0o600)).map_err(|err| err.to_string())?;
+        }
         conn.execute_batch(
             "
             PRAGMA foreign_keys = ON;
@@ -296,6 +307,8 @@ impl Db {
             .optional()
             .map_err(|err| err.to_string())?;
         let Some((user_id, salt, stored_hash, enabled, must_change, temp_expires_at)) = row else {
+            // As slow as a real check, so the reply time does not reveal which names exist.
+            let _ = hash_password(&input.password);
             self.record_failure(ATTEMPT_LOGIN, &input.username, None)?;
             return Err("Invalid username or password.".into());
         };
@@ -355,20 +368,13 @@ impl Db {
         let conn = self.connect()?;
         if let Some(password) = input.password.filter(|value| !value.is_empty()) {
             validate_password_strength(&password)?;
-            let salt = String::new();
-            let password_hash = hash_password(&password)?;
-            conn.execute(
-                "UPDATE users SET username = ?1, display_name = ?2, role = ?3, enabled = ?4, password_salt = ?5, password_hash = ?6 WHERE id = ?7",
-                params![input.username, input.display_name, input.role, bool_i64(input.enabled), salt, password_hash, input.id],
-            )
-            .map_err(|err| err.to_string())?;
-        } else {
-            conn.execute(
-                "UPDATE users SET username = ?1, display_name = ?2, role = ?3, enabled = ?4 WHERE id = ?5",
-                params![input.username, input.display_name, input.role, bool_i64(input.enabled), input.id],
-            )
-            .map_err(|err| err.to_string())?;
+            self.set_password(&conn, input.id, &password)?;
         }
+        conn.execute(
+            "UPDATE users SET username = ?1, display_name = ?2, role = ?3, enabled = ?4 WHERE id = ?5",
+            params![input.username, input.display_name, input.role, bool_i64(input.enabled), input.id],
+        )
+        .map_err(|err| err.to_string())?;
         self.get_user(input.id)
     }
 
@@ -499,8 +505,9 @@ impl Db {
                 "SELECT users.id, users.role, api_keys.key_prefix
                  FROM api_keys
                  JOIN users ON users.id = api_keys.user_id
-                 WHERE api_keys.secret_hash = ?1 AND api_keys.enabled = 1 AND users.enabled = 1",
-                params![secret_hash],
+                 WHERE api_keys.secret_hash = ?1 AND api_keys.enabled = 1 AND users.enabled = 1
+                 AND (api_keys.label != ?2 OR api_keys.created_at > ?3)",
+                params![secret_hash, WEB_SESSION_LABEL, now_ts() - WEB_SESSION_TTL_SECS],
                 |row| {
                     Ok(AuthContext {
                         user_id: row.get(0)?,
@@ -1524,6 +1531,8 @@ pub const LOCKOUT_SECS: i64 = 15 * 60;
 pub const TEMP_PASSWORD_TTL_SECS: i64 = 24 * 60 * 60;
 /// Label of the API key a browser sign-in creates (one per user).
 pub const WEB_SESSION_LABEL: &str = "Web session";
+/// A browser has to sign in again after this long.
+pub const WEB_SESSION_TTL_SECS: i64 = 30 * 24 * 60 * 60;
 
 /// Where a password or recovery action came from, for the audit log.
 pub const SOURCE_DESKTOP: &str = "desktop";
@@ -2400,6 +2409,23 @@ mod password_recovery_tests {
 
         let events: Vec<String> = db.list_auth_events(10).unwrap().into_iter().map(|e| e.event).collect();
         assert_eq!(events, vec!["temporary_password_replaced", "temporary_password_issued"]);
+    }
+
+    #[test]
+    fn web_sessions_expire_and_end_when_an_admin_sets_the_password() {
+        let (db, _, bob) = fresh_db("session");
+        let session = db.create_api_key(bob, WEB_SESSION_LABEL.into()).unwrap();
+        let personal = db.create_api_key(bob, "Laptop".into()).unwrap();
+        assert!(db.resolve_api_key(&session.secret).unwrap().is_some());
+        db.connect().unwrap().execute("UPDATE api_keys SET created_at = created_at - ?1", params![WEB_SESSION_TTL_SECS]).unwrap();
+        assert!(db.resolve_api_key(&session.secret).unwrap().is_none());
+        assert!(db.resolve_api_key(&personal.secret).unwrap().is_some(), "API keys do not expire");
+
+        let session = db.create_api_key(bob, WEB_SESSION_LABEL.into()).unwrap();
+        let user = db.get_user(bob).unwrap();
+        db.update_user(UpdateUserRequest { id: bob, username: "bobby".into(), display_name: user.display_name, role: user.role, enabled: true, password: Some(NEW_PW.into()) }).unwrap();
+        assert!(db.resolve_api_key(&session.secret).unwrap().is_none());
+        assert!(login(&db, "bobby", NEW_PW).is_ok());
     }
 
     #[test]

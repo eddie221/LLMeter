@@ -55,10 +55,6 @@ pub struct TraySnapshot {
     pub queue: Vec<QueueModelSummary>,
 }
 
-fn is_loopback(host: &str) -> bool {
-    matches!(host.trim(), "127.0.0.1" | "localhost" | "::1" | "[::1]")
-}
-
 fn tray_model(db: &crate::db::Db, status: LoadedModelStatus) -> Option<TrayModel> {
     if !status.loaded && !status.loading && status.error.is_none() {
         return None;
@@ -99,7 +95,7 @@ pub async fn tray_snapshot(state: State<'_, AppState>) -> Result<TraySnapshot, S
     }
     let server = TrayServer {
         status,
-        remote_access: !is_loopback(&settings.host),
+        remote_access: !crate::tls::is_loopback_host(&settings.host),
         require_api_key: settings.require_api_key,
         max_concurrency: settings.concurrency(),
         max_queue_length: Some(settings.max_queue_length.unwrap_or(crate::types::DEFAULT_MAX_QUEUE_LENGTH)).filter(|n| *n > 0),

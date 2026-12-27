@@ -155,7 +155,7 @@ Verify:
 - [x] Serve a browser-viewable dark dashboard from the local API server at `/`.
 - [x] Start the web dashboard at first setup or login and require authenticated dashboard data endpoints.
 - [x] Add web endpoints for dashboard summary and recent logs.
-- [ ] Add HTTPS/reverse-proxy documentation before recommending public internet exposure.
+- [x] Add HTTPS/reverse-proxy documentation before recommending public internet exposure.
 
 ## Model Residency
 

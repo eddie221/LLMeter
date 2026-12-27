@@ -319,8 +319,8 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 if process_running(pid) {
                     let settings = db.get_settings()?;
                     println!(
-                        "server already running (pid={pid}) → http://{}:{}",
-                        settings.host, settings.port
+                        "server already running (pid={pid}) → {}",
+                        crate::tls::base_url(&settings.host, settings.port)
                     );
                     return Ok(());
                 }
@@ -378,9 +378,15 @@ fn dispatch(args: &[String]) -> Result<(), String> {
 
             let settings = db.get_settings()?;
             println!(
-                "server started (pid={pid}) → http://{}:{}",
-                settings.host, settings.port
+                "server started (pid={pid}) → {}",
+                crate::tls::base_url(&settings.host, settings.port)
             );
+            if !crate::tls::is_loopback_host(&settings.host) {
+                println!(
+                    "other computers must use https and trust {}",
+                    crate::tls::ca_cert_path(&db.tls_dir()).display()
+                );
+            }
             Ok(())
         }
 
@@ -431,8 +437,8 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             match read_pid(&pid_path) {
                 Some(pid) if process_running(pid) => {
                     println!(
-                        "running  pid={}  http://{}:{}",
-                        pid, settings.host, settings.port
+                        "running  pid={pid}  {}",
+                        crate::tls::base_url(&settings.host, settings.port)
                     );
                 }
                 Some(pid) => {

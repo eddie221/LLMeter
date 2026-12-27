@@ -12,6 +12,12 @@
 
 ## Unreleased
 
+- **Connections from other computers are now encrypted.** The server speaks HTTPS on its usual port and refuses plain HTTP from other computers; this computer can keep using `http://localhost`. Other devices trust `<app-data>/tls/llmeter-ca.pem` once (see the README). Clients on other computers that used `http://` have to switch to `https://`.
+  - The first admin account can only be created on the computer that runs LLMeter.
+  - Changing your password in Profile asks for the current one. A changed password ends the user's web session, also when an admin sets it. Web sessions end after 30 days.
+  - Other websites can no longer call the web UI's routes, and the web UI has a Content-Security-Policy.
+  - The database file is readable by its owner only, and a sign-in with an unknown username takes as long as a wrong password.
+  - Fixed saving Profile in the desktop app, which left out the role the command needs.
 - LLMeter now checks at startup that what its models run on is installed, and installs what is missing (desktop app and daemon):
   - **llama-server:** one that is installed but does not run is skipped. Without a working one, the official llama.cpp build b13368 (v1.2.0) is downloaded to `<app-data>/runtimes` and checked by SHA-256, on macOS (Apple Silicon), Linux and Windows. This replaces the copy bundled with the app, which macOS killed for its invalid signature and which the app never found because of its folder name. `npm run bundle:llama` is gone.
   - **Python for MLX:** when no Python 3.11 to 3.13 is installed, Python 3.13 is downloaded to the same folder. A missing Git is reported with the fix.

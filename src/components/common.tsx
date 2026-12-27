@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { Bi } from './Bi';
 import type React from 'react';
 import { shownNumberOptions } from '../constants';
-import { invoke, isWeb } from '../lib/backend';
+import { invoke, isWeb, serverUrl } from '../lib/backend';
 import type { TableFilterControl } from '../hooks/useTableState';
 
 function TablePager({ page, totalPages, onPageChange }: { page: number; totalPages: number; onPageChange: (page: number) => void }) {
@@ -197,7 +197,7 @@ export function ApiKeyCreatedModal({ secret, label, owner, onClose }: { secret: 
     if (!secret) return;
     if (isWeb) { setBaseUrl(window.location.origin); return; }
     invoke<{ host: string; port: number }>('get_public_server_status')
-      .then((status) => setBaseUrl(`http://${status.host}:${status.port}`))
+      .then((status) => setBaseUrl(serverUrl(status.host, status.port)))
       .catch(() => setBaseUrl(null));
   }, [secret]);
   const shortKey = secret && secret.length > 16 ? `${secret.slice(0, 8)}…${secret.slice(-4)}` : '<key>';
