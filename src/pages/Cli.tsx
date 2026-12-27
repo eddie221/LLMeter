@@ -124,7 +124,7 @@ const CLI_GROUPS: CliGroup[] = [
         options: [
           { flag: '--name <n>', description: 'Model name (use instead of --id)' },
           { flag: '--id <id>', description: 'Model ID' },
-          { flag: '--ctx <n>', description: 'Context window size in tokens' },
+          { flag: '--ctx <n>', description: 'Context window size in tokens (GGUF and MLX)' },
           { flag: '--threads <n>', description: 'CPU threads to use for inference' },
           { flag: '--temperature <f>', description: 'Sampling temperature (e.g. 0.8)' },
           { flag: '--top-p <f>', description: 'Top-p nucleus sampling (e.g. 0.95)' },
@@ -133,7 +133,8 @@ const CLI_GROUPS: CliGroup[] = [
           { flag: '--repeat-penalty <f>', description: 'Repetition penalty (e.g. 1.1)' },
           { flag: '--presence-penalty <f>', description: 'Presence penalty (e.g. 0.0)' },
           { flag: '--max-tokens <n>', description: 'Maximum response tokens (enables length limit)' },
-          { flag: '--context-overflow <s>', description: 'How to handle context overflow: truncate_middle (default) | truncate_start | error' },
+          { flag: '--compact <percent>', description: 'Summarize older messages when a chat fills this much of the context (30-90, default off)' },
+          { flag: '--context-overflow <s>', description: 'Accepted for old scripts; has no effect. Use --compact' },
           { flag: '--stop <s>', description: 'Comma-separated stop strings (e.g. --stop "</s>,<|end|>")' },
           { flag: '--embeddings', description: 'Enable embeddings mode — exposes /v1/embeddings for this model' },
           { flag: '--pooling <s>', description: 'Embedding pooling strategy: none | mean | cls | last | rank' },

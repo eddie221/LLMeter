@@ -113,6 +113,7 @@ pub struct ModelRuntime {
     /// Turns true once, when the app quits: stops loads in progress and refuses new ones.
     shutdown: Arc<tokio::sync::watch::Sender<bool>>,
     pub client: reqwest::Client,
+    pub compactor: crate::compact::Compactor,
 }
 
 impl Default for ModelRuntime {
@@ -130,6 +131,7 @@ impl Default for ModelRuntime {
             tasks: Arc::new(std::sync::Mutex::new(TaskRegistry::default())),
             shutdown: Arc::new(tokio::sync::watch::channel(false).0),
             client: reqwest::Client::new(),
+            compactor: Default::default(),
         }
     }
 }
@@ -512,6 +514,18 @@ impl ModelRuntime {
         crate::runtime_backend::prepare_payload(loaded.backend, payload, loaded.load_settings.as_ref(), loaded.reasoning.as_ref())
     }
 
+    /// The context window of a loaded model and what to do as a chat fills it.
+    pub async fn context_policy(&self, model_name: &str) -> Option<crate::compact::ContextPolicy> {
+        let inner = self.inner.lock().await;
+        let loaded = inner.get(model_name)?;
+        let window = loaded.info.context_length.or(loaded.context_length)?;
+        Some(crate::compact::ContextPolicy {
+            window,
+            percent: loaded.load_settings.as_ref().and_then(|s| s.compact_percent),
+            enforce: loaded.backend == RuntimeBackend::Mlx && loaded.model.context_length_max != Some(window),
+        })
+    }
+
     /// What `/v1/models` reports about each loaded model, by runtime name.
     pub async fn model_infos(&self) -> HashMap<String, ModelInfo> {
         self.inner.lock().await.iter().map(|(name, m)| (name.clone(), m.info.clone())).collect()
@@ -600,7 +614,11 @@ impl ModelRuntime {
             RuntimeBackend::for_format(&model.format)?
         };
         let effective_context_length = if backend == RuntimeBackend::Mlx {
-            model.context_length_max.or(context_length)
+            // mlx-lm has no limit of its own, so a lower one is applied by `compact.rs`.
+            match (context_length, model.context_length_max) {
+                (Some(chosen), Some(max)) => Some(chosen.min(max)),
+                (chosen, max) => chosen.or(max),
+            }
         } else if backend == RuntimeBackend::MlxEmbeddings {
             let max = crate::runtime_backend::MLX_EMBEDDINGS_MAX_TOKENS;
             Some(model.context_length_max.map_or(max, |n| n.min(max)))
@@ -608,6 +626,7 @@ impl ModelRuntime {
             context_length
         };
         let mut load_settings = load_settings;
+        crate::compact::validate_percent(load_settings.as_ref().and_then(|s| s.compact_percent))?;
         let mut settings = db.get_settings()?;
         if backend == RuntimeBackend::MlxEmbeddings {
             if let Some(s) = load_settings.as_mut() {
@@ -835,6 +854,7 @@ impl ModelRuntime {
         let slots = if backend != RuntimeBackend::LlamaCpp { 1 } else { settings.concurrency() };
         self.gates.lock().await.insert(runtime_name.clone(), Arc::new(Semaphore::new(slots)));
         self.last_used.lock().await.insert(runtime_name.clone(), std::time::Instant::now());
+        self.compactor.forget(&runtime_name);
         let mut inner = self.inner.lock().await;
         inner.insert(
             runtime_name.clone(),

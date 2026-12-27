@@ -1,6 +1,7 @@
 mod auth;
 mod chat_service;
 mod child_guard;
+mod compact;
 pub mod cli;
 mod db;
 mod hardware;
@@ -1844,6 +1845,22 @@ async fn get_hardware_profile() -> Result<hardware::HardwareProfile, String> {
     tauri::async_runtime::spawn_blocking(hardware::detect).await.map_err(|err| err.to_string())
 }
 
+/// What describes an imported model's structure: `config.json` of an MLX folder, or the first
+/// `max_bytes` of a GGUF file (its header). The load settings estimate from it how much context
+/// fits in memory.
+#[tauri::command]
+fn read_model_header(state: State<'_, AppState>, model_id: i64, max_bytes: u64) -> Result<tauri::ipc::Response, String> {
+    use std::io::Read;
+    let model = state.db.get_model_by_id(model_id)?.ok_or("Model not found.")?;
+    let path = std::path::Path::new(&model.path);
+    let file = if path.is_dir() { path.join("config.json") } else { path.to_path_buf() };
+    let mut bytes = Vec::new();
+    std::fs::File::open(&file)
+        .and_then(|f| f.take(max_bytes.min(16 * 1024 * 1024)).read_to_end(&mut bytes))
+        .map_err(|e| format!("Could not read {}: {e}", file.display()))?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 #[tauri::command]
 fn get_speed_calibration(state: State<'_, AppState>) -> Result<Vec<SpeedSample>, String> {
     state.db.speed_calibration()
@@ -2031,6 +2048,7 @@ pub fn run() {
             chat,
             get_system_memory,
             get_hardware_profile,
+            read_model_header,
             get_speed_calibration,
             cancel_download,
             cancel_chat,

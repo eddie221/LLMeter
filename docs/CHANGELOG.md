@@ -12,6 +12,11 @@
 
 ## Unreleased
 
+- The Load Model dialog and Load Settings show how long a context fits in this computer's memory next to the model's own limit, for GGUF and MLX, and warn when the chosen length is longer. The estimate follows the KV cache and prompt cache options.
+  - **MLX models now have a Context Length.** It starts at what fits instead of the model's full limit, and LLMeter refuses longer prompts with `prompt is too long`, where mlx-lm would run out of memory. The length is remembered per model.
+  - **Compact long conversations** (off by default): when a conversation fills the chosen share of the context (30-90%), the model summarizes the older messages and continues from the summary. Works in Chat and for all API routes, on both engines. The summary request appears in Logs with `(compact)`. CLI: `llmeter model load --compact <percent>`.
+  - Fixed the memory estimate of MLX models with linear attention (Qwen3.5, Qwen3.8, Qwen4): those layers were counted as if their cache grew with the context, so the Import page said less fits than really does.
+  - Removed the Context Overflow setting from the screens: it never had an effect.
 - Added memory options to the Load Model dialog and Load Settings, now grouped as Save memory, Speed, and GPU and system RAM. They are remembered per model and also work in `llmeter model load`. An option the installed engine lacks stops the load with a message instead of being ignored.
   - **MLX** (had none before): KV cache quantization (`--kv-bits`), prompt caches kept (`--prompt-cache-size`), prompt cache limit (`--prompt-cache-bytes`) and prompt batch size (`--prefill-step-size`). mlx-lm cannot quantize the cache of models with sliding-window attention, such as Gemma; loading one with it on fails with a message that says so.
   - **GGUF:** context checkpoints, prompt batch size (`--ubatch-size`), sleep when idle (frees the memory, the next request reloads the model), weight loading (`--load-mode`), reading per-layer embeddings from disk (`--lazy-mode`), the draft model's KV cache type, GPU layers, MoE layers in system RAM and KV cache in system RAM.

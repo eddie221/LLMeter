@@ -16,6 +16,7 @@ LLMeter is a Tauri desktop app with a React + TypeScript frontend and a Rust bac
 - `src-tauri/src/db.rs` manages SQLite migrations and CRUD operations.
 - `src-tauri/src/server.rs` runs the OpenAI-compatible HTTP server with API-key authentication.
 - `src-tauri/src/model_runtime.rs` keeps one selected model resident through `llama-server`; `src-tauri/src/inference.rs` proxies chat requests to that loaded model.
+- `src-tauri/src/compact.rs` summarizes the older messages of a long conversation before they reach the model (setting: Compact long conversations) and applies the context length chosen for MLX models.
 - `src-tauri/src/skills.rs` parses skills: Claude-style `SKILL.md` text (front matter `name`, `description`, then instructions), stored in the `skills` table. Admins edit them on the Skills page (desktop); everyone can turn them on in Chat, which adds them to the system prompt.
 - `src-tauri/src/auth.rs` centralizes key generation, hashing, timestamps, and approximate token counting. Passwords are stored as Argon2id PHC strings; accounts that still have the old salted SHA-256 hash are re-hashed with Argon2id the next time they sign in.
 

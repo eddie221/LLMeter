@@ -631,7 +631,9 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let n_gpu_layers = a.flag_u32("gpu-layers");
             let n_cpu_moe = a.flag_u32("cpu-moe");
             let kv_on_cpu = a.flags.contains_key("kv-on-cpu");
+            let compact_percent = a.flag_u32("compact");
             let has_memory = kv_bits.is_some()
+                || compact_percent.is_some()
                 || prompt_cache_count.is_some()
                 || prompt_batch_size.is_some()
                 || load_mode.is_some()
@@ -706,6 +708,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                     n_gpu_layers,
                     n_cpu_moe,
                     kv_on_cpu,
+                    compact_percent,
                 })
             } else {
                 None
@@ -1042,7 +1045,8 @@ fn print_help() {
     println!("  model load                   Load a model into the running server");
     println!("    --name <n>                   Model name (use instead of --id)");
     println!("    --id   <id>                  Model ID");
-    println!("    --ctx <n>                    Context window size (tokens)");
+    println!("    --ctx <n>                    Context window size (tokens), GGUF and MLX");
+    println!("    --compact <percent>          Summarize older messages when a chat fills this much of the context (30-90)");
     println!("    --threads <n>                CPU threads to use");
     println!("    --temperature <f>            Sampling temperature       (e.g. 0.8)");
     println!("    --top-p <f>                  Top-p nucleus sampling     (e.g. 0.95)");
@@ -1051,7 +1055,7 @@ fn print_help() {
     println!("    --repeat-penalty <f>         Repetition penalty         (e.g. 1.1)");
     println!("    --presence-penalty <f>       Presence penalty           (e.g. 0.0)");
     println!("    --max-tokens <n>             Max response tokens");
-    println!("    --context-overflow <s>       truncate_middle | truncate_start | error");
+    println!("    --context-overflow <s>       Accepted for old scripts; has no effect (use --compact)");
     println!("    --stop <s>                   Comma-separated stop strings");
     println!("    --embeddings                 Enable embeddings mode (/v1/embeddings)");
     println!("    --pooling <s>                Pooling: none | mean | cls | last | rank");
