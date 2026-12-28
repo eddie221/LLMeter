@@ -113,6 +113,7 @@ pub struct ModelRuntime {
     shutdown: Arc<tokio::sync::watch::Sender<bool>>,
     pub client: reqwest::Client,
     pub compactor: crate::compact::Compactor,
+    pub recent_requests: Arc<crate::limits::RecentRequests>,
 }
 
 impl Default for ModelRuntime {
@@ -131,6 +132,7 @@ impl Default for ModelRuntime {
             shutdown: Arc::new(tokio::sync::watch::channel(false).0),
             client: reqwest::Client::new(),
             compactor: Default::default(),
+            recent_requests: Default::default(),
         }
     }
 }

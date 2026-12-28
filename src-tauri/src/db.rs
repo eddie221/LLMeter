@@ -2,6 +2,7 @@ use crate::auth::{
     generate_recovery_code, generate_secret, generate_temporary_password, hash_password, hash_secret,
     normalize_recovery_code, now_ts, verify_password, PasswordCheck, RECOVERY_CODE_COUNT,
 };
+use crate::model_runtime::TaskOwner;
 use crate::types::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{BTreeMap, HashMap};
@@ -55,7 +56,12 @@ impl Db {
         self.path.parent().unwrap_or_else(|| Path::new(".")).join("tls")
     }
 
-    fn connect(&self) -> Result<Connection, String> {
+    /// The folder that holds the database and everything else LLMeter stores.
+    pub fn data_dir(&self) -> &Path {
+        self.path.parent().unwrap_or_else(|| Path::new("."))
+    }
+
+    pub(crate) fn connect(&self) -> Result<Connection, String> {
         Connection::open(&self.path).map_err(|err| err.to_string())
     }
 
@@ -173,6 +179,7 @@ impl Db {
         .map_err(|err| err.to_string())?;
         let _ = conn.execute_batch("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;");
         let _ = conn.execute_batch("ALTER TABLE users ADD COLUMN temp_password_expires_at INTEGER;");
+        let _ = conn.execute_batch("ALTER TABLE users ADD COLUMN deleted_at INTEGER;");
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS recovery_codes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -210,6 +217,24 @@ impl Db {
             );",
         )
         .map_err(|err| err.to_string())?;
+        // The index holds every column the usage sums read, so that checking a limit does not
+        // have to read the logged prompts.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS usage_limits (
+                scope TEXT NOT NULL CHECK(scope IN ('user', 'key')),
+                target_id INTEGER NOT NULL,
+                requests_per_minute INTEGER,
+                tokens_per_day INTEGER,
+                tokens_per_month INTEGER,
+                PRIMARY KEY (scope, target_id)
+            );
+            DROP INDEX IF EXISTS idx_request_logs_usage;
+            CREATE INDEX IF NOT EXISTS idx_request_logs_cost
+                ON request_logs(user_id, created_at, api_key_prefix, status_code, model, input_tokens, output_tokens);",
+        )
+        .map_err(|err| err.to_string())?;
+        let _ = conn.execute_batch("ALTER TABLE usage_limits ADD COLUMN cost_per_day REAL;");
+        let _ = conn.execute_batch("ALTER TABLE usage_limits ADD COLUMN cost_per_month REAL;");
         let _ = conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS user_provider_keys (
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -338,6 +363,7 @@ impl Db {
         self.get_user(user_id)
     }
 
+    /// Every account, deleted ones included (`UserAccount::deleted`): usage views need their names.
     pub fn list_users(&self) -> Result<Vec<UserAccount>, String> {
         let conn = self.connect()?;
         let mut stmt = conn
@@ -366,6 +392,9 @@ impl Db {
     pub fn update_user(&self, input: UpdateUserRequest) -> Result<UserAccount, String> {
         validate_role(&input.role)?;
         let conn = self.connect()?;
+        if self.get_user(input.id)?.deleted {
+            return Err("This user was deleted.".into());
+        }
         if let Some(password) = input.password.filter(|value| !value.is_empty()) {
             validate_password_strength(&password)?;
             self.set_password(&conn, input.id, &password)?;
@@ -378,20 +407,30 @@ impl Db {
         self.get_user(input.id)
     }
 
+    /// Ends an account but keeps its usage and request logs, so past totals and costs stay the
+    /// same. The username becomes free for a new account.
     pub fn delete_user(&self, user_id: i64) -> Result<(), String> {
         let mut conn = self.connect()?;
         let tx = conn.transaction().map_err(|err| err.to_string())?;
+        tx.execute(
+            "DELETE FROM usage_limits WHERE (scope = 'user' AND target_id = ?1)
+                OR (scope = 'key' AND target_id IN (SELECT id FROM api_keys WHERE user_id = ?1))",
+            params![user_id],
+        )
+        .map_err(|err| err.to_string())?;
         tx.execute("DELETE FROM api_keys WHERE user_id = ?1", params![user_id])
             .map_err(|err| err.to_string())?;
         tx.execute("DELETE FROM recovery_codes WHERE user_id = ?1", params![user_id])
             .map_err(|err| err.to_string())?;
+        tx.execute("DELETE FROM user_provider_keys WHERE user_id = ?1", params![user_id])
+            .map_err(|err| err.to_string())?;
         tx.execute(
-            "DELETE FROM request_logs WHERE user_id = ?1",
-            params![user_id],
+            "UPDATE users SET username = username || ' (deleted ' || id || ')', display_name = display_name || ' (deleted)',
+                    password_salt = '', password_hash = '', enabled = 0, deleted_at = ?2
+             WHERE id = ?1 AND id > 0 AND deleted_at IS NULL",
+            params![user_id, now_ts()],
         )
         .map_err(|err| err.to_string())?;
-        tx.execute("DELETE FROM users WHERE id = ?1", params![user_id])
-            .map_err(|err| err.to_string())?;
         tx.commit().map_err(|err| err.to_string())?;
         Ok(())
     }
@@ -460,10 +499,121 @@ impl Db {
     }
 
     pub fn delete_api_key(&self, key_id: i64) -> Result<(), String> {
-        self.connect()?
-            .execute("DELETE FROM api_keys WHERE id = ?1", params![key_id])
+        let conn = self.connect()?;
+        conn.execute("DELETE FROM api_keys WHERE id = ?1", params![key_id])
+            .map_err(|err| err.to_string())?;
+        conn.execute("DELETE FROM usage_limits WHERE scope = 'key' AND target_id = ?1", params![key_id])
             .map_err(|err| err.to_string())?;
         Ok(())
+    }
+
+    /// Every usage limit with what is used so far, or only those a request of `owner` has to
+    /// respect. Days and months are the ones of this computer's time zone.
+    pub fn usage_limits(&self, owner: Option<&TaskOwner>) -> Result<Vec<UsageLimit>, String> {
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare("SELECT scope, target_id, requests_per_minute, tokens_per_day, tokens_per_month, cost_per_day, cost_per_month FROM usage_limits")
+            .map_err(|err| err.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                let values = LimitValues {
+                    requests_per_minute: row.get(2)?,
+                    tokens_per_day: row.get(3)?,
+                    tokens_per_month: row.get(4)?,
+                    cost_per_day: row.get(5)?,
+                    cost_per_month: row.get(6)?,
+                };
+                Ok(((row.get::<_, String>(0)?, row.get::<_, i64>(1)?), values))
+            })
+            .map_err(|err| err.to_string())?;
+        let set: HashMap<_, _> = collect_rows(rows)?.into_iter().collect();
+        if set.is_empty() {
+            return Ok(Vec::new());
+        }
+        let everyone = set.get(&("user".to_string(), EVERY_USER)).cloned().unwrap_or_default();
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT 'key', id, user_id, key_prefix FROM api_keys WHERE ?1 IS NULL OR (user_id = ?1 AND key_prefix = ?2)
+                 UNION ALL
+                 SELECT 'user', id, id, NULL FROM users WHERE deleted_at IS NULL AND (?1 IS NULL OR id = ?1)
+                 ORDER BY 1, 2",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = stmt
+            .query_map(params![owner.map(|o| o.user_id), owner.map(|o| &o.source)], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, Option<String>>(3)?))
+            })
+            .map_err(|err| err.to_string())?;
+        let targets = collect_rows(rows)?;
+
+        let prices = model_prices(&conn)?;
+        let mut usage = conn
+            .prepare(&format!(
+                "SELECT COALESCE(model, 'unknown'), created_at >= CAST(strftime('%s', 'now', 'localtime', 'start of day', 'utc') AS INTEGER) AS today,
+                        SUM(input_tokens), SUM(output_tokens)
+                 FROM request_logs
+                 WHERE user_id = ?1 AND (?2 IS NULL OR api_key_prefix = ?2)
+                   AND created_at >= CAST(strftime('%s', 'now', 'localtime', 'start of month', 'utc') AS INTEGER)
+                   AND {BILLABLE}
+                 GROUP BY 1, 2"
+            ))
+            .map_err(|err| err.to_string())?;
+        let mut limits = Vec::new();
+        if owner.is_none() && everyone != LimitValues::default() {
+            limits.push(UsageLimit { scope: "user".into(), target_id: EVERY_USER, values: everyone.clone(), own: everyone.clone(), tokens_today: 0, tokens_this_month: 0, cost_today: 0.0, cost_this_month: 0.0 });
+        }
+        for (scope, target_id, user_id, prefix) in targets {
+            let own = set.get(&(scope.clone(), target_id)).cloned().unwrap_or_default();
+            let base = if scope == "user" { everyone.clone() } else { LimitValues::default() };
+            let values = LimitValues {
+                requests_per_minute: own.requests_per_minute.or(base.requests_per_minute).filter(|n| *n > 0),
+                tokens_per_day: own.tokens_per_day.or(base.tokens_per_day).filter(|n| *n > 0),
+                tokens_per_month: own.tokens_per_month.or(base.tokens_per_month).filter(|n| *n > 0),
+                cost_per_day: own.cost_per_day.or(base.cost_per_day).filter(|n| *n > 0.0),
+                cost_per_month: own.cost_per_month.or(base.cost_per_month).filter(|n| *n > 0.0),
+            };
+            if own == LimitValues::default() && values == LimitValues::default() {
+                continue;
+            }
+            let mut limit = UsageLimit { scope, target_id, values, own, tokens_today: 0, tokens_this_month: 0, cost_today: 0.0, cost_this_month: 0.0 };
+            let rows = usage
+                .query_map(params![user_id, prefix], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?)))
+                .map_err(|err| err.to_string())?;
+            for (model, today, input, output) in collect_rows(rows)? {
+                let cost = prices.get(price_key(&model)).map_or((0.0, 0.0), |price| price.cost(input, output));
+                limit.tokens_this_month += input + output;
+                limit.cost_this_month += cost.0 + cost.1;
+                if today {
+                    limit.tokens_today += input + output;
+                    limit.cost_today += cost.0 + cost.1;
+                }
+            }
+            limits.push(limit);
+        }
+        Ok(limits)
+    }
+
+    pub fn set_usage_limit(&self, input: SetUsageLimitRequest) -> Result<(), String> {
+        let v = &input.values;
+        let counts = [v.requests_per_minute, v.tokens_per_day, v.tokens_per_month];
+        let costs = [v.cost_per_day, v.cost_per_month];
+        // Only a user has a default to switch off with 0.
+        let zero_allowed = input.scope == "user" && input.target_id != EVERY_USER;
+        if counts.iter().flatten().any(|n| *n < 0 || (*n == 0 && !zero_allowed)) || costs.iter().flatten().any(|n| !n.is_finite() || *n < 0.0 || (*n == 0.0 && !zero_allowed)) {
+            return Err("Limits must be more than 0. Leave a field empty for no limit.".into());
+        }
+        let conn = self.connect()?;
+        if input.values == LimitValues::default() {
+            conn.execute("DELETE FROM usage_limits WHERE scope = ?1 AND target_id = ?2", params![input.scope, input.target_id])
+        } else {
+            conn.execute(
+                "INSERT OR REPLACE INTO usage_limits (scope, target_id, requests_per_minute, tokens_per_day, tokens_per_month, cost_per_day, cost_per_month) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![input.scope, input.target_id, counts[0], counts[1], counts[2], costs[0], costs[1]],
+            )
+        }
+        .map(|_| ())
+        .map_err(|err| err.to_string())
     }
 
     /// Deletes all API keys with a specific label for a user (used to clean up web session keys).
@@ -1424,6 +1574,13 @@ struct ModelPrice {
     updated_at: i64,
 }
 
+impl ModelPrice {
+    /// US dollars for the input and for the output.
+    fn cost(&self, input_tokens: i64, output_tokens: i64) -> (f64, f64) {
+        (input_tokens as f64 * self.input_per_million / 1e6, output_tokens as f64 * self.output_per_million / 1e6)
+    }
+}
+
 struct BillableUsage {
     day: String,
     model: String,
@@ -1471,8 +1628,7 @@ fn summarize_cost(usage: &[BillableUsage], prices: &HashMap<String, ModelPrice>)
             *unpriced.entry(name).or_default() += row.input_tokens + row.output_tokens;
             continue;
         };
-        let input = row.input_tokens as f64 * price.input_per_million / 1e6;
-        let output = row.output_tokens as f64 * price.output_per_million / 1e6;
+        let (input, output) = price.cost(row.input_tokens, row.output_tokens);
         model.priced = true;
         model.input += input;
         model.output += output;
@@ -1505,7 +1661,7 @@ fn summarize_cost(usage: &[BillableUsage], prices: &HashMap<String, ModelPrice>)
     summary
 }
 
-const USER_COLUMNS: &str = "id, uid, username, display_name, role, enabled, created_at, must_change_password";
+const USER_COLUMNS: &str = "id, uid, username, display_name, role, enabled, created_at, must_change_password, deleted_at IS NOT NULL";
 
 fn user_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserAccount> {
     Ok(UserAccount {
@@ -1517,6 +1673,7 @@ fn user_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserAccount> {
         enabled: row.get::<_, i64>(5)? == 1,
         created_at: row.get(6)?,
         must_change_password: row.get::<_, i64>(7)? == 1,
+        deleted: row.get(8)?,
     })
 }
 
@@ -1546,7 +1703,7 @@ pub const SOURCE_CLI: &str = "cli";
 impl Db {
     fn find_user_id(&self, conn: &Connection, username: &str) -> Result<Option<i64>, String> {
         conn.query_row(
-            "SELECT id FROM users WHERE username = ?1 AND id > 0",
+            "SELECT id FROM users WHERE username = ?1 AND id > 0 AND deleted_at IS NULL",
             params![username],
             |row| row.get(0),
         )
@@ -1711,7 +1868,7 @@ impl Db {
         if user_id <= 0 {
             return Err("User not found.".into());
         }
-        let user = self.get_user(user_id).map_err(|_| "User not found.".to_string())?;
+        let user = self.get_user(user_id).ok().filter(|user| !user.deleted).ok_or("User not found.")?;
         let password = generate_temporary_password();
         let expires_at = now_ts() + TEMP_PASSWORD_TTL_SECS;
         let conn = self.connect()?;
@@ -2279,6 +2436,33 @@ mod usage_detail_tests {
             tokens_per_second: tps,
         })
         .unwrap();
+    }
+
+    #[test]
+    fn deleting_a_user_keeps_their_usage_and_frees_the_name() {
+        let dir = std::env::temp_dir().join(generate_secret("llmeter-delete-user-test"));
+        let db = Db::new(dir.join("test.db"), dir.join("models"));
+        db.init().unwrap();
+        let new_bob = || db.create_user(CreateUserRequest { username: "bob".into(), display_name: "Bob".into(), password: "Str0ng!Passw0rd".into(), role: "user".into() });
+        let bob = new_bob().unwrap().id;
+        let key = db.create_api_key(bob, "laptop".into()).unwrap().secret;
+        log(&db, bob, "alpha", "", (10, 5), 200, 1_000, None);
+        db.delete_user(bob).unwrap();
+
+        let usage = db.dashboard(1, "admin".into(), None, None, None, Some(bob), None).unwrap();
+        assert_eq!((usage.request_count, usage.input_tokens, usage.output_tokens), (1, 10, 5));
+        assert_eq!(db.list_logs(None, 1, "admin".into()).unwrap()[0].display_name.as_deref(), Some("Bob (deleted)"));
+        assert!(db.resolve_api_key(&key).unwrap().is_none());
+        assert!(db.login(LoginRequest { username: "bob".into(), password: "Str0ng!Passw0rd".into() }).is_err());
+        assert!(db.issue_temporary_password(bob, "admin", SOURCE_CLI).is_err());
+        let gone = db.get_user(bob).unwrap();
+        assert!(gone.deleted && !gone.enabled);
+        assert!(db.update_user(UpdateUserRequest { id: bob, username: "x".into(), display_name: "x".into(), role: "admin".into(), enabled: true, password: None }).is_err());
+        // The name can be used again, and deleted again.
+        let second = new_bob().unwrap().id;
+        assert_ne!(second, bob);
+        db.delete_user(second).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

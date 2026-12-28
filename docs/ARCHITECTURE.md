@@ -35,7 +35,9 @@ The Hugging Face browser estimates, before download, whether each version runs h
 
 ## Persistence
 
-SQLite is stored under the Tauri app data directory as `llmeter.sqlite`. First launch creates tables for users, API keys, models, request logs, and settings. No default admin is seeded; the first admin is created through setup.
+SQLite is stored under the Tauri app data directory as `llmeter.sqlite`. First launch creates tables for users, API keys, models, request logs, and settings. No default admin is seeded; the first admin is created through setup. Deleting a user keeps the `users` row (`deleted_at` set, renamed, password and keys removed) so that usage, costs and request logs keep their owner; `list_users` returns such rows with `deleted: true`.
+
+`backup.rs` writes a backup as one SQLite file: `VACUUM INTO` copies the database while it is in use, and the chat files go into a `backup_files` table. `restore` checks the file, saves the current data to `<app-data>/backups`, copies the backup over the live database with SQLite's backup API, runs `Db::init` (so backups of older versions get the new columns) and swaps the sessions folder. The app then restarts, because loaded models and signed-in users belong to the old data. Commands: `list_backups`, `create_backup`, `restore_backup` (desktop only) and `llmeter backup` in the CLI.
 
 ## API Surface
 
@@ -65,6 +67,13 @@ Each entry of `GET /v1/models` keeps OpenAI's `id`, `object`, `created` and `own
 ### Request queue limits
 
 Each loaded model runs `max_concurrency` requests at once; the rest wait in order. Settings → Runtime caps the wait: `max_queue_length` (default 32, 0 = no limit) refuses further requests with **429**, and `queue_timeout_secs` (default 600, 0 = no limit) fails a request that waited too long with **503**. Both apply to chat and embeddings.
+
+### Usage limits
+
+Admins can limit cost (US dollars) and tokens a day and a month, and requests a minute, for each user and each API key (`usage_limits` table; desktop only, `set_usage_limit`). Two targets with scope `user` are set in Settings: `EVERY_USER` (-1), the limits each user gets, and `ANONYMOUS_USER` (0), shared by all requests while no API key is required. Field by field, a user's own limit replaces the one of `EVERY_USER`; empty keeps it and 0 means no limit. API keys do not get the limits of `EVERY_USER` themselves, but their user's limits cover all their keys and app chats. `Db::usage_limits` returns the limits that apply and, in `own`, what was set.
+
+`limits::admit` checks them before a request joins the queue, in `run_chat_with` and the embeddings handler, so the API, the web chat and the desktop chat all go through it; a refused request is logged and answered with **429**. Usage is what `request_logs` holds that also counts for cost, read through the covering index `idx_request_logs_cost`; days and months follow this computer's time zone. Cost uses the current prices, so a price change also changes what was spent this month, and a model without a price adds nothing (Settings warns about those). Usage is counted when a request ends, so requests already running can go past a limit. Requests a minute are counted in memory.
+
 - `GET /` web UI (the same React app as the desktop app, embedded from `dist/` at build time)
 - `POST /web/chat` (streaming chat, Server-Sent Events: `delta`, `done`/`error`), `POST /web/chat/cancel`, `GET /web/settings`
 - `GET /web/skills` (signed-in users: skills for the Skills page and the Chat skills picker)

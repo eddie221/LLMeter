@@ -1,4 +1,5 @@
 mod auth;
+mod backup;
 mod chat_service;
 mod child_guard;
 mod compact;
@@ -7,6 +8,7 @@ mod db;
 mod download;
 mod hardware;
 mod inference;
+mod limits;
 mod llama_server;
 mod model_info;
 mod omlx;
@@ -1297,6 +1299,43 @@ fn get_app_storage_dirs(
     })
 }
 
+/// The folder the page asked for, or the default one.
+fn backup_dir(db: &Db, folder: Option<String>) -> PathBuf {
+    folder.filter(|folder| !folder.trim().is_empty()).map_or_else(|| backup::default_dir(db), PathBuf::from)
+}
+
+#[tauri::command]
+fn list_backups(state: State<'_, AppState>, folder: Option<String>, requester_role: String) -> Result<BackupList, String> {
+    require_admin(&requester_role)?;
+    Ok(BackupList {
+        default_folder: backup::default_dir(&state.db).to_string_lossy().into(),
+        backups: backup::list(&backup_dir(&state.db, folder))?,
+    })
+}
+
+#[tauri::command]
+#[tracing::instrument(skip_all, err)]
+async fn create_backup(state: State<'_, AppState>, folder: Option<String>, requester_role: String) -> Result<BackupRecord, String> {
+    require_admin(&requester_role)?;
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || backup::create(&db, &backup_dir(&db, folder))).await.map_err(|err| err.to_string())?
+}
+
+/// Replaces all data with a backup's and restarts the app.
+#[tauri::command]
+#[tracing::instrument(skip_all, err)]
+async fn restore_backup(app: tauri::AppHandle, state: State<'_, AppState>, path: String, requester_role: String) -> Result<(), String> {
+    require_admin(&requester_role)?;
+    if daemon_pid_running(&state.database_path) {
+        return Err("The background server is using this data. Run `llmeter server stop` first.".into());
+    }
+    let db = state.db.clone();
+    let saved = tokio::task::spawn_blocking(move || backup::restore(&db, Path::new(&path))).await.map_err(|err| err.to_string())??;
+    tracing::info!(replaced_data = %saved.path, "backup restored, restarting");
+    app.request_restart();
+    Ok(())
+}
+
 #[tauri::command]
 #[tracing::instrument(skip_all, fields(user_id))]
 fn list_chat_groups(
@@ -1723,6 +1762,19 @@ fn delete_api_key(state: State<'_, AppState>, key_id: i64) -> Result<(), String>
 }
 
 #[tauri::command]
+fn list_usage_limits(state: State<'_, AppState>, requester_role: String) -> Result<Vec<UsageLimit>, String> {
+    require_admin(&requester_role)?;
+    state.db.usage_limits(None)
+}
+
+#[tauri::command]
+#[tracing::instrument(skip_all, fields(scope = %input.scope, target_id = input.target_id), err)]
+fn set_usage_limit(state: State<'_, AppState>, input: SetUsageLimitRequest, requester_role: String) -> Result<(), String> {
+    require_admin(&requester_role)?;
+    state.db.set_usage_limit(input)
+}
+
+#[tauri::command]
 #[tracing::instrument(skip_all, fields(requester_user_id, search = ?search))]
 fn list_logs(
     state: State<'_, AppState>,
@@ -2037,6 +2089,9 @@ pub fn run() {
             download_mlx_model,
             get_model_store_dir,
             get_app_storage_dirs,
+            list_backups,
+            create_backup,
+            restore_backup,
             list_chat_groups,
             create_chat_group,
             delete_chat_group,
@@ -2064,6 +2119,8 @@ pub fn run() {
             list_api_keys,
             create_api_key,
             delete_api_key,
+            list_usage_limits,
+            set_usage_limit,
             list_logs,
             queue_status,
             dashboard,
@@ -2112,6 +2169,8 @@ pub fn run() {
                     }
                 }
                 // Cmd+Q (or programmatic exit) — kill child processes first.
+                // A restart cannot be held back; `Exit` below cleans up for it.
+                tauri::RunEvent::ExitRequested { code: Some(tauri::RESTART_EXIT_CODE), .. } => {}
                 tauri::RunEvent::ExitRequested { api, .. } => {
                     static CLEANING_UP: std::sync::atomic::AtomicBool =
                         std::sync::atomic::AtomicBool::new(false);

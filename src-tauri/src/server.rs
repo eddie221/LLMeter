@@ -1,7 +1,7 @@
 use crate::auth::{now_ts, token_estimate};
 use crate::db::{AuthContext, Db, SOURCE_WEB, WEB_SESSION_LABEL};
 use crate::inference::{
-    partial_output_tokens, thinking_delta,
+    PartialReply,
     run_chat, run_chat_with, ChatCompletionRequest, ChatCompletionResponse, ChatMessage,
     ChatMessageContent,
 };
@@ -1411,8 +1411,8 @@ async fn chat_completions(
                 api_key_prefix: auth.api_key_prefix,
                 endpoint: "/v1/chat/completions".into(),
                 model: Some(model),
-                input_text: result.input_text,
-                output_text: result.output_text,
+                input_text: result.input_text.clone(),
+                output_text: result.log_output(),
                 input_tokens: result.input_tokens,
                 output_tokens: result.output_tokens,
                 status_code: 200,
@@ -1494,10 +1494,10 @@ async fn sse_after_first(mut rx: tokio::sync::mpsc::UnboundedReceiver<StreamMsg>
         .into_response()
 }
 
-/// HTTP status for a failed chat request: 429 when the model's queue is full, 503 when the
+/// HTTP status for a failed chat request: 429 at a usage limit or a full queue, 503 when the
 /// request waited too long for a slot, 400 otherwise.
 fn chat_error_status(err: &str) -> StatusCode {
-    if err.starts_with(crate::model_runtime::QUEUE_FULL_ERROR) {
+    if err.starts_with(crate::model_runtime::QUEUE_FULL_ERROR) || err.starts_with(crate::limits::LIMIT_ERROR) {
         StatusCode::TOO_MANY_REQUESTS
     } else if err.starts_with(crate::model_runtime::QUEUE_TIMEOUT_ERROR) {
         StatusCode::SERVICE_UNAVAILABLE
@@ -1638,11 +1638,10 @@ async fn openai_stream(
         let model = request.model.clone();
         let owner = TaskOwner::new(auth.user_id, auth.api_key_prefix.clone(), ENDPOINT);
         let sent = std::sync::atomic::AtomicBool::new(false);
-        let partial = Mutex::new(String::new());
-        let thinking = Mutex::new(String::new());
+        let partial = Mutex::new(PartialReply::default());
         let chunk_tx = tx.clone();
         let on_chunk = |chunk: &serde_json::Value| {
-            thinking.lock().unwrap().push_str(thinking_delta(chunk));
+            partial.lock().unwrap().push(chunk);
             let usage_only = chunk["choices"].as_array().is_some_and(|c| c.is_empty());
             if usage_only && !include_usage {
                 return;
@@ -1656,9 +1655,8 @@ async fn openai_stream(
             sent.store(true, std::sync::atomic::Ordering::SeqCst);
             let _ = chunk_tx.send(StreamMsg::Data(sse_event(chunk)));
         };
-        let on_delta = |delta: &str| partial.lock().unwrap().push_str(delta);
         let outcome = tokio::select! {
-            result = run_chat_with(&state.db, &state.runtime, request, &owner, Some(&on_delta), Some(&on_chunk)) => Some(result),
+            result = run_chat_with(&state.db, &state.runtime, request, &owner, None, Some(&on_chunk)) => Some(result),
             _ = tx.closed() => None,
         };
         let sent = sent.load(std::sync::atomic::Ordering::SeqCst);
@@ -1675,7 +1673,7 @@ async fn openai_stream(
                     .push_log(ok_log_line(&result))
                     .await;
                 log_api_request_with_metrics(
-                    &state.db, &auth, ENDPOINT, &model, result.input_text, result.output_text,
+                    &state.db, &auth, ENDPOINT, &model, result.input_text.clone(), result.log_output(),
                     result.input_tokens, result.output_tokens, 200, None,
                     (result.cached_tokens, result.tokens_per_second),
                 );
@@ -1690,8 +1688,8 @@ async fn openai_stream(
                     let _ = tx.send(StreamMsg::Error(err.clone()));
                 }
                 state.runtime.push_log(format!("< {} ERROR  {}", chat_error_status(&err).as_u16(), truncate(&err, 160))).await;
-                let output = std::mem::take(&mut *partial.lock().unwrap());
-                let output_tokens = partial_output_tokens(&output, &thinking.lock().unwrap());
+                let partial = std::mem::take(&mut *partial.lock().unwrap());
+                let (output, output_tokens) = (partial.log_output(), partial.output_tokens());
                 log_api_request(
                     &state.db, &auth, ENDPOINT, &model, input_text.clone(), output,
                     token_estimate(&input_text), output_tokens, chat_error_status(&err).as_u16() as i64, Some(err),
@@ -1699,8 +1697,8 @@ async fn openai_stream(
             }
             None => {
                 state.runtime.push_log("< 499 client disconnected, generation stopped".into()).await;
-                let output = std::mem::take(&mut *partial.lock().unwrap());
-                let output_tokens = partial_output_tokens(&output, &thinking.lock().unwrap());
+                let partial = std::mem::take(&mut *partial.lock().unwrap());
+                let (output, output_tokens) = (partial.log_output(), partial.output_tokens());
                 log_api_request(
                     &state.db, &auth, ENDPOINT, &model, input_text.clone(), output,
                     token_estimate(&input_text), output_tokens, CLIENT_CLOSED_STATUS,
@@ -1821,7 +1819,12 @@ async fn embeddings(
         }
     };
 
-    let _slot = match state.runtime.acquire_slot(&model, &TaskOwner::new(auth.user_id, auth.api_key_prefix.clone(), "/v1/embeddings"), state.db.get_settings().map(|s| s.queue_limits()).unwrap_or_default()).await {
+    let owner = TaskOwner::new(auth.user_id, auth.api_key_prefix.clone(), "/v1/embeddings");
+    let slot = match crate::limits::admit(&state.db, &state.runtime, &owner) {
+        Ok(()) => state.runtime.acquire_slot(&model, &owner, state.db.get_settings().map(|s| s.queue_limits()).unwrap_or_default()).await,
+        Err(err) => Err(err),
+    };
+    let _slot = match slot {
         Ok(slot) => slot,
         Err(err) => {
             let status = chat_error_status(&err);
@@ -2076,7 +2079,7 @@ async fn anthropic_messages(
                 endpoint: "/v1/messages".into(),
                 model: Some(model.clone()),
                 input_text: result.input_text.clone(),
-                output_text: result.output_text.clone(),
+                output_text: result.log_output(),
                 input_tokens: result.input_tokens,
                 output_tokens: result.output_tokens,
                 status_code: 200,
@@ -2443,11 +2446,9 @@ async fn anthropic_stream(
         let owner = TaskOwner::new(auth.user_id, auth.api_key_prefix.clone(), ENDPOINT);
         let id = crate::auth::generate_secret("msg_");
         let text_open = AtomicBool::new(false);
-        let partial = Mutex::new(String::new());
-        let thinking = Mutex::new(String::new());
+        let partial = Mutex::new(PartialReply::default());
         let delta_tx = tx.clone();
         let on_delta = |delta: &str| {
-            partial.lock().unwrap().push_str(delta);
             let mut events = Vec::new();
             if !text_open.swap(true, Ordering::SeqCst) {
                 // The prompt size is only known at the end; message_delta repeats it.
@@ -2457,7 +2458,7 @@ async fn anthropic_stream(
             events.push(anthropic_text_delta(0, delta));
             let _ = delta_tx.send(StreamMsg::Data(anthropic_sse(&events)));
         };
-        let on_chunk = |chunk: &serde_json::Value| thinking.lock().unwrap().push_str(thinking_delta(chunk));
+        let on_chunk = |chunk: &serde_json::Value| partial.lock().unwrap().push(chunk);
         let outcome = tokio::select! {
             result = run_chat_with(&state.db, &state.runtime, request, &owner, Some(&on_delta), Some(&on_chunk)) => Some(result),
             _ = tx.closed() => None,
@@ -2489,7 +2490,7 @@ async fn anthropic_stream(
                     .push_log(ok_log_line(&result))
                     .await;
                 log_api_request_with_metrics(
-                    &state.db, &auth, ENDPOINT, &model, result.input_text, result.output_text,
+                    &state.db, &auth, ENDPOINT, &model, result.input_text.clone(), result.log_output(),
                     result.input_tokens, result.output_tokens, 200, None,
                     (result.cached_tokens, result.tokens_per_second),
                 );
@@ -2504,8 +2505,8 @@ async fn anthropic_stream(
                     let _ = tx.send(StreamMsg::Error(err.clone()));
                 }
                 state.runtime.push_log(format!("< {} ERROR  {}", chat_error_status(&err).as_u16(), truncate(&err, 160))).await;
-                let output = std::mem::take(&mut *partial.lock().unwrap());
-                let output_tokens = partial_output_tokens(&output, &thinking.lock().unwrap());
+                let partial = std::mem::take(&mut *partial.lock().unwrap());
+                let (output, output_tokens) = (partial.log_output(), partial.output_tokens());
                 log_api_request(
                     &state.db, &auth, ENDPOINT, &model, input_text.clone(), output,
                     token_estimate(&input_text), output_tokens, chat_error_status(&err).as_u16() as i64, Some(err),
@@ -2513,8 +2514,8 @@ async fn anthropic_stream(
             }
             None => {
                 state.runtime.push_log("< 499 client disconnected, generation stopped".into()).await;
-                let output = std::mem::take(&mut *partial.lock().unwrap());
-                let output_tokens = partial_output_tokens(&output, &thinking.lock().unwrap());
+                let partial = std::mem::take(&mut *partial.lock().unwrap());
+                let (output, output_tokens) = (partial.log_output(), partial.output_tokens());
                 log_api_request(
                     &state.db, &auth, ENDPOINT, &model, input_text.clone(), output,
                     token_estimate(&input_text), output_tokens, CLIENT_CLOSED_STATUS,
@@ -2638,8 +2639,8 @@ async fn simple_chat(
                 api_key_prefix: auth.api_key_prefix,
                 endpoint: "/api/v1/chat".into(),
                 model: Some(model.clone()),
-                input_text: result.input_text,
-                output_text: result.output_text.clone(),
+                input_text: result.input_text.clone(),
+                output_text: result.log_output(),
                 input_tokens: result.input_tokens,
                 output_tokens: result.output_tokens,
                 status_code: 200,

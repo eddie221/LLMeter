@@ -13,6 +13,9 @@ pub struct UserAccount {
     /// before they can sign in.
     #[serde(default)]
     pub must_change_password: bool,
+    /// The account is gone; the row stays so its usage and request logs keep their owner.
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 /// Change a password by proving the current one (used after signing in with a temporary
@@ -103,6 +106,64 @@ pub struct ApiKeyRecord {
     pub key_prefix: String,
     pub enabled: bool,
     pub created_at: i64,
+}
+
+/// One backup file (`backup.rs`).
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupRecord {
+    pub path: String,
+    pub name: String,
+    pub size_bytes: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupList {
+    pub default_folder: String,
+    pub backups: Vec<BackupRecord>,
+}
+
+/// Target of the limits every user has unless their own say otherwise.
+pub const EVERY_USER: i64 = -1;
+/// The user that requests without an API key belong to.
+pub const ANONYMOUS_USER: i64 = 0;
+
+/// `None` means nothing is set. For a user that leaves the limit of `EVERY_USER`, and 0 means no limit.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LimitValues {
+    pub requests_per_minute: Option<i64>,
+    pub tokens_per_day: Option<i64>,
+    pub tokens_per_month: Option<i64>,
+    /// US dollars at the current model prices.
+    pub cost_per_day: Option<f64>,
+    pub cost_per_month: Option<f64>,
+}
+
+/// Limits of one user or API key (`limits.rs`) and what it has used.
+#[derive(Debug, Clone, Serialize)]
+pub struct UsageLimit {
+    /// "user" or "key".
+    pub scope: String,
+    /// The API key's id, the user's id, `ANONYMOUS_USER` or `EVERY_USER`.
+    pub target_id: i64,
+    /// The limits that apply. `None` means no limit.
+    #[serde(flatten)]
+    pub values: LimitValues,
+    /// The limits as they were set, without those of `EVERY_USER`.
+    pub own: LimitValues,
+    pub tokens_today: i64,
+    pub tokens_this_month: i64,
+    pub cost_today: f64,
+    pub cost_this_month: f64,
+}
+
+/// Replaces the limits of a user or API key; none at all removes them.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SetUsageLimitRequest {
+    pub scope: String,
+    pub target_id: i64,
+    #[serde(flatten)]
+    pub values: LimitValues,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

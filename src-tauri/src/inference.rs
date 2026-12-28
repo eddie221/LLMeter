@@ -167,6 +167,8 @@ pub struct InferenceResult {
     pub response: ChatCompletionResponse,
     pub input_text: String,
     pub output_text: String,
+    /// What the model thought before answering. Only for the request log.
+    pub thinking: String,
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub time_ms: i64,
@@ -180,6 +182,56 @@ impl InferenceResult {
     /// Tokens/s for logs: the runtime's figure, else output tokens over wall time.
     pub fn speed(&self) -> f64 {
         self.tokens_per_second.unwrap_or_else(|| wall_speed(self.output_tokens, self.time_ms))
+    }
+
+    /// The whole reply for the request log. `output_text` alone is empty when the model only
+    /// called tools, which is most of what coding agents such as Claude Code get back.
+    pub fn log_output(&self) -> String {
+        let calls = self.response.choices.first().and_then(|c| c.message.tool_calls.as_deref());
+        reply_log_text(&self.thinking, &self.output_text, calls.unwrap_or_default())
+    }
+}
+
+fn reply_log_text(thinking: &str, text: &str, tool_calls: &[serde_json::Value]) -> String {
+    let mut parts = Vec::new();
+    if !thinking.trim().is_empty() {
+        parts.push(format!("<thinking>\n{}\n</thinking>", thinking.trim()));
+    }
+    if !text.is_empty() {
+        parts.push(text.to_string());
+    }
+    for call in tool_calls {
+        let function = &call["function"];
+        let arguments = function["arguments"].as_str().map_or_else(|| function["arguments"].to_string(), str::to_string);
+        parts.push(format!("[tool call] {} {arguments}", function["name"].as_str().unwrap_or("?")));
+    }
+    parts.join("\n\n")
+}
+
+/// What a streaming model has written so far, to log a reply that never finishes.
+#[derive(Default)]
+pub struct PartialReply {
+    pub text: String,
+    thinking: String,
+    tool_calls: Vec<serde_json::Value>,
+}
+
+impl PartialReply {
+    pub fn push(&mut self, chunk: &serde_json::Value) {
+        let delta = &chunk["choices"][0]["delta"];
+        self.text.push_str(delta["content"].as_str().unwrap_or_default());
+        self.thinking.push_str(thinking_delta(chunk));
+        for call in delta["tool_calls"].as_array().into_iter().flatten() {
+            merge_tool_call_delta(&mut self.tool_calls, call);
+        }
+    }
+
+    pub fn log_output(&self) -> String {
+        reply_log_text(&self.thinking, &self.text, &self.tool_calls)
+    }
+
+    pub fn output_tokens(&self) -> i64 {
+        partial_output_tokens(&self.text, &self.thinking)
     }
 }
 
@@ -285,6 +337,7 @@ pub async fn run_chat_with(
     if let Some(effort) = &request.reasoning_effort {
         crate::reasoning::validate(effort)?;
     }
+    crate::limits::admit(db, runtime, owner)?;
 
     runtime.push_log(format!(
         "[{}] Generating...  (messages: {})",
@@ -377,8 +430,12 @@ pub async fn run_chat_with(
 
     let mut parsed: ChatCompletionResponse = match streamed {
         Some(parsed) => parsed,
-        None => serde_json::from_str(&body)
-            .map_err(|err| format!("Model runtime returned an unexpected response: {err}"))?,
+        None => {
+            let unexpected = |err| format!("Model runtime returned an unexpected response: {err}");
+            let value: serde_json::Value = serde_json::from_str(&body).map_err(unexpected)?;
+            thinking = thinking_in(&value["choices"][0]["message"]).to_string();
+            serde_json::from_value(value).map_err(unexpected)?
+        }
     };
     parsed.model = request.model.clone();
     let output_text = parsed
@@ -421,6 +478,7 @@ pub async fn run_chat_with(
         response: parsed,
         input_text,
         output_text,
+        thinking,
         input_tokens,
         output_tokens,
         time_ms,
@@ -443,13 +501,16 @@ fn runtime_error(status: reqwest::StatusCode, body: &str) -> String {
 /// The thinking text in a streamed chunk: llama-server sends it as `reasoning_content`,
 /// mlx-lm as `reasoning`. It never reaches `on_delta`.
 pub fn thinking_delta(chunk: &serde_json::Value) -> &str {
-    let delta = &chunk["choices"][0]["delta"];
-    delta["reasoning_content"].as_str().or_else(|| delta["reasoning"].as_str()).unwrap_or("")
+    thinking_in(&chunk["choices"][0]["delta"])
+}
+
+fn thinking_in(message: &serde_json::Value) -> &str {
+    message["reasoning_content"].as_str().or_else(|| message["reasoning"].as_str()).unwrap_or("")
 }
 
 /// Estimated output tokens of a reply that ended without a usage report (stopped, client gone,
 /// failed). Thinking counts as output, as it does in the runtimes' own `completion_tokens`.
-pub fn partial_output_tokens(text: &str, thinking: &str) -> i64 {
+fn partial_output_tokens(text: &str, thinking: &str) -> i64 {
     if text.is_empty() && thinking.is_empty() { 0 } else { token_estimate(&format!("{thinking}{text}")) }
 }
 
@@ -782,6 +843,7 @@ async fn run_anthropic_chat(
         response: chat_response,
         input_text,
         output_text,
+        thinking: String::new(),
         input_tokens,
         output_tokens,
         time_ms,
@@ -818,6 +880,21 @@ mod tests {
         assert_eq!(partial_output_tokens("", ""), 0);
         assert_eq!(partial_output_tokens("", "12345678"), 2);
         assert_eq!(partial_output_tokens("1234", "12345678"), 3);
+    }
+
+    #[test]
+    fn a_reply_that_only_calls_tools_is_still_logged() {
+        let mut reply = PartialReply::default();
+        for delta in [
+            serde_json::json!({"reasoning_content": "Look at the files."}),
+            serde_json::json!({"tool_calls": [{"index": 0, "id": "a", "function": {"name": "Bash", "arguments": "{\"command\":"}}]}),
+            serde_json::json!({"tool_calls": [{"index": 0, "function": {"arguments": "\"ls\"}"}}]}),
+        ] {
+            reply.push(&serde_json::json!({"choices": [{"delta": delta}]}));
+        }
+        assert_eq!(reply.text, "");
+        assert_eq!(reply.log_output(), "<thinking>\nLook at the files.\n</thinking>\n\n[tool call] Bash {\"command\":\"ls\"}");
+        assert_eq!(reply_log_text("", "Hi", &[]), "Hi");
     }
 
     #[test]

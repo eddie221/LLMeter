@@ -15,9 +15,10 @@ import {
 } from '@mantine/core';
 import { useCallback, useMemo, useState } from 'react';
 
-import type { ApiKeyRecord, AuthEventRecord, CreatedApiKey, TemporaryPassword, UserAccount } from '../types';
+import type { ApiKeyRecord, AuthEventRecord, CreatedApiKey, TemporaryPassword, UsageLimit, UserAccount } from '../types';
 import { ApiKeyCreatedModal, ConfirmModal, ErrorCard, Header, NoMatches, StatusToast, TableControls } from '../components/common';
 import { Bi } from '../components/Bi';
+import { findLimit, LimitSummary, UsageLimitModal, type LimitTarget } from '../components/UsageLimits';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { useTableState } from '../hooks/useTableState';
 import { PasswordRules } from './Auth';
@@ -36,9 +37,11 @@ const authEventLabels: Record<string, string> = {
 const authEventSources: Record<string, string> = { desktop: 'Desktop app', web: 'Browser', cli: 'CLI' };
 
 export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
-  const users = useAsyncData<UserAccount[]>(() => invoke('list_users', { requesterRole: currentUser.role }), []);
+  const users = useAsyncData<UserAccount[]>(async () => (await invoke<UserAccount[]>('list_users', { requesterRole: currentUser.role })).filter((user) => !user.deleted), []);
   const keys = useAsyncData<ApiKeyRecord[]>(() => invoke('list_api_keys', { userId: null }), []);
   const authEvents = useAsyncData<AuthEventRecord[]>(() => invoke('list_auth_events', { requesterRole: currentUser.role }), []);
+  const limits = useAsyncData<UsageLimit[]>(() => invoke('list_usage_limits', { requesterRole: currentUser.role }), []);
+  const [limitTarget, setLimitTarget] = useState<LimitTarget | null>(null);
   const [resetTarget, setResetTarget] = useState<UserAccount | null>(null);
   const [resetting, setResetting] = useState(false);
   const [tempPassword, setTempPassword] = useState<{ user: UserAccount; result: TemporaryPassword } | null>(null);
@@ -61,7 +64,7 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
   const [editUserError, setEditUserError] = useState<string | null>(null);
   const [savingUser, setSavingUser] = useState(false);
   const userOptions = useMemo(() => (users.data ?? []).map((user) => ({ value: String(user.id), label: `${user.username} (${user.role})` })), [users.data]);
-  const refresh = async () => { await users.reload(); await keys.reload(); await authEvents.reload(); };
+  const refresh = async () => { await users.reload(); await keys.reload(); await limits.reload(); await authEvents.reload(); };
   const confirmResetPassword = async () => {
     if (!resetTarget || resetting) return;
     setError(null);
@@ -168,7 +171,7 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
       ? <>Delete API key <Text span fw={700}>{adminDeleteTarget.key.label}</Text> for {adminDeleteTarget.key.display_name ?? adminDeleteTarget.key.username ?? `User ${adminDeleteTarget.key.user_id}`}?</>
       : '';
   const adminDeleteDetail = adminDeleteTarget?.type === 'user'
-    ? 'Their API keys stop working too. This cannot be undone.'
+    ? 'They can no longer sign in and their API keys stop working. Their usage, costs and request logs are kept. This cannot be undone.'
     : 'Apps using this key will stop working immediately. This cannot be undone.';
 
   return (
@@ -182,7 +185,7 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
           <Button leftSection={<Bi name="person-plus" />} onClick={() => { setError(null); setUserDialogOpen(true); }}>New user</Button>
         </>}
       />
-      {error || users.error || keys.error || authEvents.error ? <ErrorCard message={error ?? users.error ?? keys.error ?? authEvents.error ?? ''} /> : null}
+      {error || users.error || keys.error || limits.error || authEvents.error ? <ErrorCard message={error ?? users.error ?? keys.error ?? limits.error ?? authEvents.error ?? ''} /> : null}
       <Modal opened={userDialogOpen} onClose={() => { if (!creatingUser) setUserDialogOpen(false); }} title="New user" centered>
         <form onSubmit={(e) => { e.preventDefault(); void createUser(); }}>
           <Stack>
@@ -218,9 +221,9 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
           <Text component="h2" className="lbl cardTitle">Users</Text>
           <TableControls {...usersTable.controls} searchPlaceholder="Name, role…" />
         </Group>
-        <Table.ScrollContainer minWidth={880}>
+        <Table.ScrollContainer minWidth={1080}>
           <Table highlightOnHover>
-            <Table.Thead><Table.Tr><Table.Th>ID</Table.Th><Table.Th>Username</Table.Th><Table.Th>True name</Table.Th><Table.Th>Role</Table.Th><Table.Th>Enabled</Table.Th><Table.Th>Actions</Table.Th></Table.Tr></Table.Thead>
+            <Table.Thead><Table.Tr><Table.Th>ID</Table.Th><Table.Th>Username</Table.Th><Table.Th>True name</Table.Th><Table.Th>Role</Table.Th><Table.Th>Enabled</Table.Th><Table.Th>Limits</Table.Th><Table.Th>Actions</Table.Th></Table.Tr></Table.Thead>
             <Table.Tbody>{visibleUsers.map((user) => {
               const isSelf = user.id === currentUser.id;
               return (
@@ -230,7 +233,8 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
                   <Table.Td>{user.display_name}</Table.Td>
                   <Table.Td><Group gap={6} wrap="nowrap"><Badge color={user.role === 'admin' ? 'amber' : 'gray'} variant="outline">{user.role}</Badge>{user.must_change_password ? <Badge color="gray" variant="light" title="Signed in with a temporary password; must choose a new one">Temp password</Badge> : null}</Group></Table.Td>
                   <Table.Td><Switch size="sm" checked={user.enabled} disabled={isSelf} onChange={() => void toggleUser(user)} aria-label={`${user.enabled ? 'Disable' : 'Enable'} ${user.username}`} title={isSelf ? 'You cannot disable your own account' : undefined} /></Table.Td>
-                  <Table.Td><Group gap="xs"><Button size="xs" variant="default" onClick={() => openEditUser(user)} aria-label={`Edit ${user.username}`}>Edit</Button><Button size="xs" variant="default" disabled={isSelf} title={isSelf ? 'Change your own password in Profile' : undefined} onClick={() => setResetTarget(user)} aria-label={`Reset password for ${user.username}`}>Reset password</Button><Button size="xs" color="red" variant="light" disabled={isSelf} title={isSelf ? 'You cannot delete your own account' : undefined} onClick={() => setAdminDeleteTarget({ type: 'user', user })} aria-label={`Delete ${user.username}`}>Delete</Button></Group></Table.Td>
+                  <Table.Td><LimitSummary limit={findLimit(limits.data, 'user', user.id)} /></Table.Td>
+                  <Table.Td><Group gap="xs"><Button size="xs" variant="default" onClick={() => openEditUser(user)} aria-label={`Edit ${user.username}`}>Edit</Button><Button size="xs" variant="default" onClick={() => setLimitTarget({ scope: 'user', id: user.id, name: user.username })} aria-label={`Usage limits for ${user.username}`}>Limits</Button><Button size="xs" variant="default" disabled={isSelf} title={isSelf ? 'Change your own password in Profile' : undefined} onClick={() => setResetTarget(user)} aria-label={`Reset password for ${user.username}`}>Reset password</Button><Button size="xs" color="red" variant="light" disabled={isSelf} title={isSelf ? 'You cannot delete your own account' : undefined} onClick={() => setAdminDeleteTarget({ type: 'user', user })} aria-label={`Delete ${user.username}`}>Delete</Button></Group></Table.Td>
                 </Table.Tr>
               );
             })}</Table.Tbody>
@@ -245,7 +249,7 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
         </Group>
         <Table.ScrollContainer minWidth={920}>
           <Table>
-            <Table.Thead><Table.Tr><Table.Th>ID</Table.Th><Table.Th>Username</Table.Th><Table.Th>True name</Table.Th><Table.Th>Label</Table.Th><Table.Th>Prefix</Table.Th><Table.Th /></Table.Tr></Table.Thead>
+            <Table.Thead><Table.Tr><Table.Th>ID</Table.Th><Table.Th>Username</Table.Th><Table.Th>True name</Table.Th><Table.Th>Label</Table.Th><Table.Th>Prefix</Table.Th><Table.Th>Limits</Table.Th><Table.Th /></Table.Tr></Table.Thead>
             <Table.Tbody>{visibleApiKeys.map((key) => (
               <Table.Tr key={key.id}>
                 <Table.Td><Text size="sm" c="dimmed" className="mono">{key.id}</Text></Table.Td>
@@ -253,7 +257,8 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
                 <Table.Td>{key.display_name ?? '—'}</Table.Td>
                 <Table.Td>{key.label}</Table.Td>
                 <Table.Td><Text span size="sm" className="mono">{key.key_prefix}…</Text></Table.Td>
-                <Table.Td><Button size="xs" color="red" variant="light" onClick={() => setAdminDeleteTarget({ type: 'apiKey', key })} aria-label={`Delete API key ${key.label}`}>Delete</Button></Table.Td>
+                <Table.Td><LimitSummary limit={findLimit(limits.data, 'key', key.id)} /></Table.Td>
+                <Table.Td><Group gap="xs" wrap="nowrap"><Button size="xs" variant="default" onClick={() => setLimitTarget({ scope: 'key', id: key.id, name: key.label })} aria-label={`Usage limits for API key ${key.label}`}>Limits</Button><Button size="xs" color="red" variant="light" onClick={() => setAdminDeleteTarget({ type: 'apiKey', key })} aria-label={`Delete API key ${key.label}`}>Delete</Button></Group></Table.Td>
               </Table.Tr>
             ))}</Table.Tbody>
           </Table>
@@ -283,6 +288,13 @@ export function AdminPage({ currentUser }: { currentUser: UserAccount }) {
         {authEvents.data && authEvents.data.length === 0 ? <Text size="sm" c="dimmed" ta="center" py="md">No password resets or lockouts yet.</Text> : null}
         {authEventsTable.noMatches ? <NoMatches search={authEventsTable.search} filtered={authEventsTable.filtersActive} /> : null}
       </Card>
+      <UsageLimitModal
+        target={limitTarget}
+        limits={limits.data}
+        currentUser={currentUser}
+        onClose={() => setLimitTarget(null)}
+        onSaved={() => { setToast(`Saved limits for "${limitTarget?.name}".`); setLimitTarget(null); void limits.reload(); }}
+      />
       <ConfirmModal
         opened={Boolean(resetTarget)}
         title="Reset password"

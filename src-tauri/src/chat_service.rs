@@ -3,7 +3,7 @@
 
 use crate::auth::{now_ts, token_estimate};
 use crate::db::Db;
-use crate::inference::{partial_output_tokens, run_chat_with, thinking_delta, ChatCompletionRequest, ChatMessage};
+use crate::inference::{run_chat_with, ChatCompletionRequest, ChatMessage, PartialReply};
 use crate::model_runtime::{ModelRuntime, TaskOwner};
 use crate::types::{InferenceParams, RequestLogRecord};
 
@@ -80,37 +80,33 @@ pub async fn run_app_chat(
 
     let owner = TaskOwner::new(user_id, source, "/app/chat");
     let cancel = request_id.as_ref().map(|id| runtime.register_chat(id));
-    // Text streamed so far, kept outside the request future so a stop can still return it.
-    let partial = std::sync::Mutex::new(String::new());
-    let thinking = std::sync::Mutex::new(String::new());
-    let on_chunk = |chunk: &serde_json::Value| thinking.lock().unwrap().push_str(thinking_delta(chunk));
-    let forward = |delta: &str| {
-        partial.lock().unwrap().push_str(delta);
-        on_delta(delta);
-    };
+    // The reply so far, kept outside the request future so a stop can still return it.
+    let partial = std::sync::Mutex::new(PartialReply::default());
+    let on_chunk = |chunk: &serde_json::Value| partial.lock().unwrap().push(chunk);
     // Dropping the in-flight future closes the connection, which stops generation.
     let outcome = match &cancel {
         Some(notify) => tokio::select! {
-            res = run_chat_with(db, runtime, request, &owner, Some(&forward), Some(&on_chunk)) => Some(res),
+            res = run_chat_with(db, runtime, request, &owner, Some(on_delta), Some(&on_chunk)) => Some(res),
             _ = notify.notified() => None,
         },
-        None => Some(run_chat_with(db, runtime, request, &owner, Some(&forward), Some(&on_chunk)).await),
+        None => Some(run_chat_with(db, runtime, request, &owner, Some(on_delta), Some(&on_chunk)).await),
     };
     if let Some(id) = &request_id {
         runtime.finish_chat(id);
     }
     let Some(outcome) = outcome else {
-        let text = partial.lock().unwrap().clone();
+        let partial = partial.into_inner().unwrap();
+        let (log_output, output_tokens) = (partial.log_output(), partial.output_tokens());
+        let text = partial.text;
         runtime
             .push_log(format!("< stopped by user  model=\"{}\"  partial_chars={}", model, text.chars().count()))
             .await;
-        let output_tokens = partial_output_tokens(&text, &thinking.lock().unwrap());
         // Stopped before the model produced anything, e.g. while still queued.
         if output_tokens == 0 {
             return Err("Generation stopped.".into());
         }
         let input_tokens = token_estimate(&input_text);
-        log(text.clone(), input_tokens, output_tokens, 200, None, (None, None));
+        log(log_output, input_tokens, output_tokens, 200, None, (None, None));
         // Stopped while still thinking: the tokens are logged, but there is no reply to keep.
         if text.is_empty() {
             return Err("Generation stopped.".into());
@@ -147,7 +143,7 @@ pub async fn run_app_chat(
             result.speed()
         ))
         .await;
-    log(result.output_text.clone(), result.input_tokens, result.output_tokens, 200, None, (result.cached_tokens, result.tokens_per_second));
+    log(result.log_output(), result.input_tokens, result.output_tokens, 200, None, (result.cached_tokens, result.tokens_per_second));
     tracing::info!(output_tokens = result.output_tokens, time_ms = result.time_ms, "chat completed");
     Ok(serde_json::json!({
         "text": result.output_text,

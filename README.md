@@ -266,6 +266,9 @@ llmeter model status              Show currently loaded models
 llmeter key list [--user-id <id>]   List API keys
 llmeter key create [options]         Create an API key
 llmeter key delete --id <id>         Delete an API key
+
+llmeter backup create [<folder>]     Save all data except models in one file
+llmeter backup restore <file>        Replace all data with a backup
 ```
 
 **`key create` options**

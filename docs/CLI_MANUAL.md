@@ -180,7 +180,7 @@ created user 'alice' (id=2)
 
 ### `user delete`
 
-Permanently deletes a user account, all their API keys, and their request logs.
+Permanently deletes a user account and all their API keys. Their usage and request logs are kept, shown under their name with "(deleted)". The username can be used again.
 
 ```bash
 llmeter user delete -u <username> -p <password> --id <id>
@@ -197,7 +197,7 @@ llmeter user delete -u admin -p adminpass --id 3
 
 **Output:**
 ```
-deleted user id=3
+deleted user id=3 (their usage and request logs are kept)
 ```
 
 ---
@@ -366,6 +366,28 @@ llmeter key delete -u admin -p adminpass --id 3
 **Output:**
 ```
 deleted API key id=3
+```
+
+---
+
+## Backup Commands
+
+### `backup create`
+
+Saves accounts, API keys, usage, request logs, prices, skills, settings and chats in one `.llmeter-backup` file. Works while the server runs, so it can be scheduled with cron. Models and the HTTPS certificate are not included. The file is not encrypted: it holds password hashes, chats and a saved Anthropic API key.
+
+```bash
+llmeter backup create -u <username> -p <password> [<folder>]
+```
+
+Without a folder it goes to `backups`, next to the database.
+
+### `backup restore`
+
+Replaces all data with a backup. Stop the server and quit the app first. The data it replaces is saved to the default backup folder as `before-restore-<time>.llmeter-backup`. On a new installation without an admin account no sign-in is needed. Models have to be imported again on another computer.
+
+```bash
+llmeter backup restore -u <username> -p <password> <file>
 ```
 
 ---

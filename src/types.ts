@@ -1,11 +1,18 @@
 export type Page = 'dashboard' | 'chat' | 'models' | 'logs' | 'queue' | 'skills' | 'admin' | 'pricing' | 'profile' | 'settings' | 'cli';
-export type UserAccount = { id: number; uid: string; username: string; display_name: string; role: 'admin' | 'user'; enabled: boolean; created_at: number; must_change_password?: boolean };
+export type UserAccount = { id: number; uid: string; username: string; display_name: string; role: 'admin' | 'user'; enabled: boolean; created_at: number; must_change_password?: boolean; deleted?: boolean };
 export type TemporaryPassword = { password: string; expires_at: number };
 export type RecoveryCodeStatus = { remaining: number; total: number; generated_at: number | null };
 export type RecoveryResetResult = { remaining_codes: number };
 export type AuthEventRecord = { id: number; user_id: number | null; username: string; event: string; actor: string | null; source: string; created_at: number };
 export type LoginResult = { user: UserAccount; api_key: string | null };
 export type ApiKeyRecord = { id: number; user_id: number; username: string | null; display_name: string | null; label: string; key_prefix: string; enabled: boolean; created_at: number };
+export type BackupRecord = { path: string; name: string; size_bytes: number; created_at: number };
+export type BackupList = { default_folder: string; backups: BackupRecord[] };
+/** Limits of one user or API key and the tokens it has used. `null` means no limit. */
+/** null means nothing is set; for one user that leaves the default for every user, and 0 means no limit. Costs are US dollars. */
+export type LimitValues = { requests_per_minute: number | null; tokens_per_day: number | null; tokens_per_month: number | null; cost_per_day: number | null; cost_per_month: number | null };
+/** The limits that apply, with the default for every user filled in; `own` holds only what was set here. */
+export type UsageLimit = LimitValues & { scope: 'user' | 'key'; target_id: number; own: LimitValues; tokens_today: number; tokens_this_month: number; cost_today: number; cost_this_month: number };
 export type CreatedApiKey = { record: ApiKeyRecord; secret: string };
 export type ModelRecord = { id: number; name: string; path: string; size_bytes: number; format: string; status: string; context_length_max: number | null; created_at: number; hf_repo: string | null; model_type: string | null; mmproj_path: string | null; pooling_type: string | null; domain: string | null };
 /** `none` turns thinking off. */
