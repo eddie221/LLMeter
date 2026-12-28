@@ -123,18 +123,38 @@ pub struct BackupList {
     pub backups: Vec<BackupRecord>,
 }
 
-/// Limits of one user or API key (`limits.rs`) and what it has used. `None` means no limit.
+/// Target of the limits every user has unless their own say otherwise.
+pub const EVERY_USER: i64 = -1;
+/// The user that requests without an API key belong to.
+pub const ANONYMOUS_USER: i64 = 0;
+
+/// `None` means nothing is set. For a user that leaves the limit of `EVERY_USER`, and 0 means no limit.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LimitValues {
+    pub requests_per_minute: Option<i64>,
+    pub tokens_per_day: Option<i64>,
+    pub tokens_per_month: Option<i64>,
+    /// US dollars at the current model prices.
+    pub cost_per_day: Option<f64>,
+    pub cost_per_month: Option<f64>,
+}
+
+/// Limits of one user or API key (`limits.rs`) and what it has used.
 #[derive(Debug, Clone, Serialize)]
 pub struct UsageLimit {
     /// "user" or "key".
     pub scope: String,
-    /// The user's or the API key's id.
+    /// The API key's id, the user's id, `ANONYMOUS_USER` or `EVERY_USER`.
     pub target_id: i64,
-    pub requests_per_minute: Option<i64>,
-    pub tokens_per_day: Option<i64>,
-    pub tokens_per_month: Option<i64>,
+    /// The limits that apply. `None` means no limit.
+    #[serde(flatten)]
+    pub values: LimitValues,
+    /// The limits as they were set, without those of `EVERY_USER`.
+    pub own: LimitValues,
     pub tokens_today: i64,
     pub tokens_this_month: i64,
+    pub cost_today: f64,
+    pub cost_this_month: f64,
 }
 
 /// Replaces the limits of a user or API key; none at all removes them.
@@ -142,9 +162,8 @@ pub struct UsageLimit {
 pub struct SetUsageLimitRequest {
     pub scope: String,
     pub target_id: i64,
-    pub requests_per_minute: Option<i64>,
-    pub tokens_per_day: Option<i64>,
-    pub tokens_per_month: Option<i64>,
+    #[serde(flatten)]
+    pub values: LimitValues,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

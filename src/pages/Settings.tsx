@@ -19,6 +19,7 @@ import { Bi } from '../components/Bi';
 import { BackupsCard } from '../components/Backups';
 import { CertificateGuide } from '../components/CertificateGuide';
 import { ErrorCard, Header, StatusToast } from '../components/common';
+import { UsageLimitsCard } from '../components/UsageLimits';
 import { useAsyncData } from '../hooks/useAsyncData';
 
 /** Opens a path in the system file manager. For file paths, opens the parent folder. */
@@ -171,7 +172,7 @@ export function ApplicationSettingsPage({ currentUser }: { currentUser: UserAcco
 
   return (
     <Stack>
-      <Header title="Settings" subtitle="Storage locations, backups and secure connections" onRefresh={reload} />
+      <Header title="Settings" subtitle="Storage locations, usage limits, backups and secure connections" onRefresh={reload} />
       {error ? <ErrorCard message={error} /> : null}
       {copied ? <Card withBorder className="settingsSaved"><Text c="green" size="sm">{copied} copied.</Text></Card> : null}
       <Card withBorder className="appSettingsCard">
@@ -203,6 +204,7 @@ export function ApplicationSettingsPage({ currentUser }: { currentUser: UserAcco
           )) : <Text c="dimmed">Loading storage settings...</Text>}
         </Stack>
       </Card>
+      <UsageLimitsCard currentUser={currentUser} />
       <BackupsCard currentUser={currentUser} />
       <CertificateGuide />
     </Stack>

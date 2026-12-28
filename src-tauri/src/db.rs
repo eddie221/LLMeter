@@ -228,10 +228,13 @@ impl Db {
                 tokens_per_month INTEGER,
                 PRIMARY KEY (scope, target_id)
             );
-            CREATE INDEX IF NOT EXISTS idx_request_logs_usage
-                ON request_logs(user_id, created_at, api_key_prefix, status_code, input_tokens, output_tokens);",
+            DROP INDEX IF EXISTS idx_request_logs_usage;
+            CREATE INDEX IF NOT EXISTS idx_request_logs_cost
+                ON request_logs(user_id, created_at, api_key_prefix, status_code, model, input_tokens, output_tokens);",
         )
         .map_err(|err| err.to_string())?;
+        let _ = conn.execute_batch("ALTER TABLE usage_limits ADD COLUMN cost_per_day REAL;");
+        let _ = conn.execute_batch("ALTER TABLE usage_limits ADD COLUMN cost_per_month REAL;");
         let _ = conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS user_provider_keys (
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -504,59 +507,109 @@ impl Db {
         Ok(())
     }
 
-    /// Every usage limit with the tokens used so far, or only those a request of `owner` has to
+    /// Every usage limit with what is used so far, or only those a request of `owner` has to
     /// respect. Days and months are the ones of this computer's time zone.
     pub fn usage_limits(&self, owner: Option<&TaskOwner>) -> Result<Vec<UsageLimit>, String> {
         let conn = self.connect()?;
-        let used_since = |start: &str| {
-            format!(
-                "(SELECT COALESCE(SUM(input_tokens + output_tokens), 0) FROM request_logs
-                  WHERE request_logs.user_id = COALESCE(api_keys.user_id, target_id)
-                    AND created_at >= CAST(strftime('%s', 'now', 'localtime', '{start}', 'utc') AS INTEGER)
-                    AND (scope = 'user' OR api_key_prefix = api_keys.key_prefix)
-                    AND {BILLABLE})"
-            )
-        };
         let mut stmt = conn
-            .prepare(&format!(
-                "SELECT scope, target_id, requests_per_minute, tokens_per_day, tokens_per_month, {}, {}
-                 FROM usage_limits
-                 LEFT JOIN api_keys ON scope = 'key' AND api_keys.id = target_id
-                 WHERE ?1 IS NULL OR (scope = 'user' AND target_id = ?1)
-                    OR (scope = 'key' AND api_keys.user_id = ?1 AND api_keys.key_prefix = ?2)
-                 ORDER BY scope, target_id",
-                used_since("start of day"),
-                used_since("start of month"),
-            ))
+            .prepare("SELECT scope, target_id, requests_per_minute, tokens_per_day, tokens_per_month, cost_per_day, cost_per_month FROM usage_limits")
             .map_err(|err| err.to_string())?;
         let rows = stmt
-            .query_map(params![owner.map(|o| o.user_id), owner.map(|o| &o.source)], |row| {
-                Ok(UsageLimit {
-                    scope: row.get(0)?,
-                    target_id: row.get(1)?,
+            .query_map([], |row| {
+                let values = LimitValues {
                     requests_per_minute: row.get(2)?,
                     tokens_per_day: row.get(3)?,
                     tokens_per_month: row.get(4)?,
-                    tokens_today: row.get(5)?,
-                    tokens_this_month: row.get(6)?,
-                })
+                    cost_per_day: row.get(5)?,
+                    cost_per_month: row.get(6)?,
+                };
+                Ok(((row.get::<_, String>(0)?, row.get::<_, i64>(1)?), values))
             })
             .map_err(|err| err.to_string())?;
-        collect_rows(rows)
+        let set: HashMap<_, _> = collect_rows(rows)?.into_iter().collect();
+        if set.is_empty() {
+            return Ok(Vec::new());
+        }
+        let everyone = set.get(&("user".to_string(), EVERY_USER)).cloned().unwrap_or_default();
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT 'key', id, user_id, key_prefix FROM api_keys WHERE ?1 IS NULL OR (user_id = ?1 AND key_prefix = ?2)
+                 UNION ALL
+                 SELECT 'user', id, id, NULL FROM users WHERE deleted_at IS NULL AND (?1 IS NULL OR id = ?1)
+                 ORDER BY 1, 2",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = stmt
+            .query_map(params![owner.map(|o| o.user_id), owner.map(|o| &o.source)], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, Option<String>>(3)?))
+            })
+            .map_err(|err| err.to_string())?;
+        let targets = collect_rows(rows)?;
+
+        let prices = model_prices(&conn)?;
+        let mut usage = conn
+            .prepare(&format!(
+                "SELECT COALESCE(model, 'unknown'), created_at >= CAST(strftime('%s', 'now', 'localtime', 'start of day', 'utc') AS INTEGER) AS today,
+                        SUM(input_tokens), SUM(output_tokens)
+                 FROM request_logs
+                 WHERE user_id = ?1 AND (?2 IS NULL OR api_key_prefix = ?2)
+                   AND created_at >= CAST(strftime('%s', 'now', 'localtime', 'start of month', 'utc') AS INTEGER)
+                   AND {BILLABLE}
+                 GROUP BY 1, 2"
+            ))
+            .map_err(|err| err.to_string())?;
+        let mut limits = Vec::new();
+        if owner.is_none() && everyone != LimitValues::default() {
+            limits.push(UsageLimit { scope: "user".into(), target_id: EVERY_USER, values: everyone.clone(), own: everyone.clone(), tokens_today: 0, tokens_this_month: 0, cost_today: 0.0, cost_this_month: 0.0 });
+        }
+        for (scope, target_id, user_id, prefix) in targets {
+            let own = set.get(&(scope.clone(), target_id)).cloned().unwrap_or_default();
+            let base = if scope == "user" { everyone.clone() } else { LimitValues::default() };
+            let values = LimitValues {
+                requests_per_minute: own.requests_per_minute.or(base.requests_per_minute).filter(|n| *n > 0),
+                tokens_per_day: own.tokens_per_day.or(base.tokens_per_day).filter(|n| *n > 0),
+                tokens_per_month: own.tokens_per_month.or(base.tokens_per_month).filter(|n| *n > 0),
+                cost_per_day: own.cost_per_day.or(base.cost_per_day).filter(|n| *n > 0.0),
+                cost_per_month: own.cost_per_month.or(base.cost_per_month).filter(|n| *n > 0.0),
+            };
+            if own == LimitValues::default() && values == LimitValues::default() {
+                continue;
+            }
+            let mut limit = UsageLimit { scope, target_id, values, own, tokens_today: 0, tokens_this_month: 0, cost_today: 0.0, cost_this_month: 0.0 };
+            let rows = usage
+                .query_map(params![user_id, prefix], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?)))
+                .map_err(|err| err.to_string())?;
+            for (model, today, input, output) in collect_rows(rows)? {
+                let cost = prices.get(price_key(&model)).map_or((0.0, 0.0), |price| price.cost(input, output));
+                limit.tokens_this_month += input + output;
+                limit.cost_this_month += cost.0 + cost.1;
+                if today {
+                    limit.tokens_today += input + output;
+                    limit.cost_today += cost.0 + cost.1;
+                }
+            }
+            limits.push(limit);
+        }
+        Ok(limits)
     }
 
     pub fn set_usage_limit(&self, input: SetUsageLimitRequest) -> Result<(), String> {
-        let limits = [input.requests_per_minute, input.tokens_per_day, input.tokens_per_month];
-        if limits.iter().flatten().any(|limit| *limit < 1) {
-            return Err("Limits must be 1 or more. Leave a field empty for no limit.".into());
+        let v = &input.values;
+        let counts = [v.requests_per_minute, v.tokens_per_day, v.tokens_per_month];
+        let costs = [v.cost_per_day, v.cost_per_month];
+        // Only a user has a default to switch off with 0.
+        let zero_allowed = input.scope == "user" && input.target_id != EVERY_USER;
+        if counts.iter().flatten().any(|n| *n < 0 || (*n == 0 && !zero_allowed)) || costs.iter().flatten().any(|n| !n.is_finite() || *n < 0.0 || (*n == 0.0 && !zero_allowed)) {
+            return Err("Limits must be more than 0. Leave a field empty for no limit.".into());
         }
         let conn = self.connect()?;
-        if limits.iter().all(Option::is_none) {
+        if input.values == LimitValues::default() {
             conn.execute("DELETE FROM usage_limits WHERE scope = ?1 AND target_id = ?2", params![input.scope, input.target_id])
         } else {
             conn.execute(
-                "INSERT OR REPLACE INTO usage_limits (scope, target_id, requests_per_minute, tokens_per_day, tokens_per_month) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![input.scope, input.target_id, limits[0], limits[1], limits[2]],
+                "INSERT OR REPLACE INTO usage_limits (scope, target_id, requests_per_minute, tokens_per_day, tokens_per_month, cost_per_day, cost_per_month) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![input.scope, input.target_id, counts[0], counts[1], counts[2], costs[0], costs[1]],
             )
         }
         .map(|_| ())
@@ -1521,6 +1574,13 @@ struct ModelPrice {
     updated_at: i64,
 }
 
+impl ModelPrice {
+    /// US dollars for the input and for the output.
+    fn cost(&self, input_tokens: i64, output_tokens: i64) -> (f64, f64) {
+        (input_tokens as f64 * self.input_per_million / 1e6, output_tokens as f64 * self.output_per_million / 1e6)
+    }
+}
+
 struct BillableUsage {
     day: String,
     model: String,
@@ -1568,8 +1628,7 @@ fn summarize_cost(usage: &[BillableUsage], prices: &HashMap<String, ModelPrice>)
             *unpriced.entry(name).or_default() += row.input_tokens + row.output_tokens;
             continue;
         };
-        let input = row.input_tokens as f64 * price.input_per_million / 1e6;
-        let output = row.output_tokens as f64 * price.output_per_million / 1e6;
+        let (input, output) = price.cost(row.input_tokens, row.output_tokens);
         model.priced = true;
         model.input += input;
         model.output += output;
