@@ -1595,6 +1595,10 @@ fn daemon_pid_running(database_path: &std::path::Path) -> bool {
     else {
         return false;
     };
+    // The app writes its own id here while its API server runs.
+    if pid == std::process::id() {
+        return false;
+    }
     #[cfg(unix)]
     {
         std::process::Command::new("kill")
@@ -2199,6 +2203,23 @@ pub fn run() {
                 _ => {}
             }
         });
+}
+
+#[cfg(all(test, unix))]
+mod daemon_pid_tests {
+    #[test]
+    fn daemon_pid_running_ignores_this_process() {
+        let dir = std::env::temp_dir().join(format!("llmeter-daemon-pid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("llmeter.sqlite");
+        let running = |pid: u32| {
+            std::fs::write(super::server_pid_path(&db), pid.to_string()).unwrap();
+            super::daemon_pid_running(&db)
+        };
+        assert!(!running(std::process::id()));
+        assert!(running(std::os::unix::process::parent_id()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[cfg(test)]
