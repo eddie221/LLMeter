@@ -45,7 +45,7 @@ src/
 │   └── useTableState.ts    # Filters + search + pagination state for tables (pairs with TableControls)
 ├── lib/
 │   ├── modelFit.ts         # GGUF header / config.json parsing, memory, speed and calibration estimates
-│   ├── modelLogo.ts        # Picks a model's logo from its name or publisher
+│   ├── modelLogo.ts        # Model logo by name or publisher, Hugging Face avatars for the rest
 │   └── pagination.ts       # Table pagination and search helpers
 └── styles/                 # Modular CSS (loaded via styles/index.css)
     ├── index.css           # @import barrel for all style modules

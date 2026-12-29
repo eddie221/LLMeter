@@ -353,9 +353,15 @@
 }
 
 /* White, because several logos are black. */
-.hfModelAvatar.hasLogo,
-.hfDetailIcon.hasLogo {
+.hfModelAvatar:is(.hasLogo, .hasAvatar),
+.hfDetailIcon:is(.hasLogo, .hasAvatar) {
   background: #fff;
+}
+
+.hasAvatar img {
+  border-radius: inherit;
+  height: 100%;
+  width: 100%;
 }
 
 .hasLogo img {
