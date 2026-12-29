@@ -50,6 +50,7 @@ import { useAsyncData } from '../hooks/useAsyncData';
 import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
 import { useTableState } from '../hooks/useTableState';
 import { formatBytes } from '../lib/format';
+import { accountAvatar, modelLogo } from '../lib/modelLogo';
 import { FitBadge, FitPanel } from '../components/FitRadar';
 import { useMachineFit, useRepoFits, type FitCandidate } from '../hooks/useModelFit';
 import { fetchGgufStructure, PREFERENCES, speedRange, formatContext } from '../lib/modelFit';
@@ -165,6 +166,27 @@ export function huggingFaceResolveUrl(modelId: string, fileName: string) { retur
 export function huggingFaceLicense(model: HuggingFaceModel) { return model.tags?.find(item => item.startsWith('license:'))?.replace('license:', '') ?? 'Unknown'; }
 export function hfShortModelName(modelId: string) { return modelId.split('/').pop() ?? modelId; }
 export function hfModelInitial(modelId: string) { return hfShortModelName(modelId).replace(/[^a-z0-9]/ig, '').slice(0, 1).toUpperCase() || 'M'; }
+function ModelLogo({ model, className }: { model: HuggingFaceModel; className: string }) {
+  const modelId = huggingFaceModelId(model);
+  // Conversions name the model they were made from, whose developer is not the account that uploaded them.
+  const original = model.tags?.map(tag => /^base_model:([^:]+\/[^:]+)$/.exec(tag)?.[1]).find(Boolean) ?? modelId;
+  const logo = modelLogo(modelId) ?? modelLogo(original);
+  const account = !logo && original.includes('/') ? original.split('/')[0] : null;
+  const [avatar, setAvatar] = useState<string | null>(null);
+  useEffect(() => {
+    setAvatar(null);
+    if (!account) return;
+    let cancelled = false;
+    void accountAvatar(account).then(url => { if (!cancelled) setAvatar(url); });
+    return () => { cancelled = true; };
+  }, [account]);
+  // Decorative: the model name is next to it.
+  return (
+    <div className={`${className}${logo ? ' hasLogo' : avatar ? ' hasAvatar' : ''}`} aria-hidden="true">
+      {logo || avatar ? <img src={logo ?? avatar!} alt="" /> : hfModelInitial(modelId)}
+    </div>
+  );
+}
 export function hfLastUpdated(model: HuggingFaceModel) {
   if (!model.lastModified) return 'Unknown';
   const diff = Math.max(0, Date.now() - new Date(model.lastModified).getTime());
@@ -1509,7 +1531,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                     const listFit = repoFit?.recommended?.fit ?? repoFit?.options.reduce<typeof repoFit.options[number] | null>((best, option) => (!best || (option.fit.weightsBytes && option.fit.weightsBytes < (best.fit.weightsBytes || Infinity)) ? option : best), null)?.fit ?? null;
                     return (
                       <button key={modelId} type="button" className={modelId === selectedHfModelIdValue ? 'hfModelListItem active' : 'hfModelListItem'} onClick={() => { setSelectedHfModelId(modelId); setSelectedHfFileKey(null); }}>
-                        <div className="hfModelAvatar">{hfModelInitial(modelId)}</div>
+                        <ModelLogo model={model} className="hfModelAvatar" />
                         <div className="hfModelListText">
                           <div className="hfModelListName">
                             <strong>{hfShortModelName(modelId)}</strong>
@@ -1557,7 +1579,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                       {/* Header */}
                       <div className="hfDetailHeader">
                         <Group gap="sm" wrap="nowrap" className="hfDetailTitleRow">
-                          <div className="hfDetailIcon">◈</div>
+                          <ModelLogo model={selectedHfModel} className="hfDetailIcon" />
                           <div className="hfDetailTitleBlock">
                             <Text className="hfDetailAuthor">{selectedHfModelIdValue.split('/')[0] ?? 'Hugging Face'}</Text>
                             <button type="button" className="hfDetailTitle" onClick={() => openHuggingFaceModel(selectedHfModelIdValue)}>{hfShortModelName(selectedHfModelIdValue)}</button>

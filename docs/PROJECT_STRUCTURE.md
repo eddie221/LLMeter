@@ -35,6 +35,7 @@ src/
 ├── types.ts                # Shared TypeScript type definitions
 ├── constants.ts            # App-wide constants (vision pipeline tags, etc.)
 ├── vite-env.d.ts           # Vite client type references (CSS imports, env vars)
+├── assets/model-logos/     # Model family logos (from Lobe Icons, see NOTICE)
 ├── components/
 │   ├── common.tsx          # Shared UI components (ErrorCard, etc.)
 │   └── FitRadar.tsx        # Model fit radar, memory bar and fit card (Import Model)
@@ -44,6 +45,7 @@ src/
 │   └── useTableState.ts    # Filters + search + pagination state for tables (pairs with TableControls)
 ├── lib/
 │   ├── modelFit.ts         # GGUF header / config.json parsing, memory, speed and calibration estimates
+│   ├── modelLogo.ts        # Model logo by name or publisher, Hugging Face avatars for the rest
 │   └── pagination.ts       # Table pagination and search helpers
 └── styles/                 # Modular CSS (loaded via styles/index.css)
     ├── index.css           # @import barrel for all style modules
