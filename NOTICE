@@ -10,6 +10,12 @@ releases when the computer has none; they keep their own licenses:
   Python Software Foundation License and the licenses of its libraries
   https://github.com/astral-sh/python-build-standalone
 
+LLMeter includes model logos (src/assets/model-logos) from Lobe Icons,
+Copyright (c) 2023 LobeHub, under the MIT License (same terms as below).
+https://github.com/lobehub/lobe-icons
+The logos are trademarks of their owners. They only show which family a model
+belongs to and do not mean that the owners endorse LLMeter.
+
 llama.cpp license
 -----------------
 

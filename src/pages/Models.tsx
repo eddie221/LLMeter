@@ -50,6 +50,7 @@ import { useAsyncData } from '../hooks/useAsyncData';
 import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
 import { useTableState } from '../hooks/useTableState';
 import { formatBytes } from '../lib/format';
+import { modelLogo } from '../lib/modelLogo';
 import { FitBadge, FitPanel } from '../components/FitRadar';
 import { useMachineFit, useRepoFits, type FitCandidate } from '../hooks/useModelFit';
 import { fetchGgufStructure, PREFERENCES, speedRange, formatContext } from '../lib/modelFit';
@@ -165,6 +166,11 @@ export function huggingFaceResolveUrl(modelId: string, fileName: string) { retur
 export function huggingFaceLicense(model: HuggingFaceModel) { return model.tags?.find(item => item.startsWith('license:'))?.replace('license:', '') ?? 'Unknown'; }
 export function hfShortModelName(modelId: string) { return modelId.split('/').pop() ?? modelId; }
 export function hfModelInitial(modelId: string) { return hfShortModelName(modelId).replace(/[^a-z0-9]/ig, '').slice(0, 1).toUpperCase() || 'M'; }
+function ModelLogo({ modelId, className }: { modelId: string; className: string }) {
+  const logo = modelLogo(modelId);
+  // Decorative: the model name is next to it.
+  return <div className={logo ? `${className} hasLogo` : className} aria-hidden="true">{logo ? <img src={logo} alt="" /> : hfModelInitial(modelId)}</div>;
+}
 export function hfLastUpdated(model: HuggingFaceModel) {
   if (!model.lastModified) return 'Unknown';
   const diff = Math.max(0, Date.now() - new Date(model.lastModified).getTime());
@@ -1509,7 +1515,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                     const listFit = repoFit?.recommended?.fit ?? repoFit?.options.reduce<typeof repoFit.options[number] | null>((best, option) => (!best || (option.fit.weightsBytes && option.fit.weightsBytes < (best.fit.weightsBytes || Infinity)) ? option : best), null)?.fit ?? null;
                     return (
                       <button key={modelId} type="button" className={modelId === selectedHfModelIdValue ? 'hfModelListItem active' : 'hfModelListItem'} onClick={() => { setSelectedHfModelId(modelId); setSelectedHfFileKey(null); }}>
-                        <div className="hfModelAvatar">{hfModelInitial(modelId)}</div>
+                        <ModelLogo modelId={modelId} className="hfModelAvatar" />
                         <div className="hfModelListText">
                           <div className="hfModelListName">
                             <strong>{hfShortModelName(modelId)}</strong>
@@ -1557,7 +1563,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                       {/* Header */}
                       <div className="hfDetailHeader">
                         <Group gap="sm" wrap="nowrap" className="hfDetailTitleRow">
-                          <div className="hfDetailIcon">◈</div>
+                          <ModelLogo modelId={selectedHfModelIdValue} className="hfDetailIcon" />
                           <div className="hfDetailTitleBlock">
                             <Text className="hfDetailAuthor">{selectedHfModelIdValue.split('/')[0] ?? 'Hugging Face'}</Text>
                             <button type="button" className="hfDetailTitle" onClick={() => openHuggingFaceModel(selectedHfModelIdValue)}>{hfShortModelName(selectedHfModelIdValue)}</button>

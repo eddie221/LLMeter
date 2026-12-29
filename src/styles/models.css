@@ -352,6 +352,17 @@
   width: 46px;
 }
 
+/* White, because several logos are black. */
+.hfModelAvatar.hasLogo,
+.hfDetailIcon.hasLogo {
+  background: #fff;
+}
+
+.hasLogo img {
+  height: 62%;
+  width: 62%;
+}
+
 .hfModelListText {
   display: grid;
   gap: 2px;
