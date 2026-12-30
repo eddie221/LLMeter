@@ -536,6 +536,11 @@ impl ModelRuntime {
         })
     }
 
+    /// Whether a loaded model reads images: a GGUF with its vision projector.
+    pub async fn reads_images(&self, model_name: &str) -> bool {
+        self.inner.lock().await.get(model_name).is_some_and(|m| m.backend == RuntimeBackend::LlamaCpp && m.model.mmproj_path.is_some())
+    }
+
     /// What `/v1/models` reports about each loaded model, by runtime name.
     pub async fn model_infos(&self) -> HashMap<String, ModelInfo> {
         self.inner.lock().await.iter().map(|(name, m)| (name.clone(), m.info.clone())).collect()

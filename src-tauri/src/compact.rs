@@ -287,6 +287,7 @@ async fn summarize(
     // Too long for that, or the model answered with a tool call: only the older messages,
     // without tools, leaving out the oldest ones when even those do not fit.
     ask.tools = None;
+    ask.parallel_tool_calls = None;
     let mut from = 0;
     loop {
         let part = &older[from..];

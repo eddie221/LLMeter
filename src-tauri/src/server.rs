@@ -3,7 +3,7 @@ use crate::db::{AuthContext, Db, SOURCE_WEB, WEB_SESSION_LABEL};
 use crate::inference::{
     PartialReply,
     run_chat, run_chat_with, ChatCompletionRequest, ChatCompletionResponse, ChatMessage,
-    ChatMessageContent,
+    ChatContentPart, ChatImageUrl, ChatMessageContent,
 };
 use crate::model_runtime::{ModelRuntime, TaskOwner};
 use crate::tls::{is_loopback_host, ConnInfo, SecureListener, Tls};
@@ -1402,7 +1402,9 @@ async fn chat_completions(
                 .as_ref()
                 .and_then(|options| options["include_usage"].as_bool())
                 .unwrap_or(false);
-            (body.request, body.stream == Some(true), include_usage)
+            let mut request = body.request;
+            request.fold_developer_messages();
+            (request, body.stream == Some(true), include_usage)
         }
         Err(err) => {
             let message = format!("Invalid chat completions request body: {err}");
@@ -2062,6 +2064,7 @@ async fn anthropic_messages(
             system_texts.push(content);
         }
     }
+    let reads_images = state.runtime.reads_images(&model).await;
     let mut messages = Vec::new();
     for message in &payload.messages {
         if message.role == "system" || message.role == "developer" {
@@ -2071,7 +2074,7 @@ async fn anthropic_messages(
             }
             continue;
         }
-        anthropic_message_to_openai(&message.role, &message.content, &mut messages);
+        anthropic_message_to_openai(&message.role, &message.content, reads_images, &mut messages);
     }
     if !system_texts.is_empty() {
         messages.insert(
@@ -2117,6 +2120,7 @@ async fn anthropic_messages(
             .tool_choice
             .as_ref()
             .and_then(anthropic_tool_choice_to_openai),
+        parallel_tool_calls: None,
     };
 
     if payload.stream == Some(true) {
@@ -2155,13 +2159,7 @@ async fn anthropic_messages(
                 cached_tokens: result.cached_tokens,
                 tokens_per_second: result.tokens_per_second,
             });
-            let tool_blocks = result
-                .response
-                .choices
-                .first()
-                .and_then(|choice| choice.message.tool_calls.as_deref())
-                .map(openai_tool_calls_to_anthropic)
-                .unwrap_or_default();
+            let (tool_blocks, stop_reason) = anthropic_tool_blocks(&result.response);
             {
                 let mut content = Vec::new();
                 if !result.output_text.is_empty() || tool_blocks.is_empty() {
@@ -2174,7 +2172,7 @@ async fn anthropic_messages(
                     "role": "assistant",
                     "model": model,
                     "content": content,
-                    "stop_reason": if tool_blocks.is_empty() { "end_turn" } else { "tool_use" },
+                    "stop_reason": stop_reason,
                     "stop_sequence": null,
                     "usage": {
                         "input_tokens": result.input_tokens,
@@ -2280,9 +2278,12 @@ fn anthropic_tool_choice_to_openai(choice: &serde_json::Value) -> Option<serde_j
 /// Split one Anthropic message into the OpenAI messages it maps to, appending them to `out`.
 /// `tool_use` blocks become `tool_calls` on the assistant turn; each `tool_result` block
 /// becomes its own `tool` message, which must lead so it stays adjacent to the calls it answers.
+/// Images, also those in tool results, go in the user message after them, because chat
+/// templates only expect text from a tool. A model that cannot read them gets a note instead.
 fn anthropic_message_to_openai(
     role: &str,
     content: &serde_json::Value,
+    reads_images: bool,
     out: &mut Vec<ChatMessage>,
 ) {
     let blocks = match content {
@@ -2296,7 +2297,9 @@ fn anthropic_message_to_openai(
         }
     };
 
-    let mut text_parts: Vec<String> = Vec::new();
+    // Images from tool results, then the message's own text and images in their order.
+    let mut result_images: Vec<ChatContentPart> = Vec::new();
+    let mut parts: Vec<ChatContentPart> = Vec::new();
     let mut tool_calls: Vec<serde_json::Value> = Vec::new();
     let mut tool_results: Vec<ChatMessage> = Vec::new();
 
@@ -2315,38 +2318,98 @@ fn anthropic_message_to_openai(
                 }));
             }
             Some("tool_result") => {
-                let mut message = ChatMessage::new(
-                    "tool",
-                    ChatMessageContent::text(
-                        block
-                            .get("content")
-                            .map(anthropic_content_to_text)
-                            .unwrap_or_default(),
-                    ),
-                );
+                let mut lines = Vec::new();
+                if block["is_error"] == true {
+                    // OpenAI's tool messages have no error flag.
+                    lines.push("[The tool call failed]".to_string());
+                }
+                lines.extend(block.get("content").map(anthropic_content_to_text).filter(|text| !text.is_empty()));
+                for image in block["content"].as_array().into_iter().flatten().filter(|item| item["type"] == "image") {
+                    match anthropic_image_to_openai(image).filter(|_| reads_images) {
+                        Some(part) => {
+                            lines.push("[Image returned by the tool: shown in the next message]".into());
+                            result_images.push(part);
+                        }
+                        None => lines.push(IMAGE_NOT_READ.into()),
+                    }
+                }
+                let mut message = ChatMessage::new("tool", ChatMessageContent::text(lines.join("\n")));
                 message.tool_call_id = block
                     .get("tool_use_id")
                     .and_then(|value| value.as_str())
                     .map(String::from);
                 tool_results.push(message);
             }
+            Some("image") => parts.push(
+                anthropic_image_to_openai(block).filter(|_| reads_images).unwrap_or_else(|| text_part(IMAGE_NOT_READ.into())),
+            ),
             _ => {
                 let text = anthropic_content_to_text(block);
                 if !text.trim().is_empty() {
-                    text_parts.push(text);
+                    parts.push(text_part(text));
                 }
             }
         }
     }
 
     out.append(&mut tool_results);
-    if !text_parts.is_empty() || !tool_calls.is_empty() {
-        let mut message = ChatMessage::new(role, ChatMessageContent::text(text_parts.join("\n")));
+    if !result_images.is_empty() {
+        result_images.insert(0, text_part("Images returned by the tool:".into()));
+    }
+    result_images.append(&mut parts);
+    let parts = result_images;
+    if !parts.is_empty() || !tool_calls.is_empty() {
+        let content = if parts.iter().any(|part| part.image_url.is_some()) {
+            ChatMessageContent::Parts(parts)
+        } else {
+            ChatMessageContent::text(parts.into_iter().filter_map(|part| part.text).collect::<Vec<_>>().join("\n"))
+        };
+        let mut message = ChatMessage::new(role, content);
         if !tool_calls.is_empty() {
             message.tool_calls = Some(tool_calls);
         }
         out.push(message);
     }
+}
+
+const IMAGE_NOT_READ: &str = "[Image left out: this model cannot read images]";
+
+fn text_part(text: String) -> ChatContentPart {
+    ChatContentPart { kind: "text".into(), text: Some(text), image_url: None }
+}
+
+/// Anthropic image block → OpenAI `image_url` part. `None` for sources that are neither
+/// inline data nor a URL (uploaded files).
+fn anthropic_image_to_openai(block: &serde_json::Value) -> Option<ChatContentPart> {
+    let source = &block["source"];
+    let url = match source["type"].as_str()? {
+        "base64" => format!("data:{};base64,{}", source["media_type"].as_str()?, source["data"].as_str()?),
+        "url" => source["url"].as_str()?.to_string(),
+        _ => return None,
+    };
+    Some(ChatContentPart { kind: "image_url".into(), text: None, image_url: Some(ChatImageUrl { url }) })
+}
+
+/// The `tool_use` blocks and `stop_reason` of a reply. A reply cut off at its token limit is
+/// `max_tokens`, and calls whose arguments were not finished are left out: with empty or
+/// guessed input the client might run them.
+fn anthropic_tool_blocks(response: &ChatCompletionResponse) -> (Vec<serde_json::Value>, &'static str) {
+    let Some(choice) = response.choices.first() else { return (Vec::new(), "end_turn") };
+    let mut calls = choice.message.tool_calls.clone().unwrap_or_default();
+    let finished = matches!(choice.finish_reason.as_deref(), Some("stop" | "tool_calls"));
+    if !finished {
+        calls.retain(|call| match &call["function"]["arguments"] {
+            serde_json::Value::String(raw) => serde_json::from_str::<serde_json::Value>(raw).is_ok_and(|v| v.is_object()),
+            arguments => arguments.is_object(),
+        });
+    }
+    let blocks = openai_tool_calls_to_anthropic(&calls);
+    let stop_reason = match choice.finish_reason.as_deref() {
+        Some("length") => "max_tokens",
+        _ if blocks.is_empty() => "end_turn",
+        _ => "tool_use",
+    };
+    (blocks, stop_reason)
 }
 
 /// OpenAI `tool_calls` → Anthropic `tool_use` content blocks. `arguments` arrives as a
@@ -2432,6 +2495,7 @@ fn anthropic_tail_events(
     text_already_open: bool,
     output_text: &str,
     tool_blocks: &[serde_json::Value],
+    stop_reason: &str,
     input_tokens: i64,
     output_tokens: i64,
 ) -> Vec<AnthropicEvent> {
@@ -2487,7 +2551,7 @@ fn anthropic_tail_events(
         json!({
             "type": "message_delta",
             "delta": {
-                "stop_reason": if tool_blocks.is_empty() { "end_turn" } else { "tool_use" },
+                "stop_reason": stop_reason,
                 "stop_sequence": null
             },
             "usage": { "input_tokens": input_tokens, "output_tokens": output_tokens }
@@ -2533,13 +2597,7 @@ async fn anthropic_stream(
         let started = text_open.load(Ordering::SeqCst);
         match outcome {
             Some(Ok(result)) => {
-                let tool_blocks = result
-                    .response
-                    .choices
-                    .first()
-                    .and_then(|choice| choice.message.tool_calls.as_deref())
-                    .map(openai_tool_calls_to_anthropic)
-                    .unwrap_or_default();
+                let (tool_blocks, stop_reason) = anthropic_tool_blocks(&result.response);
                 let mut events = Vec::new();
                 if !started {
                     events.push(anthropic_message_start(&id, &model, result.input_tokens));
@@ -2548,6 +2606,7 @@ async fn anthropic_stream(
                     started,
                     &result.output_text,
                     &tool_blocks,
+                    stop_reason,
                     result.input_tokens,
                     result.output_tokens,
                 ));
@@ -2682,6 +2741,7 @@ async fn simple_chat(
         reasoning_effort: None,
         tools: None,
         tool_choice: None,
+        parallel_tool_calls: None,
     };
 
     match run_chat(&state.db, &state.runtime, completion_request, &TaskOwner::new(auth.user_id, auth.api_key_prefix.clone(), "/api/v1/chat")).await {
@@ -3130,6 +3190,7 @@ mod anthropic_tool_tests {
                 { "type": "text", "text": "Writing it now." },
                 { "type": "tool_use", "id": "toolu_1", "name": "Write", "input": { "file_path": "/tmp/a.py" } }
             ]),
+            true,
             &mut out,
         );
         assert_eq!(out.len(), 1);
@@ -3154,6 +3215,7 @@ mod anthropic_tool_tests {
                 { "type": "tool_result", "tool_use_id": "toolu_1", "content": "wrote 12 lines" },
                 { "type": "text", "text": "now run it" }
             ]),
+            true,
             &mut out,
         );
         assert_eq!(out.len(), 2);
@@ -3191,7 +3253,7 @@ mod anthropic_tool_tests {
     #[test]
     fn plain_string_content_is_unchanged() {
         let mut out = Vec::new();
-        anthropic_message_to_openai("user", &json!("hello"), &mut out);
+        anthropic_message_to_openai("user", &json!("hello"), true, &mut out);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].content.to_log_text(), "hello");
         assert!(out[0].tool_calls.is_none());
@@ -3201,6 +3263,57 @@ mod anthropic_tool_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_off_reply_reports_max_tokens_and_drops_unfinished_calls() {
+        let call = |name: &str, arguments: &str| json!({"id": name, "type": "function", "function": {"name": name, "arguments": arguments}});
+        let calls = || Some(vec![call("done", r#"{"path":"a"}"#), call("cut", r#"{"path":"b","text":"hal"#), call("named", "")]);
+        let names = |blocks: &[serde_json::Value]| blocks.iter().map(|b| b["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+
+        let mut reply = response("", calls());
+        reply.choices[0].finish_reason = Some("length".into());
+        let (blocks, stop_reason) = anthropic_tool_blocks(&reply);
+        assert_eq!((names(&blocks), stop_reason), (vec!["done".to_string()], "max_tokens"));
+
+        // The engine stopped without saying why.
+        reply.choices[0].finish_reason = None;
+        let (blocks, stop_reason) = anthropic_tool_blocks(&reply);
+        assert_eq!((names(&blocks), stop_reason), (vec!["done".to_string()], "tool_use"));
+
+        // A finished call may have no arguments.
+        let (blocks, stop_reason) = anthropic_tool_blocks(&response("", Some(vec![call("now", "")])));
+        assert_eq!((blocks[0]["input"].clone(), stop_reason), (json!({}), "tool_use"));
+        assert_eq!(anthropic_tool_blocks(&response("hi", None)).1, "end_turn");
+    }
+
+    #[test]
+    fn tool_errors_and_images_reach_the_model() {
+        let image = json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "QUJD" } });
+        let content = json!([
+            { "type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": "no such file" },
+            { "type": "tool_result", "tool_use_id": "t2", "content": [{ "type": "text", "text": "saved" }, image] },
+            { "type": "text", "text": "what is on it?" }
+        ]);
+        let mut out = Vec::new();
+        anthropic_message_to_openai("user", &content, true, &mut out);
+        assert_eq!(out.iter().map(|m| m.role.as_str()).collect::<Vec<_>>(), ["tool", "tool", "user"]);
+        assert_eq!(out[0].content.to_log_text(), "[The tool call failed]\nno such file");
+        assert!(out[1].content.to_log_text().starts_with("saved\n[Image returned"));
+        let sent = serde_json::to_value(&out[2].content).unwrap();
+        assert_eq!(sent[1]["image_url"]["url"], "data:image/png;base64,QUJD");
+        assert_eq!(sent[2]["text"], "what is on it?");
+
+        // A model without vision gets a note, and only text.
+        let mut out = Vec::new();
+        anthropic_message_to_openai("user", &content, false, &mut out);
+        assert_eq!(out[1].content.to_log_text(), format!("saved\n{IMAGE_NOT_READ}"));
+        assert!(matches!(&out[2].content, ChatMessageContent::Text(text) if text == "what is on it?"));
+
+        // An image the user attached.
+        let mut out = Vec::new();
+        anthropic_message_to_openai("user", &json!([image]), true, &mut out);
+        assert!(matches!(&out[0].content, ChatMessageContent::Parts(parts) if parts.len() == 1));
+    }
 
     fn response(text: &str, tool_calls: Option<Vec<serde_json::Value>>) -> ChatCompletionResponse {
         let mut message = ChatMessage::new("assistant", ChatMessageContent::text(text.to_string()));
@@ -3232,11 +3345,12 @@ mod tests {
     fn anthropic_tail_closes_streamed_text_or_sends_it_whole() {
         let names = |events: &[AnthropicEvent]| events.iter().map(|(name, _)| *name).collect::<Vec<_>>();
         // Text already streamed: only close it.
-        let tail = anthropic_tail_events(true, "abc", &[], 1, 2);
+        let tail = anthropic_tail_events(true, "abc", &[], "max_tokens", 1, 2);
         assert_eq!(names(&tail), ["content_block_stop", "message_delta", "message_stop"]);
+        assert_eq!(tail[1].1["delta"]["stop_reason"], "max_tokens");
         // Nothing streamed: send the text, then a tool_use block at the next index.
         let tool = json!({"type":"tool_use","id":"t1","name":"f","input":{"a":1}});
-        let tail = anthropic_tail_events(false, "abc", &[tool], 1, 2);
+        let tail = anthropic_tail_events(false, "abc", &[tool], "tool_use", 1, 2);
         assert_eq!(tail[1].1["delta"]["text"], "abc");
         assert_eq!(tail[3].1["index"], 1);
         assert_eq!(tail[3].1["content_block"]["type"], "tool_use");
