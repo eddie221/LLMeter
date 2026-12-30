@@ -176,6 +176,7 @@ const webCommands: Record<string, (a: Args) => Promise<unknown>> = {
     request_endpoint: a?.filter?.request_endpoint || undefined, request_status: a?.filter?.request_status || undefined,
   })}`),
   list_logs: a => get(`/web/logs${query({ search: a?.search })}`),
+  user_usage: a => get(`/web/usage${query({ scope: a?.scope })}`),
   queue_status: a => get(`/web/queue${query({ scope: a?.scope })}`),
   list_users: async () => (await get('/web/admin').catch(() => ({ users: [] }))).users,
 

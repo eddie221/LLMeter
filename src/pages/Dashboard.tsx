@@ -26,11 +26,13 @@ import type {
   TimeRange,
   TokenUsagePoint,
   UserAccount,
+  UserUsage,
 } from '../types';
 import { modelChartColors, timeRangeOptions } from '../constants';
 import { Header, ErrorCard, NoMatches, Segmented, TableControls } from '../components/common';
 import { Bi } from '../components/Bi';
 import { useTableState } from '../hooks/useTableState';
+import { CurrentUsageCard } from '../components/CurrentUsage';
 import { UsageDetailModal } from './UsageDetail';
 import type { UsageDetailFocus } from './UsageDetail';
 import { InferenceParamsPanel } from '../components/InferenceParams';
@@ -680,6 +682,10 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
     { label: 'Models', value: String(modelUsage.length) },
     { label: 'Active days', value: String(activeDays) },
   ];
+  const usage = useAsyncData<UserUsage[]>(
+    () => invoke('user_usage', { requesterUserId: currentUser.id, requesterRole: currentUser.role, scope }),
+    [currentUser.id, currentUser.role, scope],
+  );
   const queue = useAsyncData<QueueSnapshot>(
     () => invoke('queue_status', { requesterUserId: currentUser.id, requesterRole: currentUser.role, scope: 'mine' }),
     [currentUser.id, currentUser.role],
@@ -733,7 +739,7 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
   };
   const rangeText = rangeLabel(timeRange, customStart, customEnd);
   return <Stack>
-    <Header title="Overview" subtitle="Tokens metered through this machine." onRefresh={reload} actions={<Button variant="default" leftSection={<Bi name="download" />} onClick={downloadShownCsv} disabled={!data}>Export CSV</Button>} />
+    <Header title="Overview" subtitle="Tokens metered through this machine." onRefresh={() => { void reload(); void usage.reload(); }} actions={<Button variant="default" leftSection={<Bi name="download" />} onClick={downloadShownCsv} disabled={!data}>Export CSV</Button>} />
     {error ? <ErrorCard message={error} /> : null}
     <Group className="filterRail" gap="sm">
       {scopeOptions.length > 1 ? <Select size="sm" w={170} aria-label="Whose usage" data={scopeOptions} value={scopeValue} onChange={changeScope} allowDeselect={false} /> : null}
@@ -772,6 +778,7 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
       <MeterCard view={view} onViewChange={setView} cost={cost} activeDays={activeDays} rangeText={rangeText} total={totalTokens} readouts={readouts} inputShare={totalTokens > 0 ? (data?.input_tokens ?? 0) / totalTokens : null} peak={peakDay && peakDay.total_tokens > 0 ? `${shortDate(peakDay.day)} · ${formatCompact(peakDay.total_tokens)} tokens` : null} />
       <LoadedModelsCard models={queue.data?.models ?? null} />
     </div>
+    <CurrentUsageCard usage={filterUserId ? usage.data?.filter((row) => row.target_id === Number(filterUserId)) : usage.data} error={usage.error} table={scope === 'all' && !filterUserId} />
     <div className="meterHeader">
       <Text component="h2" className="lbl cardTitle">{isCost ? 'Cost share' : 'Usage share'}</Text>
       <ViewSwitch view={view} onChange={setView} />

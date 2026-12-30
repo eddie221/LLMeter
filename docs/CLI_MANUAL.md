@@ -141,6 +141,16 @@ ID     Username             Display Name              Role     Enabled
 
 ---
 
+### `user usage`
+
+Shows what each user has used today and this month: tokens and cost, followed by the limit when there is one. With a username it shows only that user. Days start at midnight on this computer. Anonymous requests are listed when there are any this month.
+
+```bash
+llmeter user usage -u <username> -p <password> [<name>]
+```
+
+---
+
 ### `user create`
 
 Creates a new user account.

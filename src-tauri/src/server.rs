@@ -159,6 +159,7 @@ impl ServerManager {
             .route("/web/logs", get(web_logs))
             .route("/web/usage-detail", get(web_usage_detail))
             .route("/web/queue", get(web_queue))
+            .route("/web/usage", get(web_usage))
             .route("/web/server", get(web_server_state))
             .route("/web/admin/server/start", post(web_admin_start_server))
             .route("/web/admin/server/stop", post(web_admin_stop_server))
@@ -640,6 +641,20 @@ async fn web_logs(
 #[derive(Deserialize)]
 struct QueueQuery {
     scope: Option<String>,
+}
+
+/// What the key's user has used today and this month, and their limits. Admins can ask for `scope=all`.
+async fn web_usage(State(state): State<ApiState>, headers: HeaderMap, Query(query): Query<QueueQuery>) -> Response {
+    let auth = match authorize(&state.db, &headers) {
+        Ok(Some(auth)) => auth,
+        Ok(None) => return api_error(StatusCode::UNAUTHORIZED, "Enter a valid API key to view usage."),
+        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    };
+    let all = auth.role == "admin" && query.scope.as_deref() == Some("all");
+    match state.db.user_usage((!all).then_some(auth.user_id)) {
+        Ok(usage) => Json(usage).into_response(),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    }
 }
 
 /// The signed-in user's queued and running requests. Admins can ask for `scope=all`.

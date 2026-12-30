@@ -510,6 +510,27 @@ impl Db {
     /// Every usage limit with what is used so far, or only those a request of `owner` has to
     /// respect. Days and months are the ones of this computer's time zone.
     pub fn usage_limits(&self, owner: Option<&TaskOwner>) -> Result<Vec<UsageLimit>, String> {
+        self.measure_usage(owner.map(|o| o.user_id), owner.map(|o| o.source.as_str()), false)
+    }
+
+    /// What each user, or only `user_id`, has used today and this month, with or without a limit.
+    /// Anonymous requests are listed for everyone once there are any this month or they have a limit.
+    pub fn user_usage(&self, user_id: Option<i64>) -> Result<Vec<UserUsage>, String> {
+        let users: HashMap<_, _> = self.list_users()?.into_iter().map(|u| (u.id, u)).collect();
+        Ok(self
+            .measure_usage(user_id, None, true)?
+            .into_iter()
+            .filter(|u| u.scope == "user" && u.target_id != EVERY_USER)
+            .filter(|u| u.target_id != ANONYMOUS_USER || u.tokens_this_month > 0 || u.values != LimitValues::default())
+            .map(|usage| {
+                let user = users.get(&usage.target_id);
+                UserUsage { username: user.map(|u| u.username.clone()), display_name: user.map(|u| u.display_name.clone()), usage }
+            })
+            .collect())
+    }
+
+    /// `unlimited_users` also measures users without a limit.
+    fn measure_usage(&self, user_id: Option<i64>, source: Option<&str>, unlimited_users: bool) -> Result<Vec<UsageLimit>, String> {
         let conn = self.connect()?;
         let mut stmt = conn
             .prepare("SELECT scope, target_id, requests_per_minute, tokens_per_day, tokens_per_month, cost_per_day, cost_per_month FROM usage_limits")
@@ -527,7 +548,7 @@ impl Db {
             })
             .map_err(|err| err.to_string())?;
         let set: HashMap<_, _> = collect_rows(rows)?.into_iter().collect();
-        if set.is_empty() {
+        if set.is_empty() && !unlimited_users {
             return Ok(Vec::new());
         }
         let everyone = set.get(&("user".to_string(), EVERY_USER)).cloned().unwrap_or_default();
@@ -541,7 +562,7 @@ impl Db {
             )
             .map_err(|err| err.to_string())?;
         let rows = stmt
-            .query_map(params![owner.map(|o| o.user_id), owner.map(|o| &o.source)], |row| {
+            .query_map(params![user_id, source], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, Option<String>>(3)?))
             })
             .map_err(|err| err.to_string())?;
@@ -560,8 +581,8 @@ impl Db {
             ))
             .map_err(|err| err.to_string())?;
         let mut limits = Vec::new();
-        if owner.is_none() && everyone != LimitValues::default() {
-            limits.push(UsageLimit { scope: "user".into(), target_id: EVERY_USER, values: everyone.clone(), own: everyone.clone(), tokens_today: 0, tokens_this_month: 0, cost_today: 0.0, cost_this_month: 0.0 });
+        if user_id.is_none() && everyone != LimitValues::default() {
+            limits.push(UsageLimit { scope: "user".into(), target_id: EVERY_USER, values: everyone.clone(), own: everyone.clone(), tokens_today: 0, tokens_this_month: 0, cost_today: 0.0, cost_this_month: 0.0, unpriced_tokens_this_month: 0 });
         }
         for (scope, target_id, user_id, prefix) in targets {
             let own = set.get(&(scope.clone(), target_id)).cloned().unwrap_or_default();
@@ -573,15 +594,19 @@ impl Db {
                 cost_per_day: own.cost_per_day.or(base.cost_per_day).filter(|n| *n > 0.0),
                 cost_per_month: own.cost_per_month.or(base.cost_per_month).filter(|n| *n > 0.0),
             };
-            if own == LimitValues::default() && values == LimitValues::default() {
+            if own == LimitValues::default() && values == LimitValues::default() && !(unlimited_users && scope == "user") {
                 continue;
             }
-            let mut limit = UsageLimit { scope, target_id, values, own, tokens_today: 0, tokens_this_month: 0, cost_today: 0.0, cost_this_month: 0.0 };
+            let mut limit = UsageLimit { scope, target_id, values, own, tokens_today: 0, tokens_this_month: 0, cost_today: 0.0, cost_this_month: 0.0, unpriced_tokens_this_month: 0 };
             let rows = usage
                 .query_map(params![user_id, prefix], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?)))
                 .map_err(|err| err.to_string())?;
             for (model, today, input, output) in collect_rows(rows)? {
-                let cost = prices.get(price_key(&model)).map_or((0.0, 0.0), |price| price.cost(input, output));
+                let price = prices.get(price_key(&model));
+                let cost = price.map_or((0.0, 0.0), |price| price.cost(input, output));
+                if price.is_none() {
+                    limit.unpriced_tokens_this_month += input + output;
+                }
                 limit.tokens_this_month += input + output;
                 limit.cost_this_month += cost.0 + cost.1;
                 if today {

@@ -1765,6 +1765,13 @@ fn delete_api_key(state: State<'_, AppState>, key_id: i64) -> Result<(), String>
     state.db.delete_api_key(key_id)
 }
 
+/// The requester's usage today and this month; admins can ask for `scope` "all".
+#[tauri::command]
+fn user_usage(state: State<'_, AppState>, requester_user_id: i64, requester_role: String, scope: Option<String>) -> Result<Vec<UserUsage>, String> {
+    let all = requester_role == "admin" && scope.as_deref() == Some("all");
+    state.db.user_usage((!all).then_some(requester_user_id))
+}
+
 #[tauri::command]
 fn list_usage_limits(state: State<'_, AppState>, requester_role: String) -> Result<Vec<UsageLimit>, String> {
     require_admin(&requester_role)?;
@@ -2123,6 +2130,7 @@ pub fn run() {
             list_api_keys,
             create_api_key,
             delete_api_key,
+            user_usage,
             list_usage_limits,
             set_usage_limit,
             list_logs,

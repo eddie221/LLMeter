@@ -69,6 +69,11 @@ const CLI_GROUPS: CliGroup[] = [
         example: 'llmeter -u admin -p secret user list',
       },
       {
+        syntax: 'llmeter user usage',
+        description: 'Show the tokens and cost of every user, or of one, today and this month, with their limits.',
+        example: 'llmeter -u admin -p secret user usage alice',
+      },
+      {
         syntax: 'llmeter user create',
         description: 'Create a new user account.',
         options: [

@@ -481,6 +481,46 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             Ok(())
         }
 
+        ("user" | "users", "usage") => {
+            let db = open_db(&a)?;
+            authenticate(&db, &a)?;
+            let name = a.positional.get(2);
+            let id = match name {
+                Some(name) => Some(
+                    db.list_users()?
+                        .into_iter()
+                        .find(|u| !u.deleted && u.username.eq_ignore_ascii_case(name))
+                        .ok_or_else(|| format!("no user found with username '{name}'"))?
+                        .id,
+                ),
+                None => None,
+            };
+            let amount = |used: String, max: Option<String>| max.map_or(used.clone(), |max| format!("{used} / {max}"));
+            let cost = |value: f64| format!("${value:.4}");
+            println!(
+                "{:<20} {:<24} {:<24} {:<22} {}",
+                "Username", "Tokens today", "Tokens this month", "Cost today", "Cost this month"
+            );
+            println!("{}", "─".repeat(112));
+            let rows = db.user_usage(id)?;
+            for row in &rows {
+                let (u, max) = (&row.usage, &row.usage.values);
+                println!(
+                    "{:<20} {:<24} {:<24} {:<22} {}",
+                    row.username.as_deref().unwrap_or("(anonymous)"),
+                    amount(u.tokens_today.to_string(), max.tokens_per_day.map(|n| n.to_string())),
+                    amount(u.tokens_this_month.to_string(), max.tokens_per_month.map(|n| n.to_string())),
+                    amount(cost(u.cost_today), max.cost_per_day.map(cost)),
+                    amount(cost(u.cost_this_month), max.cost_per_month.map(cost)),
+                );
+            }
+            let unpriced: i64 = rows.iter().map(|row| row.usage.unpriced_tokens_this_month).sum();
+            if unpriced > 0 {
+                println!("costs leave out {unpriced} tokens this month of models without a price");
+            }
+            Ok(())
+        }
+
         ("user" | "users", "create") => {
             let db = open_db(&a)?;
             authenticate(&db, &a)?;
@@ -1074,6 +1114,7 @@ fn print_help() {
     println!("  server status                Show server running state and address\n");
     println!("USER COMMANDS");
     println!("  user list                    List all users");
+    println!("  user usage [<name>]          Tokens and cost today and this month, with limits");
     println!("  user create                  Create a new user");
     println!("    --new-username <u>           Username (required)");
     println!("    --new-password <p>           Password (required)");
