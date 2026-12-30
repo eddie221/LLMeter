@@ -234,21 +234,9 @@ fn validate_hugging_face_repo_file(file_name: &str) -> Result<(), String> {
     {
         return Err(format!("Invalid Hugging Face file path '{file_name}'."));
     }
-    let lower = file_name.to_ascii_lowercase();
-    let allowed = [
-        ".safetensors",
-        ".json",
-        ".model",
-        ".txt",
-        ".tiktoken",
-        ".spm",
-        ".vocab",
-        ".merges",
-    ];
-    if !allowed.iter().any(|suffix| lower.ends_with(suffix)) {
-        return Err(format!(
-            "Skipping unsupported Hugging Face repo file '{file_name}'."
-        ));
+    // oMLX, mlx-vlm and the GGUF converter run Python files they find in a model folder.
+    if file_name.to_ascii_lowercase().ends_with(".py") {
+        return Err(format!("'{file_name}' is a program; LLMeter does not download code from model repos."));
     }
     Ok(())
 }

@@ -256,21 +256,6 @@ export function huggingFaceGgufFiles(model: HuggingFaceModel) {
     .sort((a, b) => a.label.localeCompare(b.label));
 }
 
-export function huggingFaceConvertibleFiles(model: HuggingFaceModel): HuggingFaceRepoFileRequest[] {
-  const allowed = ['.safetensors', '.json', '.model', '.txt', '.tiktoken', '.spm', '.vocab', '.merges'];
-  return (model.siblings ?? [])
-    .map(file => ({ name: file.rfilename ?? '', size: file.size ?? file.lfs?.size ?? null }))
-    .filter(file => {
-      const lower = file.name.toLowerCase();
-      return allowed.some(suffix => lower.endsWith(suffix)) && !lower.includes('/.git') && !lower.endsWith('.gguf');
-    })
-    .sort((a, b) => {
-      const aWeight = a.name.toLowerCase().endsWith('.safetensors') ? 0 : 1;
-      const bWeight = b.name.toLowerCase().endsWith('.safetensors') ? 0 : 1;
-      return aWeight - bWeight || a.name.localeCompare(b.name);
-    });
-}
-
 export function huggingFaceTransformerFiles(model: HuggingFaceModel) {
   const transformerWeights = ['.safetensors', '.bin', '.h5', '.msgpack'];
   return (model.siblings ?? [])
@@ -502,8 +487,8 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     return () => clearInterval(id);
   }, [isAdmin]);
 
-  /** Adds one runnable model to the download queue: all its parts, and its projector and drafter if chosen. */
-  const queueDownload = async (input: { repo: string; kind: DownloadJob['kind']; files: HuggingFaceRepoFileRequest[]; mmproj?: HuggingFaceRepoFileRequest | null; drafter?: HuggingFaceRepoFileRequest | null }) => {
+  /** Adds one runnable model to the download queue. `files` picks the GGUF version; other kinds take the whole repo. */
+  const queueDownload = async (input: { repo: string; kind: DownloadJob['kind']; files?: HuggingFaceRepoFileRequest[]; mmproj?: HuggingFaceRepoFileRequest | null; drafter?: HuggingFaceRepoFileRequest | null }) => {
     setMessage(null);
     setHfError(null);
     setAddingDownload(true);
@@ -699,7 +684,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const selectedHfModel = filteredHfModels.find(model => huggingFaceModelId(model) === selectedHfModelId) ?? filteredHfModels[0] ?? null;
   const selectedHfModelIdValue = selectedHfModel ? huggingFaceModelId(selectedHfModel) : 'unknown';
   const selectedHfFiles = selectedHfModel ? huggingFaceGgufFiles(selectedHfModel) : [];
-  const selectedHfConvertibleFiles = selectedHfModel ? huggingFaceConvertibleFiles(selectedHfModel) : [];
+  const selectedHfHasWeights = selectedHfModel?.siblings?.some(file => file.rfilename?.toLowerCase().endsWith('.safetensors')) ?? false;
   const selectedHfIsMlx = selectedHfModel?.tags?.includes('mlx') ?? false;
   const selectedMlxDownloaded = selectedHfIsMlx && (data ?? []).some(m => m.format === 'mlx' && m.hf_repo === selectedHfModelIdValue);
   // The same keys as `DownloadJob.key`.
@@ -1584,10 +1569,10 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                           <Stack gap="sm">
                             <Text c="dimmed" size="sm">{selectedHfIsMlx ? 'Download the MLX model directly and run it with oMLX.' : 'No GGUF file listed. Download weights and convert locally with llama.cpp.'}</Text>
                             {convertDownload ? <DownloadProgress job={convertDownload} /> : null}
-                            <Button loading={addingDownload} disabled={selectedMlxDownloaded || Boolean(convertDownload) || selectedHfConvertibleFiles.length === 0} onClick={() => void queueDownload({ repo: selectedHfModelIdValue, kind: selectedHfKind, files: selectedHfConvertibleFiles })}>
+                            <Button loading={addingDownload} disabled={selectedMlxDownloaded || Boolean(convertDownload) || !selectedHfHasWeights} onClick={() => void queueDownload({ repo: selectedHfModelIdValue, kind: selectedHfKind })}>
                               {selectedMlxDownloaded ? '✓ Downloaded' : convertDownload ? (convertDownload.status === 'queued' ? 'In the queue' : convertDownload.status === 'converting' ? 'Converting…' : 'Downloading…') : `${anyDownloadActive ? 'Add to queue: ' : ''}${selectedHfIsMlx ? 'Download MLX' : 'Download + Convert to GGUF'}`}
                             </Button>
-                            <Text c="dimmed" size="xs">{selectedHfIsMlx ? 'Keeps the original MLX weights and tokenizer. No GGUF conversion required.' : 'Requires convert_hf_to_gguf.py from llama.cpp in Server Settings. Default output type: q8_0.'}</Text>
+                            <Text c="dimmed" size="xs">{selectedHfIsMlx ? 'Downloads the whole repo except Python files. No GGUF conversion required.' : 'Requires convert_hf_to_gguf.py from llama.cpp in Server Settings. Default output type: q8_0.'}</Text>
                           </Stack>
                         )}
                       </Card>

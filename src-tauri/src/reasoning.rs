@@ -130,6 +130,12 @@ fn template_levels(template: &str) -> Vec<String> {
         if let Some(list) = list {
             let list = &list[..list.find([')', ']']).unwrap_or(list.len())];
             checked.extend(quoted_levels(list));
+        } else if let Some(name) = rest.strip_prefix("not in ").or_else(|| rest.strip_prefix("in ")) {
+            // Muse Glimmer: the list or map it checks against is a variable.
+            let end = name.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(name.len());
+            if let Some((_, value)) = template.split_once(&format!("set {} = ", &name[..end])) {
+                checked.extend(quoted_levels(&value[..value.find("%}").unwrap_or(value.len())]));
+            }
         } else if let Some(value) = rest.strip_prefix("==") {
             let value = &value[..value.find("%}").unwrap_or(value.len())];
             compared.extend(quoted_levels(value).into_iter().take(1));
@@ -262,6 +268,11 @@ mod tests {
         // gpt-oss: prints whatever level it is given and cannot stop thinking.
         let gpt_oss = "{%- if reasoning_effort is not defined %}{%- set reasoning_effort = \"medium\" %}{%- endif %}{{- \"Reasoning: \" + reasoning_effort }}";
         assert_eq!(options(gpt_oss), Some(support(&["low", "medium", "high"], None)));
+        // Muse Glimmer: looks the level up in a map and cannot stop thinking.
+        let muse = "{%- set reasoning_effort = reasoning_effort | default('xhigh', true) -%}\n{%- set reasoning_effort_map = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512} -%}\n\
+            {%- if not (reasoning_effort is string and reasoning_effort in reasoning_effort_map) -%}{{- raise_exception('no') -}}{%- endif -%}";
+        assert_eq!(options(muse), Some(support(&["low", "medium", "high", "xhigh"], None)));
+        assert_eq!(detect(muse).unwrap().default_effort.as_deref(), Some("xhigh"));
         // DeepSeek style: a bare `thinking` switch and one special level.
         let deepseek = "{% if not thinking is defined %}{% set thinking = false %}{% endif %}{% if reasoning_effort == 'max' %}x{% endif %}";
         assert_eq!(options(deepseek), Some(support(&["low", "medium", "high", "max"], Some("thinking"))));
