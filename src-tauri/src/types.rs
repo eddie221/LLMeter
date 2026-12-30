@@ -201,6 +201,10 @@ pub struct ModelRecord {
     /// are listed (`model_runtime::model_domain`), not stored.
     #[serde(default)]
     pub domain: Option<String>,
+    /// Thinking options read from the model's files, loaded or not. Filled in with `domain`.
+    /// `None` = no chat template found, so unknown.
+    #[serde(default)]
+    pub reasoning: Option<crate::model_info::ReasoningInfo>,
 }
 
 /// One request in a model's queue, as shown on the Queue page.

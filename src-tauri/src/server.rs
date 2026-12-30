@@ -722,7 +722,7 @@ async fn web_models(State(state): State<ApiState>, headers: HeaderMap) -> Respon
                 Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
             };
             for model in &mut models {
-                model.domain = Some(crate::model_runtime::model_domain(model).into());
+                crate::model_info::describe_files(model);
             }
             let loaded_models = state.runtime.statuses().await;
             Json(json!({ "models": models, "loaded_models": loaded_models })).into_response()

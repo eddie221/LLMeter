@@ -127,9 +127,9 @@ const CLI_GROUPS: CliGroup[] = [
     commands: [
       {
         syntax: 'llmeter model list',
-        description: 'List all imported models with their ID, name, format, and status.',
+        description: 'List all imported models with their ID, name, format, status, and thinking options.',
         options: [
-          { flag: '--detail', description: 'Show size, path, max context length, model type, and HF repo for each model' },
+          { flag: '--detail', description: 'Show size, path, max context length, model type, thinking options, and HF repo for each model' },
         ],
         example: 'llmeter -u admin -p secret model list --detail',
       },

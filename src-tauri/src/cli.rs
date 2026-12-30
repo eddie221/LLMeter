@@ -721,7 +721,9 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         ("model" | "models", "list") => {
             let db = open_db(&a)?;
             authenticate(&db, &a)?;
-            let models = db.list_models()?;
+            let mut models = db.list_models()?;
+            models.iter_mut().for_each(crate::model_info::describe_files);
+            let thinking = |m: &ModelRecord| m.reasoning.as_ref().map_or("-".to_string(), |r| r.to_string());
             let detail = a.flags.contains_key("detail");
             if detail {
                 for m in &models {
@@ -736,6 +738,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                     if let Some(t) = &m.model_type {
                         println!("  Type      : {t}");
                     }
+                    println!("  Thinking  : {}", thinking(m));
                     if let Some(repo) = &m.hf_repo {
                         println!("  HF Repo   : {repo}");
                     }
@@ -745,10 +748,10 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                     println!("no models imported");
                 }
             } else {
-                println!("{:<6} {:<40} {:<8} {}", "ID", "Name", "Format", "Status");
-                println!("{}", "─".repeat(62));
+                println!("{:<6} {:<40} {:<8} {:<8} {}", "ID", "Name", "Format", "Status", "Thinking");
+                println!("{}", "─".repeat(100));
                 for m in models {
-                    println!("{:<6} {:<40} {:<8} {}", m.id, m.name, m.format, m.status);
+                    println!("{:<6} {:<40} {:<8} {:<8} {}", m.id, m.name, m.format, m.status, thinking(&m));
                 }
             }
             Ok(())
@@ -1734,7 +1737,7 @@ fn print_help() {
     println!("                               (no admin sign-in needed; run it on the LLMeter computer)\n");
     println!("MODEL COMMANDS");
     println!("  model list                   List imported models");
-    println!("    --detail                     Show size, path, max context, type, and HF repo");
+    println!("    --detail                     Show size, path, max context, type, thinking options, and HF repo");
     println!("  model import --path <p>      Import a GGUF model file");
     println!("  model download <repo>...     Add Hugging Face models to the download queue of the running server");
     println!("    --file <version>             Version to download, e.g. Q4_K_M, when a repo has several");

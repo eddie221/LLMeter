@@ -224,6 +224,7 @@ function modelRows(models, loadedModels) {
     type: model.model_type ?? 'GGUF · TEXT',
     status: loadedIds.has(model.id) ? 'loaded' : model.status,
     size: formatSize(model.size_bytes),
+    thinking: thinkingLabel(model.reasoning),
   }));
 }
 
@@ -253,7 +254,11 @@ function apiModelRows(models) {
 function thinkingLabel(reasoning) {
   if (!reasoning) return '-';
   if (!reasoning.supported) return 'no';
-  return reasoning.levels.length ? reasoning.levels.join('/') : 'on/off';
+  const hasLevels = reasoning.levels.length > 0;
+  const choices = [...(reasoning.can_disable ? ['off'] : []), ...(hasLevels ? reasoning.levels : ['on'])].join('/');
+  const whenOn = hasLevels ? reasoning.default_effort : reasoning.default_enabled && 'on';
+  const standard = reasoning.default_enabled === false ? 'off' : whenOn;
+  return standard ? `${choices} (default ${standard})` : choices;
 }
 
 async function printStatus(baseUrl, args) {
@@ -328,6 +333,7 @@ async function main() {
       { key: 'format', label: 'Format' },
       { key: 'status', label: 'Status' },
       { key: 'size', label: 'Size' },
+      { key: 'thinking', label: 'Thinking' },
     ]);
     return;
   }

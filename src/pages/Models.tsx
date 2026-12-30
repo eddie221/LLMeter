@@ -26,6 +26,7 @@ import {
 } from '@mantine/core';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
+import { thinkingSummary } from '../lib/reasoning';
 import type {
   DownloadJob,
   HfFormatFilter,
@@ -1060,6 +1061,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                               <InfoRow label="Size" value={formatBytes(selectedModel.size_bytes)} />
                               <InfoRow label="Format" value={selectedModel.format ?? 'GGUF'} />
                               {selectedModel.context_length_max ? <InfoRow label="Max Context" value={selectedModel.context_length_max.toLocaleString() + ' tokens'} /> : null}
+                              <InfoRow label="Thinking" value={thinkingSummary(selectedModel.reasoning)} />
                               {selectedModel.hf_repo ? <InfoRow label="Source" value={selectedModel.hf_repo} /> : null}
                               <InfoRow label="Status" value={selectedModel.status} />
                             </>}
@@ -1146,7 +1148,12 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                       <Table.Tbody>
                         {visibleModels.map(model => (
                           <Table.Tr key={model.id} className={selectedModel?.id === model.id && !selectedLoadedName ? 'selectableModelRow selected' : 'selectableModelRow'} onClick={() => { setSelectedModelId(model.id); setSelectedLoadedName(null); }}>
-                            <Table.Td data-label="Name">{model.name}</Table.Td>
+                            <Table.Td data-label="Name">
+                              <div>
+                                {model.name}
+                                {model.reasoning?.supported ? <Text size="xs" c="dimmed">Thinking: {thinkingSummary(model.reasoning)}</Text> : null}
+                              </div>
+                            </Table.Td>
                             <Table.Td data-label="Type / Inputs"><ModelTypeBadge model={model} /></Table.Td>
                             <Table.Td data-label="Status"><Badge color={loadedBaseIds.has(model.id) ? 'green' : 'gray'} variant={loadedBaseIds.has(model.id) ? 'light' : 'outline'}>{loadedBaseIds.has(model.id) ? 'loaded' : 'unloaded'}</Badge></Table.Td>
                             <Table.Td data-label="Size">{formatBytes(model.size_bytes)}</Table.Td>

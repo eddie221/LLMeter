@@ -62,7 +62,9 @@ Each entry of `GET /v1/models` keeps OpenAI's `id`, `object`, `created` and `own
 | `context_length` | Context window in use, in tokens. GGUF: what llama-server reports; MLX: the length chosen at load, else the model's own limit |
 | `max_context_length` | The longest context the model was made for |
 | `default_parameters` | `temperature`, `top_k`, `top_p`, `min_p`, `repeat_penalty`, `presence_penalty` that apply when a request does not name them. GGUF: read from llama-server (`GET /props`), so its built-in defaults are included. MLX: the load settings; a value that is not set there is `null` and mlx-lm's own default applies. `null` as a whole for embedding and reranker models |
-| `reasoning` | `supported`; `levels` for `reasoning_effort` (empty = thinking is only on or off); `can_disable` (`none` turns it off); `default_effort` (`null` = the chat template decides). `null` as a whole when the chat template could not be read |
+| `reasoning` | `supported`; `levels` for `reasoning_effort` (empty = thinking is only on or off); `can_disable` (`none` turns it off); `default_enabled` (whether the model thinks when a request does not say) and `default_effort` (its level then): the load setting, else what the chat template states, else `null`. llama-server turns `enable_thinking` on by itself, so a model whose template defaults to off (Gemma 4) thinks by default as GGUF but not as MLX. `null` as a whole when the chat template could not be read |
+
+`GET /v1/models` lists only loaded models, because clients take every entry as ready to use. `GET /web/models` (any valid API key) lists all imported models; each has the same `reasoning` object, read from the model's files by `model_info::describe_files` (MLX: the folder's template; GGUF: `tokenizer.chat_template` in the header). There the default is always the model's own, not a load setting. The model list and the Info tab on the Server & models page, `llmeter model list` and `npm run cli -- ls` show it.
 
 ### Request queue limits
 
