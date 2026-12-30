@@ -301,7 +301,7 @@ imported model 'llama-3.2-3b-q8_0' (id=1)
 
 ### `model download`
 
-Adds models from Hugging Face to the download queue of the running server or app, which downloads them one after another. A split GGUF and its vision projector count as one download. A model that is already queued or downloaded is refused; other versions (quantizations) of the same repo are not.
+Adds models from Hugging Face to the download queue of the running server or app, which downloads them one after another. A split GGUF and its vision projector count as one download. An MLX repo is downloaded whole; from a GGUF repo you get the chosen version and every file that is not weights. Python files are never downloaded. A model that is already queued or downloaded is refused; other versions (quantizations) of the same repo are not.
 
 ```bash
 llmeter model download -u <username> -p <password> <owner/repo>... [--file <version>] [--no-mmproj]

@@ -49,7 +49,7 @@ impl DownloadStatus {
 }
 
 /// `kind` and `files` can be left out: they are then read from the repo, where `file` picks the
-/// version when there are several.
+/// version when there are several. Only a GGUF's `files` are used: the other kinds take the whole repo.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct DownloadRequest {
     pub repo: String,
@@ -63,6 +63,9 @@ pub struct DownloadRequest {
     pub no_mmproj: bool,
     /// A GGUF for speculative decoding with this model.
     pub drafter: Option<HuggingFaceRepoFileRequest>,
+    /// The repo's files that are not weights, downloaded along with a GGUF.
+    #[serde(skip)]
+    extras: Vec<HuggingFaceRepoFileRequest>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -128,10 +131,8 @@ impl DownloadQueue {
     pub async fn add(&self, db: &Db, mut request: DownloadRequest) -> Result<DownloadJob, String> {
         request.repo = request.repo.trim().to_string();
         validate_hugging_face_model_id(&request.repo)?;
-        if request.files.is_empty() {
-            let info = self.repo_info(&request.repo).await?;
-            choose_files(&mut request, &info)?;
-        }
+        let info = self.repo_info(&request.repo).await?;
+        choose_files(&mut request, &info)?;
         let kind = request.kind.ok_or("Say what kind of model this is.")?;
         let first = request.files[0].name.clone();
         for file in &request.files {
@@ -153,7 +154,7 @@ impl DownloadQueue {
             return Err(format!("{label} is already downloaded as '{}'.", model.name));
         }
 
-        let sizes = request.files.iter().chain(&request.mmproj).chain(&request.drafter).map(|file| file.size);
+        let sizes = request.files.iter().chain(&request.extras).chain(&request.mmproj).chain(&request.drafter).map(|file| file.size);
         let mut queue = self.queue.lock().unwrap();
         if queue.jobs.iter().any(|job| job.key == key && job.status.active()) {
             return Err(format!("{label} is already in the download queue."));
@@ -320,10 +321,21 @@ impl DownloadQueue {
         let mut note = None;
         let mut mmproj_path = None;
         if let (Ok(()), Some(file)) = (&result, &job.request.mmproj) {
-            match self.fetch_once(job, file, &dir).await {
+            match self.fetch_once(job, file, dir.join(sanitize_model_file_name(&file.name)?)).await {
                 Ok(path) => mmproj_path = Some(path.to_string_lossy().to_string()),
                 Err(err) if err == CANCELLED => result = Err(err),
                 Err(err) => note = Some(format!("The model reads text only, because its vision projector is missing. {err}")),
+            }
+        }
+        for file in &job.request.extras {
+            if result.is_err() {
+                break;
+            }
+            match self.fetch_once(job, file, dir.join(&file.name)).await {
+                Err(err) if err == CANCELLED => result = Err(err),
+                // The model runs without these files.
+                Err(err) => tracing::warn!(id = job.id, "extra file skipped: {err}"),
+                Ok(_) => {}
             }
         }
         for (partial, destination) in &parts {
@@ -346,7 +358,7 @@ impl DownloadQueue {
             let draft = match downloaded(db, DownloadKind::Gguf, &job.repo, &file.name)? {
                 Some(draft) => Ok(draft),
                 None => self
-                    .fetch_once(job, file, &dir)
+                    .fetch_once(job, file, dir.join(sanitize_model_file_name(&file.name)?))
                     .await
                     .and_then(|path| db.import_model_from_hf(path.to_string_lossy().to_string(), job.repo.clone(), pipeline_tag, None)),
             };
@@ -359,13 +371,15 @@ impl DownloadQueue {
     }
 
     /// Downloads an extra file unless another version of the model already brought it.
-    async fn fetch_once(&self, job: &DownloadJob, file: &HuggingFaceRepoFileRequest, dir: &Path) -> Result<PathBuf, String> {
-        let destination = dir.join(sanitize_model_file_name(&file.name)?);
+    async fn fetch_once(&self, job: &DownloadJob, file: &HuggingFaceRepoFileRequest, destination: PathBuf) -> Result<PathBuf, String> {
         if let Ok(existing) = fs::metadata(&destination) {
             if file.size.is_none_or(|size| size == existing.len()) {
                 self.update(job.id, |job| job.downloaded_bytes += existing.len());
                 return Ok(destination);
             }
+        }
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).map_err(|err| err.to_string())?;
         }
         let partial = part_path(&destination);
         self.fetch(job, file, &partial).await?;
@@ -524,6 +538,12 @@ fn is_auxiliary(file: &str) -> bool {
     })
 }
 
+/// Model weights in any format, as opposed to the small files that come with them.
+fn is_weights(file: &str) -> bool {
+    let extension = file.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    matches!(extension.as_str(), "gguf" | "safetensors" | "bin" | "pt" | "pth" | "ckpt" | "h5" | "msgpack" | "onnx" | "onnx_data" | "npz" | "tflite" | "ot")
+}
+
 /// Fills in what to download from Hugging Face's description of the repo.
 fn choose_files(request: &mut DownloadRequest, info: &serde_json::Value) -> Result<(), String> {
     let mut files: Vec<HuggingFaceRepoFileRequest> = info["siblings"]
@@ -540,19 +560,34 @@ fn choose_files(request: &mut DownloadRequest, info: &serde_json::Value) -> Resu
     let is_mmproj = |file: &HuggingFaceRepoFileRequest| is_gguf(file) && file.name.to_ascii_lowercase().contains("mmproj");
     let mlx = info["tags"].as_array().is_some_and(|tags| tags.iter().any(|tag| tag == "mlx"));
 
-    if mlx || !files.iter().any(is_gguf) {
+    let whole_repo = match request.kind {
+        Some(kind) => kind != DownloadKind::Gguf,
+        None => mlx || !files.iter().any(is_gguf),
+    };
+    files.retain(|file| validate_hugging_face_repo_file(&file.name).is_ok());
+
+    if whole_repo {
         if request.file.is_some() {
             return Err(format!("{} has no GGUF versions to choose from; leave out the file.", request.repo));
         }
         if !files.iter().any(|file| file.name.to_ascii_lowercase().ends_with(".safetensors")) {
             return Err(format!("{} has no model files LLMeter can use.", request.repo));
         }
-        request.kind = Some(if mlx { DownloadKind::Mlx } else { DownloadKind::Convert });
-        request.files = files.into_iter().filter(|file| validate_hugging_face_repo_file(&file.name).is_ok()).collect();
+        let kind = request.kind.unwrap_or(if mlx { DownloadKind::Mlx } else { DownloadKind::Convert });
+        if kind == DownloadKind::Convert {
+            // The converter reads the safetensors; the same weights in other formats only take space.
+            files.retain(|file| !is_weights(&file.name) || file.name.to_ascii_lowercase().ends_with(".safetensors"));
+        }
+        request.kind = Some(kind);
+        request.files = files;
         return Ok(());
     }
 
     request.kind = Some(DownloadKind::Gguf);
+    request.extras = files.iter().filter(|file| !is_weights(&file.name)).cloned().collect();
+    if !request.files.is_empty() {
+        return Ok(());
+    }
     if !request.no_mmproj && request.mmproj.is_none() {
         request.mmproj = files.iter().find(|file| is_mmproj(file)).cloned();
     }
@@ -603,6 +638,8 @@ mod tests {
             { "rfilename": "mmproj-F16.gguf", "size": 4 },
             { "rfilename": "M-draft.gguf", "size": 4 },
             { "rfilename": "README.md", "size": 4 },
+            { "rfilename": "images/logo.png", "size": 4 },
+            { "rfilename": "code.py", "size": 4 },
         ] })
     }
 
@@ -623,10 +660,20 @@ mod tests {
         let error = choose(DownloadRequest { file: None, ..request("") }).unwrap_err();
         assert!(error.contains("M-Q4_K_M,") && !error.contains("draft") && !error.contains("mmproj"), "{error}");
 
-        let mlx = serde_json::json!({ "tags": ["mlx"], "siblings": [{ "rfilename": "model.safetensors" }, { "rfilename": "README.md" }] });
-        let mut wanted = DownloadRequest { repo: "org/M".into(), ..Default::default() };
-        choose_files(&mut wanted, &mlx).unwrap();
-        assert_eq!((wanted.kind, wanted.files.len()), (Some(DownloadKind::Mlx), 1));
+        // The whole repo, except programs; a conversion also leaves out other copies of the weights.
+        let siblings = serde_json::json!([{ "rfilename": "chat_template.jinja" }, { "rfilename": "model.safetensors" }, { "rfilename": "pytorch_model.bin" },
+            { "rfilename": "modeling.py" }, { "rfilename": "sub/vocab.xyz" }, { "rfilename": "../x" }]);
+        let whole = |tags: &[&str]| {
+            let mut wanted = DownloadRequest { repo: "org/M".into(), ..Default::default() };
+            choose_files(&mut wanted, &serde_json::json!({ "tags": tags, "siblings": siblings })).unwrap();
+            (wanted.kind.unwrap(), names(wanted))
+        };
+        assert_eq!(whole(&["mlx"]), (DownloadKind::Mlx, ["chat_template.jinja", "model.safetensors", "pytorch_model.bin", "sub/vocab.xyz"].map(String::from).to_vec()));
+        assert_eq!(whole(&[]), (DownloadKind::Convert, ["chat_template.jinja", "model.safetensors", "sub/vocab.xyz"].map(String::from).to_vec()));
+        // The app names the GGUF files itself; the small files are still added.
+        let picked = choose(DownloadRequest { kind: Some(DownloadKind::Gguf), files: vec![HuggingFaceRepoFileRequest { name: "M-Q8_0.gguf".into(), size: Some(4) }], ..request("") }).unwrap();
+        assert_eq!(picked.extras.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["README.md", "images/logo.png"]);
+        assert_eq!(names(picked), ["M-Q8_0.gguf"]);
         assert!(validate_gguf("../x.gguf").is_err());
     }
 
@@ -645,7 +692,7 @@ mod tests {
     async fn downloads_in_order_without_duplicates() {
         let hub = Router::new()
             .route("/api/models/org/M", get(|| async { Json(info()) }))
-            .route("/org/M/resolve/main/{file}", get(|UrlPath(file): UrlPath<String>| async move {
+            .route("/org/M/resolve/main/{*file}", get(|UrlPath(file): UrlPath<String>| async move {
                 if file.starts_with("broken") {
                     return Err(StatusCode::NOT_FOUND);
                 }
@@ -672,7 +719,7 @@ mod tests {
         downloads.add(&db, request("broken-Q2")).await.unwrap();
         let with_drafter = DownloadRequest { drafter: Some(HuggingFaceRepoFileRequest { name: "M-draft.gguf".into(), size: Some(4) }), ..request("Q4_K_M") };
         let split = downloads.add(&db, with_drafter).await.unwrap();
-        assert_eq!(split.total_bytes, Some(16));
+        assert_eq!(split.total_bytes, Some(24));
         let waiting = downloads.add(&db, request("Q8_0")).await.unwrap();
         assert!(downloads.add(&db, request("Q4_K_M")).await.unwrap_err().contains("already in the download queue"));
         wait(&downloads, |jobs| jobs[0].downloaded_bytes > 0).await;
@@ -691,7 +738,8 @@ mod tests {
         assert!(jobs[2].draft_model_id.is_some() && jobs[2].error.is_none());
         let mut files: Vec<_> = fs::read_dir(dir.join("models/org/M")).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap()).collect();
         files.sort();
-        assert_eq!(files, ["M-Q4_K_M-00001-of-00002.gguf", "M-Q4_K_M-00002-of-00002.gguf", "M-draft.gguf", "mmproj-F16.gguf"]);
+        assert_eq!(files, ["M-Q4_K_M-00001-of-00002.gguf", "M-Q4_K_M-00002-of-00002.gguf", "M-draft.gguf", "README.md", "images", "mmproj-F16.gguf"]);
+        assert!(dir.join("models/org/M/images/logo.png").is_file());
 
         // Downloaded models are refused; a cancelled one can be added again and replaces its entry.
         assert!(downloads.add(&db, request("Q4_K_M")).await.unwrap_err().contains("already downloaded"));

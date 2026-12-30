@@ -100,8 +100,8 @@ python3 src-tauri/python/setup_mlx.py "$HOME/Library/Application Support/com.loc
 ```
 
 MLX folders are registered in place, not copied. Deleting their catalog entries
-leaves the folders intact. In the Hugging Face browser, MLX-tagged models offer **Download MLX**: weights
-and tokenizer files are downloaded to a fresh snapshot and imported directly as
+leaves the folders intact. In the Hugging Face browser, MLX-tagged models offer **Download MLX**: the
+whole repo, except Python files, is downloaded to a fresh snapshot and imported directly as
 MLX. Other transformer models retain the optional GGUF conversion flow.
 
 The manager starts one oMLX server per loaded model, on a localhost port and with Hub offline mode
