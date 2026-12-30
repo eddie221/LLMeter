@@ -12,13 +12,18 @@ The `llmeter` binary doubles as a command-line administration tool. When the fir
 - [User Commands](#user-commands)
 - [Model Commands](#model-commands)
 - [API Key Commands](#api-key-commands)
+- [Queue, Usage and Log Commands](#queue-usage-and-log-commands)
+- [Limit and Price Commands](#limit-and-price-commands)
+- [Settings Commands](#settings-commands)
+- [Skill Commands](#skill-commands)
+- [Backup Commands](#backup-commands)
 - [Exit Codes](#exit-codes)
 
 ---
 
 ## Authentication
 
-Every command requires admin credentials. Supply them as flags or environment variables.
+Every command requires admin credentials, except `user reset-password`. Supply them as flags or environment variables.
 
 ### Flags
 
@@ -31,8 +36,8 @@ llmeter <command> --username <username> --password <password>
 ### Environment variables
 
 ```bash
-export AISERVER_USERNAME=admin
-export AISERVER_PASSWORD=yourpassword
+export LLMETER_USERNAME=admin
+export LLMETER_PASSWORD=yourpassword
 llmeter <command>
 ```
 
@@ -44,9 +49,9 @@ Using environment variables avoids exposing the password in your shell history.
 
 | Flag | Short | Env var | Description |
 |------|-------|---------|-------------|
-| `--username` | `-u` | `AISERVER_USERNAME` | Admin username |
-| `--password` | `-p` | `AISERVER_PASSWORD` | Admin password |
-| `--db` | | `AISERVER_DB` | Override the database file path |
+| `--username` | `-u` | `LLMETER_USERNAME` | Admin username |
+| `--password` | `-p` | `LLMETER_PASSWORD` | Admin password |
+| `--db` | | `LLMETER_DB` | Override the database file path |
 | `--help` | `-h` | | Print help and exit |
 
 ### Default database path
@@ -229,6 +234,24 @@ Browser sessions for this user were signed out; API keys keep working.
 
 ---
 
+### `user update`
+
+Changes a user. Only the options given change.
+
+```bash
+llmeter user update <name> [--new-username <u>] [--display-name <n>] [--role user|admin] [--enabled yes|no] [--new-password <p>]
+```
+
+### `user events`
+
+Lists the latest 500 password resets and other sign-in events.
+
+### `user recovery-codes`
+
+Shows how many recovery codes are left for the account that signs in. `--generate` prints new ones once; the old ones stop working.
+
+---
+
 ## Model Commands
 
 ### `model list`
@@ -325,6 +348,32 @@ deleted model id=2
 
 ---
 
+### `model load`, `model unload`, `model status`
+
+Load a model into the running server, unload one or all, and show what is loaded. `llmeter --help` lists the load options.
+
+### `model scan`
+
+Finds models that were copied into the model folder.
+
+### `model set-mmproj`
+
+Sets a model's vision projector. `--path none` removes it.
+
+```bash
+llmeter model set-mmproj (--name <n> | --id <id>) --path <mmproj.gguf>
+```
+
+### `model refresh-type`
+
+Reads a model's type from Hugging Face again (`--name` or `--id`).
+
+### `model logs`
+
+Prints the runtime logs of the running server. `--clear` clears them.
+
+---
+
 ## API Key Commands
 
 ### `key list`
@@ -332,12 +381,13 @@ deleted model id=2
 Lists API keys. Optionally filtered to a single user.
 
 ```bash
-llmeter key list -u <username> -p <password> [--user-id <id>]
+llmeter key list -u <username> -p <password> [--user-id <id> | --user <name>]
 ```
 
 | Flag | Required | Description |
 |------|----------|-------------|
 | `--user-id` / `-i` | No | Filter to keys belonging to this user ID |
+| `--user` / `-U` | No | Filter to keys belonging to this username |
 
 **Output:**
 ```
@@ -407,6 +457,89 @@ deleted API key id=3
 
 ---
 
+## Queue, Usage and Log Commands
+
+### `queue list`
+
+Lists the requests that run or wait now, of all users. Needs the running server.
+
+### `usage show`
+
+Shows requests, tokens and cost, in total and per model.
+
+```bash
+llmeter usage show [--days <n>] [--user <name>] [--model <name>]
+```
+
+### `log list`
+
+Lists the latest requests, 20 unless `--limit` says otherwise (at most 500). `--detail` prints the whole input and output.
+
+```bash
+llmeter log list [--search <text>] [--limit <n>] [--detail]
+```
+
+---
+
+## Limit and Price Commands
+
+### `limit list`
+
+Lists the limits that apply, with how much is used.
+
+### `limit set`
+
+Sets the limits of one target: a username, `--every-user` (the default for every user), `--anonymous` (requests without an API key) or `--key <id>`.
+
+```bash
+llmeter limit set (<name> | --every-user | --anonymous | --key <id>) \
+  [--requests-per-minute <n>] [--tokens-per-day <n>] [--tokens-per-month <n>] \
+  [--cost-per-day <dollars>] [--cost-per-month <dollars>]
+```
+
+Options that are left out keep their value. `none` removes a limit, so the one for every user applies again; `0` frees one user from it.
+
+### `price list`, `price set`, `price clear`
+
+Model prices in US dollars per million tokens.
+
+```bash
+llmeter price set <model> --input <dollars> --output <dollars>
+llmeter price clear <model>
+```
+
+---
+
+## Settings Commands
+
+### `settings show`
+
+Prints all settings, the default sampling values and where the files are. A saved Anthropic API key is shown as `set`.
+
+### `settings set`
+
+Takes the names that `settings show` prints. Options that are left out keep their value; `none` clears one. For `--reasoning-effort`, `none` is a level, so clear it with an empty value (`--reasoning-effort ""`).
+
+```bash
+llmeter settings set --port 8080 --require-api-key yes --temperature 0.7
+```
+
+A new address applies when the server starts again. Engine paths and `--max-concurrency` apply when a model loads.
+
+---
+
+## Skill Commands
+
+```bash
+llmeter skill list
+llmeter skill show --id <id>
+llmeter skill add <SKILL.md>
+llmeter skill update <SKILL.md> --id <id>
+llmeter skill delete --id <id>
+```
+
+---
+
 ## Backup Commands
 
 ### `backup create`
@@ -418,6 +551,14 @@ llmeter backup create -u <username> -p <password> [<folder>]
 ```
 
 Without a folder it goes to `backups`, next to the database.
+
+### `backup list`
+
+Lists the backups in a folder (default: `backups`, next to the database).
+
+```bash
+llmeter backup list -u <username> -p <password> [<folder>]
+```
 
 ### `backup restore`
 

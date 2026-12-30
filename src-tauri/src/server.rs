@@ -164,6 +164,8 @@ impl ServerManager {
             .route("/web/admin/server/start", post(web_admin_start_server))
             .route("/web/admin/server/stop", post(web_admin_stop_server))
             .route("/web/models", get(web_models))
+            .route("/web/admin/models/logs", get(web_admin_model_logs))
+            .route("/web/admin/models/logs/clear", post(web_admin_clear_model_logs))
             .route("/web/admin/models/load", post(web_admin_load_model))
             .route("/web/admin/models/eject", post(web_admin_eject_model))
             .route("/web/admin/models/delete", post(web_admin_delete_model))
@@ -755,6 +757,21 @@ async fn web_admin_load_model(
         Ok(statuses) => Json(json!({ "loaded_models": statuses })).into_response(),
         Err(err) => api_error(StatusCode::BAD_REQUEST, &err),
     }
+}
+
+async fn web_admin_model_logs(State(state): State<ApiState>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_web_admin(&state.db, &headers) {
+        return response;
+    }
+    Json(json!({ "lines": state.runtime.logs().await })).into_response()
+}
+
+async fn web_admin_clear_model_logs(State(state): State<ApiState>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_web_admin(&state.db, &headers) {
+        return response;
+    }
+    state.runtime.clear_logs().await;
+    Json(json!({})).into_response()
 }
 
 async fn web_admin_eject_model(

@@ -1,7 +1,10 @@
 use crate::db::{Db, SOURCE_CLI};
 use crate::model_runtime::ModelRuntime;
 use crate::server::ServerManager;
-use crate::types::{CreateUserRequest, LoginRequest, ModelLoadSettings, SaveSettingsRequest, UserAccount};
+use crate::types::{
+    CreateUserRequest, LimitValues, LoginRequest, ModelLoadSettings, ModelRecord, SaveSettingsRequest, SetModelPriceRequest,
+    SetUsageLimitRequest, UpdateUserRequest, UserAccount, ANONYMOUS_USER, DEFAULT_MAX_QUEUE_LENGTH, DEFAULT_QUEUE_TIMEOUT_SECS, EVERY_USER,
+};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -35,6 +38,11 @@ fn pid_file_path(db_path: &Path) -> PathBuf {
 
 // ── arg parser ────────────────────────────────────────────────────────────────
 
+/// Whether `arg` starts an option. `-1` and `-0.5` are values.
+fn is_flag(arg: &str) -> bool {
+    arg.starts_with('-') && !arg[1..].starts_with(|c: char| c.is_ascii_digit() || c == '.')
+}
+
 struct Args {
     positional: Vec<String>,
     flags: HashMap<String, String>,
@@ -48,7 +56,7 @@ impl Args {
         while i < raw.len() {
             let arg = &raw[i];
             if let Some(key) = arg.strip_prefix("--") {
-                if i + 1 < raw.len() && !raw[i + 1].starts_with('-') {
+                if i + 1 < raw.len() && !is_flag(&raw[i + 1]) {
                     flags.insert(key.to_string(), raw[i + 1].clone());
                     i += 2;
                 } else {
@@ -57,7 +65,7 @@ impl Args {
                 }
             } else if arg.starts_with('-') && arg.len() == 2 {
                 let key = arg[1..].to_string();
-                if i + 1 < raw.len() && !raw[i + 1].starts_with('-') {
+                if i + 1 < raw.len() && !is_flag(&raw[i + 1]) {
                     flags.insert(key, raw[i + 1].clone());
                     i += 2;
                 } else {
@@ -88,6 +96,32 @@ impl Args {
         self.require(long, short)?
             .parse::<i64>()
             .map_err(|_| format!("--{long} must be an integer"))
+    }
+
+    /// Like `get`, but an option without a value is an error. `none` and an empty value clear the setting.
+    fn change(&self, long: &str) -> Result<Option<Option<String>>, String> {
+        match self.flags.get(long).map(|value| value.trim()) {
+            None => Ok(None),
+            Some("true") => Err(format!("--{long} needs a value")),
+            Some("" | "none") => Ok(Some(None)),
+            Some(value) => Ok(Some(Some(value.to_string()))),
+        }
+    }
+
+    fn change_number<T: std::str::FromStr>(&self, long: &str) -> Result<Option<Option<T>>, String> {
+        match self.change(long)? {
+            Some(Some(value)) => value.parse().map(|n| Some(Some(n))).map_err(|_| format!("--{long} must be a number, or none")),
+            cleared => Ok(cleared.map(|_| None)),
+        }
+    }
+
+    fn yes_no(&self, long: &str) -> Result<Option<bool>, String> {
+        match self.flags.get(long).map(String::as_str) {
+            None => Ok(None),
+            Some("yes") => Ok(Some(true)),
+            Some("no") => Ok(Some(false)),
+            Some(_) => Err(format!("--{long} must be yes or no")),
+        }
     }
 
     fn flag_u32(&self, long: &str) -> Option<u32> {
@@ -222,6 +256,41 @@ fn format_bytes(bytes: i64) -> String {
     } else {
         format!("{} B", bytes)
     }
+}
+
+fn find_user(db: &Db, name: &str) -> Result<UserAccount, String> {
+    db.list_users()?
+        .into_iter()
+        .find(|u| !u.deleted && u.username.eq_ignore_ascii_case(name))
+        .ok_or_else(|| format!("no user found with username '{name}'"))
+}
+
+/// The model of `--name` or `--id`.
+fn find_model(db: &Db, a: &Args) -> Result<ModelRecord, String> {
+    match a.get("name", "n") {
+        Some(name) => db.get_model_by_name(name)?.ok_or_else(|| format!("no model found with name '{name}'")),
+        None => {
+            let id = a.parse_id("id", "i")?;
+            db.get_model_by_id(id)?.ok_or_else(|| format!("no model found with id {id}"))
+        }
+    }
+}
+
+/// Unix times as local date and time. SQLite knows the time zone; std does not.
+fn local_times(times: impl Iterator<Item = i64>) -> Result<Vec<String>, String> {
+    let clock = rusqlite::Connection::open_in_memory().map_err(|err| err.to_string())?;
+    times
+        .map(|ts| clock.query_row("SELECT strftime('%Y-%m-%d %H:%M:%S', ?1, 'unixepoch', 'localtime')", [ts], |row| row.get(0)))
+        .collect::<Result<_, _>>()
+        .map_err(|err| err.to_string())
+}
+
+fn or_dash<T: ToString>(value: Option<T>) -> String {
+    value.map_or_else(|| "—".into(), |value| value.to_string())
+}
+
+fn dollars(value: f64) -> String {
+    format!("${value:.4}")
 }
 
 // ── public entry points ───────────────────────────────────────────────────────
@@ -587,6 +656,64 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let id = a.parse_id("id", "i")?;
             db.delete_user(id)?;
             println!("deleted user id={id} (their usage and request logs are kept)");
+            Ok(())
+        }
+
+        ("user" | "users", "update") => {
+            let db = open_db(&a)?;
+            authenticate(&db, &a)?;
+            let name = a.positional.get(2).ok_or("usage: llmeter user update <username> [options]")?;
+            let user = find_user(&db, name)?;
+            let (username, display_name, role, password) = (a.change("new-username")?, a.change("display-name")?, a.change("role")?, a.change("new-password")?);
+            let enabled = a.yes_no("enabled")?;
+            if username.is_none() && display_name.is_none() && role.is_none() && password.is_none() && enabled.is_none() {
+                return Err("nothing to change; use --new-username, --display-name, --role, --enabled or --new-password".into());
+            }
+            let updated = db.update_user(UpdateUserRequest {
+                id: user.id,
+                username: username.flatten().unwrap_or(user.username),
+                display_name: display_name.flatten().unwrap_or(user.display_name),
+                role: role.flatten().unwrap_or(user.role),
+                enabled: enabled.unwrap_or(user.enabled),
+                password: password.flatten(),
+            })?;
+            println!(
+                "updated user '{}' (id={}): display name '{}', role {}, {}",
+                updated.username,
+                updated.id,
+                updated.display_name,
+                updated.role,
+                if updated.enabled { "enabled" } else { "disabled" }
+            );
+            Ok(())
+        }
+
+        ("user" | "users", "events") => {
+            let db = open_db(&a)?;
+            authenticate(&db, &a)?;
+            let events = db.list_auth_events(500)?;
+            println!("{:<20} {:<20} {:<28} {:<20} {}", "Time", "User", "Event", "By", "Source");
+            println!("{}", "─".repeat(100));
+            for (event, time) in events.iter().zip(local_times(events.iter().map(|e| e.created_at))?) {
+                println!("{time:<20} {:<20} {:<28} {:<20} {}", event.username, event.event, or_dash(event.actor.as_ref()), event.source);
+            }
+            Ok(())
+        }
+
+        // Only for the account that signs in, as in Profile.
+        ("user" | "users", "recovery-codes") => {
+            let db = open_db(&a)?;
+            let user = authenticate(&db, &a)?;
+            if a.flags.contains_key("generate") {
+                println!("New recovery codes for '{}'. Older codes no longer work. Each code works once:", user.username);
+                for code in db.generate_recovery_codes(user.id, SOURCE_CLI)? {
+                    println!("  {code}");
+                }
+                println!("  (save these codes — they will not be shown again)");
+            } else {
+                let status = db.recovery_code_status(user.id)?;
+                println!("{} of {} recovery codes left for '{}'", status.remaining, status.total, user.username);
+            }
             Ok(())
         }
 
@@ -1083,11 +1210,397 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             })
         }
 
+        ("model" | "models", "scan") => {
+            let db = open_db(&a)?;
+            authenticate(&db, &a)?;
+            let before = db.list_models()?.len();
+            db.scan_model_store()?;
+            println!("scanned {}: {} models (before: {before})", db.model_store_dir().display(), db.list_models()?.len());
+            Ok(())
+        }
+
+        ("model" | "models", "set-mmproj") => {
+            let db = open_db(&a)?;
+            authenticate(&db, &a)?;
+            let model = find_model(&db, &a)?;
+            let path = match a.change("path")?.ok_or("missing required flag --path (use --path none to remove it)")? {
+                Some(path) => {
+                    let path = std::path::absolute(path).map_err(|err| err.to_string())?;
+                    if !path.is_file() {
+                        return Err(format!("mmproj file not found: {}", path.display()));
+                    }
+                    Some(path.to_string_lossy().into_owned())
+                }
+                None => None,
+            };
+            let model = db.set_mmproj_path(model.id, path)?;
+            println!("vision projector of '{}': {}", model.name, model.mmproj_path.as_deref().unwrap_or("none"));
+            Ok(())
+        }
+
+        ("model" | "models", "refresh-type") => {
+            let db = open_db(&a)?;
+            authenticate(&db, &a)?;
+            let model = find_model(&db, &a)?;
+            let repo = model.hf_repo.as_deref().ok_or("this model has no Hugging Face repo recorded")?;
+            let model_type = make_runtime()?
+                .block_on(crate::fetch_hf_pipeline_tag(&reqwest::Client::new(), repo))
+                .ok_or_else(|| format!("Hugging Face gave no type for {repo}; the saved one is unchanged"))?;
+            db.update_model_type(model.id, Some(model_type.clone()))?;
+            println!("type of '{}': {model_type}", model.name);
+            Ok(())
+        }
+
+        ("model" | "models", "logs") => {
+            let db = open_db(&a)?;
+            let user = authenticate(&db, &a)?;
+            if a.flags.contains_key("clear") {
+                call_server(&db, &user, "/web/admin/models/logs/clear", Some(serde_json::json!({})))?;
+                println!("cleared the runtime logs");
+                return Ok(());
+            }
+            let answer = call_server(&db, &user, "/web/admin/models/logs", None)?;
+            for line in answer["lines"].as_array().into_iter().flatten() {
+                println!("{}", line.as_str().unwrap_or_default());
+            }
+            Ok(())
+        }
+
+        // ── queue ────────────────────────────────────────────────────────────
+        ("queue", "" | "list") => {
+            let db = open_db(&a)?;
+            let user = authenticate(&db, &a)?;
+            let queue = call_server(&db, &user, "/web/queue?scope=all", None)?;
+            let queue: crate::types::QueueSnapshot = serde_json::from_value(queue).map_err(|e| format!("parse error: {e}"))?;
+            if queue.tasks.is_empty() {
+                println!("no requests running or waiting");
+                return Ok(());
+            }
+            for m in &queue.models {
+                println!("{}: {} running, {} waiting, {} at once", m.model, m.running, m.queued, m.slots);
+            }
+            println!("\n{:<8} {:<9} {:<9} {:<20} {:<26} {}", "State", "Position", "Seconds", "User", "Endpoint", "Model");
+            println!("{}", "─".repeat(100));
+            for t in &queue.tasks {
+                println!(
+                    "{:<8} {:<9} {:<9} {:<20} {:<26} {}",
+                    t.state,
+                    or_dash(t.position),
+                    queue.now - t.started_at.unwrap_or(t.enqueued_at),
+                    t.username.as_deref().unwrap_or("(anonymous)"),
+                    t.endpoint,
+                    t.model
+                );
+            }
+            Ok(())
+        }
+
+        // ── usage and logs ───────────────────────────────────────────────────
+        ("usage", "" | "show") => {
+            let db = open_db(&a)?;
+            let admin = authenticate(&db, &a)?;
+            let days: Option<i64> = a.change_number("days")?.flatten();
+            if days.is_some_and(|n| !(1..=36_500).contains(&n)) {
+                return Err("--days must be between 1 and 36500".into());
+            }
+            let user_id = a.change("user")?.flatten().map(|name| find_user(&db, &name)).transpose()?.map(|u| u.id);
+            let model = a.change("model")?.flatten();
+            let start = days.map(|n| crate::auth::now_ts() - n * 86_400);
+            let d = db.dashboard(admin.id, admin.role, Some("all".into()), start, None, user_id, model)?;
+            println!("Period        : {}", days.map_or("all time".into(), |n| format!("last {n} days")));
+            println!("Requests      : {}", d.request_count);
+            println!("Input tokens  : {}", d.input_tokens);
+            println!("Output tokens : {}", d.output_tokens);
+            println!("Cost          : {} (input {}, output {})", dollars(d.cost.total), dollars(d.cost.input), dollars(d.cost.output));
+            if !d.cost.unpriced.is_empty() {
+                let names: Vec<_> = d.cost.unpriced.iter().map(|u| u.model.as_str()).collect();
+                println!("No price set  : {} (not in the cost)", names.join(", "));
+            }
+            println!("\n{:<44} {:<10} {:<14} {:<14} {}", "Model", "Requests", "Input", "Output", "Cost");
+            println!("{}", "─".repeat(96));
+            for m in &d.model_usage {
+                let cost = d.cost.models.iter().find(|c| c.model == m.model && c.priced).map(|c| dollars(c.input + c.output));
+                println!("{:<44} {:<10} {:<14} {:<14} {}", m.model, m.requests, m.input_tokens, m.output_tokens, or_dash(cost));
+            }
+            Ok(())
+        }
+
+        ("log" | "logs", "" | "list") => {
+            let db = open_db(&a)?;
+            let admin = authenticate(&db, &a)?;
+            let limit: usize = a.change_number("limit")?.flatten().unwrap_or(20);
+            // shortcut: searches return the newest 500 matches, as on the Logs page; page through them when more is needed.
+            let mut logs = db.list_logs(a.change("search")?.flatten(), admin.id, admin.role)?;
+            logs.truncate(limit);
+            let times = local_times(logs.iter().map(|l| l.created_at))?;
+            let detail = a.flags.contains_key("detail");
+            if !detail {
+                println!("{:<8} {:<20} {:<7} {:<16} {:<9} {:<9} {:<26} {}", "ID", "Time", "Status", "User", "Input", "Output", "Endpoint", "Model");
+                println!("{}", "─".repeat(120));
+            }
+            for (l, time) in logs.iter().zip(times) {
+                let user = l.username.as_deref().filter(|_| l.user_id != ANONYMOUS_USER).unwrap_or("(anonymous)");
+                let model = l.model.as_deref().unwrap_or("—");
+                if detail {
+                    println!("─── {} · {time} · {} · {user} · {} · {model}", l.id, l.status_code, l.endpoint);
+                    println!("{} input tokens, {} output tokens", l.input_tokens, l.output_tokens);
+                    if let Some(error) = &l.error_message {
+                        println!("Error: {error}");
+                    }
+                    println!("Input:\n{}\nOutput:\n{}\n", l.input_text, l.output_text);
+                } else {
+                    println!("{:<8} {time:<20} {:<7} {user:<16} {:<9} {:<9} {:<26} {model}", l.id, l.status_code, l.input_tokens, l.output_tokens, l.endpoint);
+                }
+            }
+            Ok(())
+        }
+
+        // ── limits and prices ────────────────────────────────────────────────
+        ("limit" | "limits", "list") => {
+            let db = open_db(&a)?;
+            authenticate(&db, &a)?;
+            let users = db.list_users()?;
+            let keys = db.list_api_keys(None)?;
+            println!("{:<30} {:<9} {:<24} {:<26} {:<20} {}", "Applies to", "Req/min", "Tokens/day", "Tokens/month", "Cost/day", "Cost/month");
+            println!("{}", "─".repeat(132));
+            for l in db.usage_limits(None)? {
+                let v = &l.values;
+                let every = l.scope == "user" && l.target_id == EVERY_USER;
+                let target = match (l.scope.as_str(), l.target_id) {
+                    ("user", EVERY_USER) => "(every user)".into(),
+                    ("user", ANONYMOUS_USER) => "(anonymous)".into(),
+                    ("user", id) => users.iter().find(|u| u.id == id).map_or(format!("user {id}"), |u| u.username.clone()),
+                    (_, id) => keys.iter().find(|k| k.id == id).map_or(format!("key {id}"), |k| format!("key {id} ({})", k.label)),
+                };
+                // The default for every user has no usage of its own.
+                let cell = |used: String, max: Option<String>| match max {
+                    Some(max) if every => max,
+                    Some(max) => format!("{used} / {max}"),
+                    None => "—".into(),
+                };
+                println!(
+                    "{target:<30} {:<9} {:<24} {:<26} {:<20} {}",
+                    or_dash(v.requests_per_minute),
+                    cell(l.tokens_today.to_string(), v.tokens_per_day.map(|n| n.to_string())),
+                    cell(l.tokens_this_month.to_string(), v.tokens_per_month.map(|n| n.to_string())),
+                    cell(dollars(l.cost_today), v.cost_per_day.map(dollars)),
+                    cell(dollars(l.cost_this_month), v.cost_per_month.map(dollars)),
+                );
+            }
+            Ok(())
+        }
+
+        ("limit" | "limits", "set") => {
+            let db = open_db(&a)?;
+            authenticate(&db, &a)?;
+            let name = a.positional.get(2);
+            let (every, anonymous, key) = (a.flags.contains_key("every-user"), a.flags.contains_key("anonymous"), a.flags.contains_key("key"));
+            if [name.is_some(), every, anonymous, key].iter().filter(|given| **given).count() != 1 {
+                return Err("name one target: <username>, --every-user, --anonymous or --key <id>".into());
+            }
+            let (scope, target_id) = if key {
+                let id = a.parse_id("key", "key")?;
+                if !db.list_api_keys(None)?.iter().any(|k| k.id == id) {
+                    return Err(format!("no API key found with id {id}"));
+                }
+                ("key", id)
+            } else if every {
+                ("user", EVERY_USER)
+            } else if let Some(name) = name {
+                ("user", find_user(&db, name)?.id)
+            } else {
+                ("user", ANONYMOUS_USER)
+            };
+            // Options that were not given keep their value.
+            let old = db.usage_limits(None)?.into_iter().find(|l| l.scope == scope && l.target_id == target_id).map(|l| l.own).unwrap_or_default();
+            let values = LimitValues {
+                requests_per_minute: a.change_number("requests-per-minute")?.unwrap_or(old.requests_per_minute),
+                tokens_per_day: a.change_number("tokens-per-day")?.unwrap_or(old.tokens_per_day),
+                tokens_per_month: a.change_number("tokens-per-month")?.unwrap_or(old.tokens_per_month),
+                cost_per_day: a.change_number("cost-per-day")?.unwrap_or(old.cost_per_day),
+                cost_per_month: a.change_number("cost-per-month")?.unwrap_or(old.cost_per_month),
+            };
+            if values == old {
+                return Err("nothing to change; use --requests-per-minute, --tokens-per-day, --tokens-per-month, --cost-per-day or --cost-per-month".into());
+            }
+            db.set_usage_limit(SetUsageLimitRequest { scope: scope.into(), target_id, values })?;
+            println!("saved; `llmeter limit list` shows the limits that apply");
+            Ok(())
+        }
+
+        ("price" | "prices", "list") => {
+            let db = open_db(&a)?;
+            authenticate(&db, &a)?;
+            println!("{:<44} {:<16} {:<16} {}", "Model", "Input $/1M", "Output $/1M", "Requests");
+            println!("{}", "─".repeat(88));
+            for p in db.list_model_prices()? {
+                println!("{:<44} {:<16} {:<16} {}", p.model, or_dash(p.input_per_million), or_dash(p.output_per_million), p.requests);
+            }
+            Ok(())
+        }
+
+        ("price" | "prices", "set" | "clear") => {
+            let db = open_db(&a)?;
+            authenticate(&db, &a)?;
+            let model = a.positional.get(2).ok_or("usage: llmeter price set <model> --input <dollars> --output <dollars>, or price clear <model>")?;
+            let known = db.list_model_prices()?.iter().any(|p| &p.model == model);
+            let (input_per_million, output_per_million) = match sub {
+                "clear" => (None, None),
+                _ => {
+                    a.require("input", "input")?;
+                    a.require("output", "output")?;
+                    let price = |flag| a.change_number::<f64>(flag)?.flatten().ok_or_else(|| format!("--{flag} must be a number"));
+                    (Some(price("input")?), Some(price("output")?))
+                }
+            };
+            if sub == "clear" && !known {
+                return Err(format!("no price found for '{model}'"));
+            }
+            db.set_model_price(SetModelPriceRequest { model: model.clone(), input_per_million, output_per_million })?;
+            println!("{} the price of {model}", if sub == "clear" { "removed" } else { "saved" });
+            if !known {
+                println!("note: no imported model or logged request has this name yet");
+            }
+            Ok(())
+        }
+
+        // ── settings ─────────────────────────────────────────────────────────
+        ("settings", "" | "show") => {
+            let db = open_db(&a)?;
+            authenticate(&db, &a)?;
+            let s = db.get_settings()?;
+            let yes_no = |on| if on { "yes" } else { "no" };
+            println!("host                   : {}", s.host);
+            println!("port                   : {}", s.port);
+            println!("allow-remote           : {}", yes_no(s.allow_non_localhost));
+            println!("require-api-key        : {}", yes_no(s.require_api_key));
+            println!("default-model          : {}", or_dash(s.default_model.as_ref()));
+            println!("max-concurrency        : {}", s.max_concurrency.unwrap_or(1));
+            println!("max-queue-length       : {}", s.max_queue_length.unwrap_or(DEFAULT_MAX_QUEUE_LENGTH));
+            println!("queue-timeout          : {} seconds", s.queue_timeout_secs.unwrap_or(DEFAULT_QUEUE_TIMEOUT_SECS));
+            println!("llama-server-path      : {}", or_dash(s.llama_cpp_path.as_ref()));
+            println!("mlx-python-path        : {}", or_dash(s.mlx_python_path.as_ref()));
+            println!("convert-script-path    : {}", or_dash(s.hf_convert_script_path.as_ref()));
+            println!("anthropic-api-key      : {}", if s.anthropic_api_key.as_deref().is_some_and(|k| !k.is_empty()) { "set" } else { "—" });
+            println!("\nDefault sampling values");
+            let p = s.inference_defaults.unwrap_or_default();
+            println!("temperature            : {}", or_dash(p.temperature));
+            println!("max-tokens             : {}", or_dash(p.max_tokens));
+            println!("top-p                  : {}", or_dash(p.top_p));
+            println!("top-k                  : {}", or_dash(p.top_k));
+            println!("min-p                  : {}", or_dash(p.min_p));
+            println!("repeat-penalty         : {}", or_dash(p.repeat_penalty));
+            println!("presence-penalty       : {}", or_dash(p.presence_penalty));
+            println!("stop                   : {}", or_dash(p.stop.map(|s| s.join(","))));
+            println!("reasoning-effort       : {}", or_dash(p.reasoning_effort));
+            let db_path = resolve_db_path(&a);
+            println!("\nFiles");
+            println!("database               : {}", db_path.display());
+            println!("models                 : {}", db.model_store_dir().display());
+            println!("logs                   : {}", db_path.with_file_name("logs").display());
+            println!("certificate (HTTPS)    : {}", crate::tls::ca_cert_path(&db.tls_dir()).display());
+            Ok(())
+        }
+
+        ("settings", "set") => {
+            let db = open_db(&a)?;
+            authenticate(&db, &a)?;
+            let s = db.get_settings()?;
+            let before = serde_json::to_value(&s).map_err(|err| err.to_string())?;
+            let number = |flag, max: u32| match a.change_number::<u32>(flag)? {
+                Some(Some(n)) if n > max || (flag == "max-concurrency" && n == 0) => Err(format!("--{flag} is out of range (at most {max})")),
+                value => Ok::<_, String>(value),
+            };
+            let mut p = s.inference_defaults.unwrap_or_default();
+            p.temperature = a.change_number("temperature")?.unwrap_or(p.temperature);
+            p.max_tokens = a.change_number("max-tokens")?.unwrap_or(p.max_tokens);
+            p.top_p = a.change_number("top-p")?.unwrap_or(p.top_p);
+            p.top_k = a.change_number("top-k")?.unwrap_or(p.top_k);
+            p.min_p = a.change_number("min-p")?.unwrap_or(p.min_p);
+            p.repeat_penalty = a.change_number("repeat-penalty")?.unwrap_or(p.repeat_penalty);
+            p.presence_penalty = a.change_number("presence-penalty")?.unwrap_or(p.presence_penalty);
+            if let Some(stop) = a.change("stop")? {
+                p.stop = stop.map(|v| v.split(',').filter(|s| !s.is_empty()).map(String::from).collect());
+            }
+            // Here "none" is a level (no thinking), so only an empty value clears it.
+            if let Some(effort) = a.flags.get("reasoning-effort") {
+                if !effort.is_empty() {
+                    crate::reasoning::validate(effort)?;
+                }
+                p.reasoning_effort = Some(effort.clone()).filter(|e| !e.is_empty());
+            }
+            let no_defaults = serde_json::to_value(&p).is_ok_and(|v| v == serde_json::json!({}));
+            let saved = db.save_settings(SaveSettingsRequest {
+                host: a.change("host")?.flatten().unwrap_or(s.host),
+                port: a.change_number("port")?.flatten().unwrap_or(s.port),
+                default_model: a.change("default-model")?.unwrap_or(s.default_model),
+                llama_cpp_path: a.change("llama-server-path")?.unwrap_or(s.llama_cpp_path),
+                mlx_python_path: a.change("mlx-python-path")?.unwrap_or(s.mlx_python_path),
+                hf_convert_script_path: a.change("convert-script-path")?.unwrap_or(s.hf_convert_script_path),
+                allow_non_localhost: a.yes_no("allow-remote")?.unwrap_or(s.allow_non_localhost),
+                require_api_key: a.yes_no("require-api-key")?.unwrap_or(s.require_api_key),
+                anthropic_api_key: a.change("anthropic-api-key")?.unwrap_or(s.anthropic_api_key),
+                inference_defaults: Some(p).filter(|_| !no_defaults),
+                max_concurrency: number("max-concurrency", 16)?.unwrap_or(s.max_concurrency),
+                max_queue_length: number("max-queue-length", 1000)?.unwrap_or(s.max_queue_length),
+                queue_timeout_secs: number("queue-timeout", 86_400)?.unwrap_or(s.queue_timeout_secs),
+            })?;
+            if serde_json::to_value(&saved).map_err(|err| err.to_string())? == before {
+                return Err("nothing changed; `llmeter settings show` lists the options".into());
+            }
+            println!("saved; the address applies when the server starts, engine paths and max-concurrency when a model loads");
+            Ok(())
+        }
+
+        // ── skill ────────────────────────────────────────────────────────────
+        ("skill" | "skills", "list") => {
+            let db = open_db(&a)?;
+            authenticate(&db, &a)?;
+            println!("{:<6} {:<30} {}", "ID", "Name", "Description");
+            println!("{}", "─".repeat(90));
+            for s in db.list_skills()? {
+                println!("{:<6} {:<30} {}", s.id, s.name, s.description);
+            }
+            Ok(())
+        }
+
+        ("skill" | "skills", "show") => {
+            let db = open_db(&a)?;
+            authenticate(&db, &a)?;
+            let id = a.parse_id("id", "i")?;
+            let skill = db.list_skills()?.into_iter().find(|s| s.id == id).ok_or_else(|| format!("no skill found with id {id}"))?;
+            println!("{}", skill.content);
+            Ok(())
+        }
+
+        ("skill" | "skills", "add" | "update") => {
+            let db = open_db(&a)?;
+            authenticate(&db, &a)?;
+            let id = if sub == "update" { Some(a.parse_id("id", "i")?) } else { None };
+            let file = a.positional.get(2).ok_or_else(|| format!("usage: llmeter skill {sub} <SKILL.md>"))?;
+            let content = std::fs::read_to_string(file).map_err(|err| format!("cannot read {file}: {err}"))?;
+            let skill = db.save_skill(id, &content)?;
+            println!("saved skill '{}' (id={})", skill.name, skill.id);
+            Ok(())
+        }
+
+        ("skill" | "skills", "delete") => {
+            let db = open_db(&a)?;
+            authenticate(&db, &a)?;
+            let id = a.parse_id("id", "i")?;
+            if !db.list_skills()?.iter().any(|s| s.id == id) {
+                return Err(format!("no skill found with id {id}"));
+            }
+            db.delete_skill(id)?;
+            println!("deleted skill id={id}");
+            Ok(())
+        }
+
         // ── key ──────────────────────────────────────────────────────────────
         ("key" | "keys", "list") => {
             let db = open_db(&a)?;
             authenticate(&db, &a)?;
-            let user_id = if let Some(name) = a.get("username", "U") {
+            let user_id = if let Some(name) = a.get("user", "U") {
                 let users = db.list_users()?;
                 let found = users
                     .into_iter()
@@ -1152,6 +1665,18 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             Ok(())
         }
 
+        ("backup", "list") => {
+            let db = open_db(&a)?;
+            authenticate(&db, &a)?;
+            let dir = a.positional.get(2).map_or_else(|| crate::backup::default_dir(&db), PathBuf::from);
+            let backups = crate::backup::list(&dir)?;
+            println!("{} backups in {}", backups.len(), dir.display());
+            for (b, time) in backups.iter().zip(local_times(backups.iter().map(|b| b.created_at))?) {
+                println!("{time}  {:<10} {}", format_bytes(b.size_bytes), b.name);
+            }
+            Ok(())
+        }
+
         ("backup", "restore") => {
             let db = open_db(&a)?;
             // A new installation has nobody to sign in as, and nothing to protect.
@@ -1200,6 +1725,11 @@ fn print_help() {
     println!("    --display-name <n>           Display name (optional)");
     println!("    --role         <r>           Role: user | admin  (default: user)");
     println!("  user delete --id <id>        Delete a user");
+    println!("  user update <name>           Change a user; only the options given change");
+    println!("    --new-username <u>  --display-name <n>  --role user|admin  --enabled yes|no  --new-password <p>");
+    println!("  user events                  Password resets and other sign-in events");
+    println!("  user recovery-codes          How many of your own recovery codes are left");
+    println!("    --generate                   Print new codes; the old ones stop working");
     println!("  user reset-password <name>   Forgotten password: print a one-time temporary password");
     println!("                               (no admin sign-in needed; run it on the LLMeter computer)\n");
     println!("MODEL COMMANDS");
@@ -1254,11 +1784,44 @@ fn print_help() {
     println!("    --kv-on-cpu                  GGUF: keep the KV cache in system RAM");
     println!("  model unload [--name <n>]    Unload a named model (omit to unload all)");
     println!("  model status                 Show currently loaded models");
-    println!("    --detail                     Show inference settings for each loaded model\n");
+    println!("    --detail                     Show inference settings for each loaded model");
+    println!("  model scan                   Find models that were copied into the model folder");
+    println!("  model set-mmproj             Set a model's vision projector (--name or --id)");
+    println!("    --path <p>                   The mmproj .gguf file, or none to remove it");
+    println!("  model refresh-type           Read a model's type from Hugging Face again (--name or --id)");
+    println!("  model logs [--clear]         Show or clear the runtime logs of the running server\n");
+    println!("QUEUE, USAGE AND LOG COMMANDS");
+    println!("  queue list                   Requests running and waiting now, of all users");
+    println!("  usage show                   Requests, tokens and cost, in total and per model");
+    println!("    --days <n>  --user <name>  --model <name>");
+    println!("  log list                     Latest requests");
+    println!("    --search <text>              Search input, output, model, endpoint, key and user");
+    println!("    --limit <n>                  How many (default 20, at most 500)");
+    println!("    --detail                     Show the whole input and output\n");
+    println!("LIMIT AND PRICE COMMANDS");
+    println!("  limit list                   Usage limits and how much of them is used");
+    println!("  limit set <target>           <username>, --every-user, --anonymous or --key <id>; only the options given change");
+    println!("    --requests-per-minute <n>  --tokens-per-day <n>  --tokens-per-month <n>");
+    println!("    --cost-per-day <dollars>   --cost-per-month <dollars>");
+    println!("                               (none removes a limit; 0 frees one user from the limit for every user)");
+    println!("  price list                   Model prices in US dollars per million tokens");
+    println!("  price set <model>            --input <dollars> --output <dollars>");
+    println!("  price clear <model>          Remove a model's price\n");
+    println!("SETTINGS COMMANDS");
+    println!("  settings show                All settings, default sampling values and file locations");
+    println!("  settings set                 Options have the names that `settings show` prints; none clears one");
+    println!("                               e.g. --port 1234 --require-api-key yes --temperature 0.7\n");
+    println!("SKILL COMMANDS");
+    println!("  skill list                   List skills");
+    println!("  skill show --id <id>         Print a skill's SKILL.md");
+    println!("  skill add <SKILL.md>         Add a skill from a file");
+    println!("  skill update <SKILL.md> --id <id>");
+    println!("                               Replace a skill with a file");
+    println!("  skill delete --id <id>       Delete a skill\n");
     println!("API KEY COMMANDS");
     println!("  key list                     List API keys");
     println!("    --user-id  <id>              Filter by user ID");
-    println!("    --username <u>               Filter by username (case-insensitive)");
+    println!("    --user <name>                Filter by username (case-insensitive)");
     println!("  key create                   Create an API key");
     println!("    --user-id <id>               Target user id (required)");
     println!("    --label   <l>                Key label     (required)");
@@ -1266,5 +1829,60 @@ fn print_help() {
     println!("BACKUP COMMANDS");
     println!("  backup create [<folder>]     Save accounts, keys, usage, logs, settings and chats in one file");
     println!("                               (default folder: backups, next to the database)");
+    println!("  backup list [<folder>]       List the backups in a folder");
     println!("  backup restore <file>        Replace all data with a backup (quit the app and stop the server first)");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::SetupAdminRequest;
+
+    #[test]
+    fn set_commands_change_only_what_is_given() {
+        let dir = std::env::temp_dir().join(crate::auth::generate_secret("llmeter-cli-test"));
+        let db_path = dir.join("test.db");
+        let run = |line: &str| {
+            let login = ["-u", "admin", "-p", "Str0ng!Passw0rd", "--db", db_path.to_str().unwrap()];
+            dispatch(&login.into_iter().chain(line.split(' ')).map(String::from).collect::<Vec<_>>())
+        };
+        let db = Db::new(db_path.clone(), dir.join("models"));
+        db.init().unwrap();
+        db.setup_admin(SetupAdminRequest { username: "admin".into(), display_name: "Admin".into(), password: "Str0ng!Passw0rd".into() }).unwrap();
+        run("user create --new-username ann --new-password Str0ng!Passw0rd").unwrap();
+
+        run("user update ANN --enabled no --display-name Ann").unwrap();
+        let ann = find_user(&db, "ann").unwrap();
+        assert_eq!((ann.display_name.as_str(), ann.role.as_str(), ann.enabled), ("Ann", "user", false));
+        assert!(run("user update ann").is_err());
+        assert!(run("user update ann --enabled maybe").is_err());
+
+        let own = |id: i64| db.usage_limits(None).unwrap().into_iter().find(|l| l.scope == "user" && l.target_id == id).map(|l| l.own);
+        run("limit set ann --tokens-per-day 100 --cost-per-month 2.5").unwrap();
+        run("limit set ann --tokens-per-day none").unwrap();
+        run("limit set --every-user --requests-per-minute 5").unwrap();
+        assert_eq!(own(ann.id), Some(LimitValues { cost_per_month: Some(2.5), ..Default::default() }));
+        assert_eq!(own(EVERY_USER), Some(LimitValues { requests_per_minute: Some(5), ..Default::default() }));
+        assert!(run("limit set ann --every-user --tokens-per-day 1").is_err());
+        assert!(run("limit set ann --tokens-per-day lots").is_err());
+        assert!(run("limit set --key 999 --tokens-per-day 1").is_err());
+
+        run("price set m --input 1 --output 0").unwrap();
+        assert!(run("price set m --input 1").is_err());
+        assert_eq!(db.list_model_prices().unwrap()[0].input_per_million, Some(1.0));
+
+        run("settings set --default-model m --temperature 0.5 --presence-penalty -0.5 --reasoning-effort none").unwrap();
+        run("settings set --port 4321 --temperature none").unwrap();
+        assert!(run("settings set --max-concurrency 17").is_err());
+        assert!(run("settings set --host 0.0.0.0").is_err());
+        let s = db.get_settings().unwrap();
+        let p = s.inference_defaults.unwrap();
+        assert_eq!((s.port, s.default_model.as_deref(), s.host.as_str()), (4321, Some("m"), "127.0.0.1"));
+        assert_eq!((p.temperature, p.presence_penalty, p.reasoning_effort.as_deref()), (None, Some(-0.5), Some("none")));
+
+        for command in ["limit list", "price list", "settings show", "usage show --days 7 --user ann", "log list", "user events", "user recovery-codes", "skill list", "backup list", "key list --user ann"] {
+            run(command).unwrap_or_else(|err| panic!("{command}: {err}"));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
