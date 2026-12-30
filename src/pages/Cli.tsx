@@ -387,7 +387,6 @@ const CLI_GROUPS: CliGroup[] = [
           { flag: '--llama-server-path <p>', description: 'Use this llama-server' },
           { flag: '--mlx-python-path <p>', description: 'Use this Python for MLX' },
           { flag: '--convert-script-path <p>', description: 'Path to convert_hf_to_gguf.py' },
-          { flag: '--anthropic-api-key <k>', description: 'Anthropic API key' },
           { flag: '--temperature, --top-p, ...', description: 'Default sampling values, with the names of model load. An empty --reasoning-effort clears it' },
         ],
         example: 'llmeter -u admin -p secret settings set --port 8080 --require-api-key yes --temperature 0.7',

@@ -270,8 +270,7 @@ pub async fn run_chat(
 pub type DeltaCallback<'a> = &'a (dyn Fn(&str) + Send + Sync);
 
 /// Like `run_chat`, but when `on_delta` is set, local models are queried with `stream: true`
-/// and every text fragment is reported as it arrives. Remote (Claude) models are not
-/// streamed and `on_delta` is never called for them.
+/// and every text fragment is reported as it arrives.
 #[tracing::instrument(skip_all, fields(model = %request.model, num_messages = request.messages.len()), err)]
 pub async fn run_chat_streaming(
     db: &Db,
@@ -312,7 +311,6 @@ fn validate_messages(messages: &[ChatMessage]) -> Result<(), String> {
 }
 
 /// Like `run_chat_streaming`, but forwards raw stream chunks to `on_chunk` as well.
-/// Remote (Claude) models are not streamed and call neither callback.
 pub async fn run_chat_with(
     db: &Db,
     runtime: &ModelRuntime,
@@ -344,10 +342,6 @@ pub async fn run_chat_with(
         request.model,
         request.messages.len()
     )).await;
-
-    if request.model.starts_with("claude-") {
-        return run_anthropic_chat(db, &runtime.client, request).await;
-    }
 
     let model = db
         .get_model_by_name(&request.model)?
@@ -637,235 +631,6 @@ fn merge_tool_call_delta(calls: &mut Vec<serde_json::Value>, delta: &serde_json:
     }
 }
 
-/// Convert OpenAI-style message content to the format Anthropic's Messages API expects.
-/// Plain text is passed through unchanged. Multi-part content has `image_url` parts
-/// (which carry `data:<mime>;base64,<data>` URLs) converted to Anthropic's `image/source`
-/// shape; all other part types are forwarded as-is.
-fn content_to_anthropic(content: &ChatMessageContent) -> serde_json::Value {
-    match content {
-        ChatMessageContent::Text(text) => serde_json::Value::String(text.clone()),
-        ChatMessageContent::Parts(parts) => {
-            let converted: Vec<serde_json::Value> = parts
-                .iter()
-                .map(|part| match part.kind.as_str() {
-                    "image_url" => {
-                        let url = part
-                            .image_url
-                            .as_ref()
-                            .map(|u| u.url.as_str())
-                            .unwrap_or("");
-                        // data:<media_type>;base64,<data>  →  Anthropic base64 image block
-                        if let Some(rest) = url.strip_prefix("data:") {
-                            if let Some((mime_base, data)) = rest.split_once(',') {
-                                if let Some(media_type) = mime_base.strip_suffix(";base64") {
-                                    return serde_json::json!({
-                                        "type": "image",
-                                        "source": {
-                                            "type": "base64",
-                                            "media_type": media_type,
-                                            "data": data
-                                        }
-                                    });
-                                }
-                            }
-                        }
-                        // Plain URL fallback
-                        serde_json::json!({
-                            "type": "image",
-                            "source": { "type": "url", "url": url }
-                        })
-                    }
-                    _ => serde_json::json!({
-                        "type": "text",
-                        "text": part.text.as_deref().unwrap_or("")
-                    }),
-                })
-                .collect();
-            serde_json::Value::Array(converted)
-        }
-    }
-}
-
-/// The conversation for Anthropic's `messages`; system turns go in its top-level field.
-/// Empty assistant turns are left out because Anthropic refuses them.
-fn anthropic_messages(messages: &[ChatMessage]) -> Vec<serde_json::Value> {
-    messages
-        .iter()
-        .filter(|m| m.role != "system")
-        .filter(|m| m.role != "assistant" || !m.content.is_effectively_empty())
-        .map(|m| serde_json::json!({ "role": m.role, "content": content_to_anthropic(&m.content) }))
-        .collect()
-}
-
-#[tracing::instrument(skip_all, fields(model = %request.model, num_messages = request.messages.len()), err)]
-async fn run_anthropic_chat(
-    db: &Db,
-    client: &reqwest::Client,
-    request: ChatCompletionRequest,
-) -> Result<InferenceResult, String> {
-    tracing::info!("run_anthropic_chat entered");
-    let api_key = db.get_settings().ok()
-        .and_then(|s| s.anthropic_api_key)
-        .filter(|k| !k.trim().is_empty())
-        .ok_or_else(|| {
-            "Anthropic API key not configured. Set it in the desktop app settings."
-                .to_string()
-        })?;
-
-    // Separate system messages (Anthropic takes them as a top-level field)
-    let system_prompt: Option<String> = request
-        .messages
-        .iter()
-        .filter(|m| m.role == "system")
-        .map(|m| m.content.to_log_text())
-        .collect::<Vec<_>>()
-        .join("\n")
-        .pipe_some();
-
-    let messages = anthropic_messages(&request.messages);
-
-    let mut body = serde_json::json!({
-        "model": request.model,
-        "max_tokens": request.max_tokens.unwrap_or(4096),
-        "messages": messages,
-    });
-    if let Some(system) = system_prompt {
-        body["system"] = serde_json::Value::String(system);
-    }
-    if let Some(temp) = request.temperature {
-        body["temperature"] = serde_json::Value::from(temp);
-    }
-    if let Some(top_p) = request.top_p {
-        body["top_p"] = serde_json::Value::from(top_p);
-    }
-    if let Some(top_k) = request.top_k {
-        body["top_k"] = serde_json::Value::from(top_k);
-    }
-    if let Some(stop) = &request.stop {
-        if !stop.is_empty() {
-            body["stop_sequences"] = serde_json::json!(stop);
-        }
-    }
-    if let Some(effort) = request
-        .reasoning_effort
-        .as_deref()
-        .and_then(|effort| crate::reasoning::claude_effort(&request.model, effort))
-    {
-        body["output_config"] = serde_json::json!({ "effort": effort });
-    }
-
-    let t0 = std::time::Instant::now();
-    let response = client
-        .post("https://api.anthropic.com/v1/messages")
-        .header("x-api-key", &api_key)
-        .header("anthropic-version", "2023-06-01")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|err| format!("Failed to reach Anthropic API: {err}"))?;
-
-    let status = response.status();
-    let body_text = response.text().await.map_err(|err| err.to_string())?;
-    let time_ms = t0.elapsed().as_millis() as i64;
-    if !status.is_success() {
-        let msg = serde_json::from_str::<serde_json::Value>(&body_text)
-            .ok()
-            .and_then(|v| v["error"]["message"].as_str().map(String::from))
-            .unwrap_or(body_text);
-        return Err(format!("Anthropic API error: {msg}"));
-    }
-
-    #[derive(Deserialize)]
-    struct AnthropicContent {
-        #[serde(rename = "type")]
-        kind: String,
-        text: Option<String>,
-    }
-    #[derive(Deserialize)]
-    struct AnthropicUsage {
-        input_tokens: i64,
-        output_tokens: i64,
-    }
-    #[derive(Deserialize)]
-    struct AnthropicResponse {
-        id: String,
-        content: Vec<AnthropicContent>,
-        usage: AnthropicUsage,
-    }
-
-    let parsed: AnthropicResponse = serde_json::from_str(&body_text)
-        .map_err(|err| format!("Anthropic returned unexpected response: {err}"))?;
-
-    let output_text = parsed
-        .content
-        .iter()
-        .find(|c| c.kind == "text")
-        .and_then(|c| c.text.clone())
-        .unwrap_or_default();
-
-    let input_text = request
-        .messages
-        .iter()
-        .map(|m| format!("{}: {}", m.role, m.content.to_log_text()))
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    let input_tokens = parsed.usage.input_tokens;
-    let output_tokens = parsed.usage.output_tokens;
-
-    let chat_response = ChatCompletionResponse {
-        id: parsed.id,
-        object: "chat.completion".into(),
-        created: now_ts(),
-        model: request.model,
-        choices: vec![ChatChoice {
-            index: 0,
-            message: ChatMessage::new("assistant", ChatMessageContent::text(output_text.clone())),
-            finish_reason: Some("stop".into()),
-        }],
-        usage: Some(ChatUsage {
-            prompt_tokens: input_tokens,
-            completion_tokens: output_tokens,
-            total_tokens: input_tokens + output_tokens,
-            prompt_tokens_details: None,
-            generation_tokens_per_second: None,
-        }),
-        timings: None,
-    };
-
-    tracing::info!(
-        input_tokens,
-        output_tokens,
-        time_ms,
-        "run_anthropic_chat completed"
-    );
-    Ok(InferenceResult {
-        response: chat_response,
-        input_text,
-        output_text,
-        thinking: String::new(),
-        input_tokens,
-        output_tokens,
-        time_ms,
-        cached_tokens: None,
-        tokens_per_second: (time_ms > 0).then(|| wall_speed(output_tokens, time_ms)),
-    })
-}
-
-/// Converts a non-empty String into Some(String), empty into None.
-trait PipeSome {
-    fn pipe_some(self) -> Option<String>;
-}
-impl PipeSome for String {
-    fn pipe_some(self) -> Option<String> {
-        if self.is_empty() {
-            None
-        } else {
-            Some(self)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -961,20 +726,5 @@ mod tests {
             );
             assert!(validate_messages(&[empty("system")]).is_err());
         }
-    }
-
-    /// Anthropic refuses empty turns, so they are left out of requests to Claude models.
-    #[test]
-    fn claude_requests_leave_out_empty_assistant_turns() {
-        let sent = anthropic_messages(&[
-            message(serde_json::json!({"role":"system","content":"be brief"})),
-            message(serde_json::json!({"role":"user","content":"hi"})),
-            message(serde_json::json!({"role":"assistant","content":null})),
-            message(serde_json::json!({"role":"user","content":"again"})),
-        ]);
-        assert_eq!(sent, vec![
-            serde_json::json!({"role":"user","content":"hi"}),
-            serde_json::json!({"role":"user","content":"again"}),
-        ]);
     }
 }

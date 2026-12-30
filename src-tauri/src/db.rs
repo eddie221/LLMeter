@@ -153,7 +153,9 @@ impl Db {
             "ALTER TABLE settings ADD COLUMN require_api_key INTEGER NOT NULL DEFAULT 1;",
         );
         let _ = conn.execute_batch("ALTER TABLE models ADD COLUMN context_length_max INTEGER;");
-        let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN anthropic_api_key TEXT;");
+        // LLMeter once forwarded `claude-*` models to Anthropic. The key it kept for that is
+        // erased, not only ignored. Fails harmlessly when the column is already gone.
+        let _ = conn.execute_batch("PRAGMA secure_delete = ON; ALTER TABLE settings DROP COLUMN anthropic_api_key;");
         let _ = conn.execute_batch("ALTER TABLE settings ADD COLUMN hf_convert_script_path TEXT;");
         let _ = conn.execute_batch("ALTER TABLE models ADD COLUMN hf_repo TEXT;");
         let _ = conn.execute_batch("ALTER TABLE models ADD COLUMN model_type TEXT;");
@@ -1087,10 +1089,10 @@ impl Db {
     pub fn get_settings(&self) -> Result<SettingsRecord, String> {
         self.connect()?
             .query_row(
-                "SELECT host, port, default_model, llama_cpp_path, hf_convert_script_path, allow_non_localhost, require_api_key, anthropic_api_key, inference_defaults, mlx_python_path, max_concurrency, max_queue_length, queue_timeout_secs FROM settings WHERE id = 1",
+                "SELECT host, port, default_model, llama_cpp_path, hf_convert_script_path, allow_non_localhost, require_api_key, inference_defaults, mlx_python_path, max_concurrency, max_queue_length, queue_timeout_secs FROM settings WHERE id = 1",
                 [],
                 |row| {
-                    let inference_defaults_json: Option<String> = row.get(8).unwrap_or(None);
+                    let inference_defaults_json: Option<String> = row.get(7).unwrap_or(None);
                     let inference_defaults = inference_defaults_json
                         .and_then(|json| serde_json::from_str(&json).ok());
                     Ok(SettingsRecord {
@@ -1098,15 +1100,14 @@ impl Db {
                         port: row.get::<_, i64>(1)? as u16,
                         default_model: row.get(2)?,
                         llama_cpp_path: row.get(3)?,
-                        mlx_python_path: row.get(9)?,
+                        mlx_python_path: row.get(8)?,
                         hf_convert_script_path: row.get(4).unwrap_or(None),
                         allow_non_localhost: row.get::<_, i64>(5)? == 1,
                         require_api_key: row.get::<_, i64>(6).unwrap_or(1) == 1,
-                        anthropic_api_key: row.get(7).unwrap_or(None),
                         inference_defaults,
-                        max_concurrency: row.get::<_, Option<i64>>(10).unwrap_or(None).map(|n| n as u32),
-                        max_queue_length: row.get::<_, Option<i64>>(11).unwrap_or(None).map(|n| n as u32),
-                        queue_timeout_secs: row.get::<_, Option<i64>>(12).unwrap_or(None).map(|n| n as u32),
+                        max_concurrency: row.get::<_, Option<i64>>(9).unwrap_or(None).map(|n| n as u32),
+                        max_queue_length: row.get::<_, Option<i64>>(10).unwrap_or(None).map(|n| n as u32),
+                        queue_timeout_secs: row.get::<_, Option<i64>>(11).unwrap_or(None).map(|n| n as u32),
                     })
                 },
             )
@@ -1126,8 +1127,8 @@ impl Db {
             .and_then(|p| serde_json::to_string(p).ok());
         self.connect()?
             .execute(
-                "UPDATE settings SET host = ?1, port = ?2, default_model = ?3, llama_cpp_path = ?4, hf_convert_script_path = ?5, allow_non_localhost = ?6, require_api_key = ?7, anthropic_api_key = ?8, inference_defaults = ?9, mlx_python_path = ?10, max_concurrency = ?11, max_queue_length = ?12, queue_timeout_secs = ?13 WHERE id = 1",
-                params![input.host, input.port, input.default_model, input.llama_cpp_path, input.hf_convert_script_path, bool_i64(input.allow_non_localhost), bool_i64(input.require_api_key), input.anthropic_api_key, inference_defaults_json, input.mlx_python_path, input.max_concurrency.map(|n| n.clamp(1, 16)), input.max_queue_length.map(|n| n.min(1000)), input.queue_timeout_secs.map(|n| n.min(86_400))],
+                "UPDATE settings SET host = ?1, port = ?2, default_model = ?3, llama_cpp_path = ?4, hf_convert_script_path = ?5, allow_non_localhost = ?6, require_api_key = ?7, inference_defaults = ?8, mlx_python_path = ?9, max_concurrency = ?10, max_queue_length = ?11, queue_timeout_secs = ?12 WHERE id = 1",
+                params![input.host, input.port, input.default_model, input.llama_cpp_path, input.hf_convert_script_path, bool_i64(input.allow_non_localhost), bool_i64(input.require_api_key), inference_defaults_json, input.mlx_python_path, input.max_concurrency.map(|n| n.clamp(1, 16)), input.max_queue_length.map(|n| n.min(1000)), input.queue_timeout_secs.map(|n| n.min(86_400))],
             )
             .map_err(|err| err.to_string())?;
         self.get_settings()
@@ -1509,7 +1510,7 @@ impl Db {
     }
 
     /// Every model that can be priced: imported ones, ones that answered a request before
-    /// (including deleted and Claude models), and ones that already have a price.
+    /// (including deleted models), and ones that already have a price.
     pub fn list_model_prices(&self) -> Result<Vec<ModelPriceRecord>, String> {
         let conn = self.connect()?;
         let mut rows: BTreeMap<String, ModelPriceRecord> = BTreeMap::new();
@@ -2685,6 +2686,16 @@ mod password_recovery_tests {
         assert!(login(&db, "bob", &temp.password).is_ok());
         let events: Vec<String> = db.list_auth_events(20).unwrap().into_iter().map(|e| e.event).collect();
         assert!(events.contains(&"login_locked".to_string()) && events.contains(&"recovery_locked".to_string()));
+    }
+
+    #[test]
+    fn a_saved_anthropic_key_is_erased_at_start() {
+        let (db, _, _) = fresh_db("cloud-key");
+        db.connect().unwrap().execute_batch("ALTER TABLE settings ADD COLUMN anthropic_api_key TEXT; UPDATE settings SET anthropic_api_key = 'sk-ant-secret', port = 4321;").unwrap();
+        db.init().unwrap();
+        db.init().unwrap();
+        assert!(db.connect().unwrap().prepare("SELECT anthropic_api_key FROM settings").is_err());
+        assert_eq!(db.get_settings().unwrap().port, 4321);
     }
 
     #[test]

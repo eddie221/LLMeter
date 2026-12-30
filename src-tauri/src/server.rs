@@ -1645,7 +1645,7 @@ fn ok_log_line(result: &crate::inference::InferenceResult) -> String {
 const CLIENT_CLOSED_STATUS: i64 = 499;
 
 /// OpenAI `chat.completion.chunk` objects for a reply that was not streamed token by
-/// token (remote Claude models), so a streaming client still gets a valid stream.
+/// token, so a streaming client still gets a valid stream.
 fn openai_chunks_from_response(
     response: &ChatCompletionResponse,
     include_usage: bool,
@@ -2865,22 +2865,18 @@ async fn web_skills(State(state): State<ApiState>, headers: HeaderMap) -> Respon
     }
 }
 
-/// Settings the web UI may read. Paths and secrets stay on the host; admins only learn
-/// whether an Anthropic key is configured.
+/// Settings the web UI may read. Paths stay on the host.
 async fn web_settings(State(state): State<ApiState>, headers: HeaderMap) -> Response {
-    let auth = match authorize(&state.db, &headers) {
-        Ok(Some(auth)) => auth,
+    match authorize(&state.db, &headers) {
+        Ok(Some(_)) => {}
         Ok(None) => return api_error(StatusCode::UNAUTHORIZED, "Sign in to view settings."),
         Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
-    };
+    }
     match state.db.get_settings() {
         Ok(mut settings) => {
-            let has_anthropic_key = auth.role == "admin"
-                && settings.anthropic_api_key.as_deref().is_some_and(|k| !k.trim().is_empty());
             settings.llama_cpp_path = None;
             settings.mlx_python_path = None;
             settings.hf_convert_script_path = None;
-            settings.anthropic_api_key = has_anthropic_key.then(|| "configured".to_string());
             Json(settings).into_response()
         }
         Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),

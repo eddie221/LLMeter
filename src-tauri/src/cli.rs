@@ -440,7 +440,6 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                     hf_convert_script_path: s.hf_convert_script_path,
                     allow_non_localhost: allow_remote,
                     require_api_key: s.require_api_key,
-                    anthropic_api_key: s.anthropic_api_key,
                     inference_defaults: s.inference_defaults,
                     max_concurrency: s.max_concurrency,
                     max_queue_length: s.max_queue_length,
@@ -1484,7 +1483,6 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             println!("llama-server-path      : {}", or_dash(s.llama_cpp_path.as_ref()));
             println!("mlx-python-path        : {}", or_dash(s.mlx_python_path.as_ref()));
             println!("convert-script-path    : {}", or_dash(s.hf_convert_script_path.as_ref()));
-            println!("anthropic-api-key      : {}", if s.anthropic_api_key.as_deref().is_some_and(|k| !k.is_empty()) { "set" } else { "—" });
             println!("\nDefault sampling values");
             let p = s.inference_defaults.unwrap_or_default();
             println!("temperature            : {}", or_dash(p.temperature));
@@ -1542,7 +1540,6 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 hf_convert_script_path: a.change("convert-script-path")?.unwrap_or(s.hf_convert_script_path),
                 allow_non_localhost: a.yes_no("allow-remote")?.unwrap_or(s.allow_non_localhost),
                 require_api_key: a.yes_no("require-api-key")?.unwrap_or(s.require_api_key),
-                anthropic_api_key: a.change("anthropic-api-key")?.unwrap_or(s.anthropic_api_key),
                 inference_defaults: Some(p).filter(|_| !no_defaults),
                 max_concurrency: number("max-concurrency", 16)?.unwrap_or(s.max_concurrency),
                 max_queue_length: number("max-queue-length", 1000)?.unwrap_or(s.max_queue_length),

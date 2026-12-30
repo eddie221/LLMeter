@@ -407,7 +407,6 @@ pub struct SettingsRecord {
     pub hf_convert_script_path: Option<String>,
     pub allow_non_localhost: bool,
     pub require_api_key: bool,
-    pub anthropic_api_key: Option<String>,
     pub inference_defaults: Option<InferenceParams>,
     /// Requests one llama.cpp model handles at once; the rest queue. Unset means 1.
     #[serde(default)]
@@ -719,7 +718,6 @@ pub struct SaveSettingsRequest {
     pub hf_convert_script_path: Option<String>,
     pub allow_non_localhost: bool,
     pub require_api_key: bool,
-    pub anthropic_api_key: Option<String>,
     pub inference_defaults: Option<InferenceParams>,
     #[serde(default)]
     pub max_concurrency: Option<u32>,

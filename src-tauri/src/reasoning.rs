@@ -182,22 +182,6 @@ pub fn apply(payload: &mut serde_json::Value, default: Option<&str>, support: Op
     body.insert("chat_template_kwargs".into(), kwargs.into());
 }
 
-/// Claude's `output_config.effort` for a request, or `None` for models without the parameter.
-/// Claude has no `none` here, so that becomes `low`.
-pub fn claude_effort(model: &str, effort: &str) -> Option<String> {
-    let has = |names: &[&str]| names.iter().any(|name| model.contains(name));
-    let levels: &[&str] = if has(&["opus-4-5"]) {
-        &["low", "medium", "high"]
-    } else if has(&["opus-4-6", "sonnet-4-6"]) {
-        &["low", "medium", "high", "max"]
-    } else if has(&["opus-4-7", "opus-4-8", "opus-5", "sonnet-5", "haiku-5", "fable-5"]) {
-        &["low", "medium", "high", "xhigh", "max"]
-    } else {
-        return None;
-    };
-    nearest(effort, levels)
-}
-
 /// The chat template of an MLX model folder.
 pub fn mlx_chat_template(dir: &Path) -> Option<String> {
     if let Ok(template) = std::fs::read_to_string(dir.join("chat_template.jinja")) {
@@ -300,13 +284,6 @@ mod tests {
         assert_eq!(run(json!({"reasoning_effort":"low"}), None, Some(&support(&[], Some("thinking")))), kwargs(json!({"thinking":true})));
         assert_eq!(run(json!({"reasoning_effort":"none"}), None, Some(&support(&["low", "high"], None))), kwargs(json!({"reasoning_effort":"low"})));
         assert_eq!(run(json!({"reasoning_effort":"high"}), Some("low"), None), json!({}));
-    }
-
-    #[test]
-    fn claude_effort_follows_the_model() {
-        assert_eq!(claude_effort("claude-opus-4-6", "xhigh").as_deref(), Some("max"));
-        assert_eq!(claude_effort("claude-sonnet-4-6", "none").as_deref(), Some("low"));
-        assert_eq!(claude_effort("claude-haiku-4-5-20251001", "high"), None);
     }
 
     #[test]
