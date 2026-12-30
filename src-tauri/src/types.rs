@@ -360,7 +360,7 @@ pub const LOAD_MODES: &[&str] = &["mmap", "none", "mlock"];
 pub const MLX_KV_BITS: &[u32] = &[8, 6, 4, 3, 2];
 pub const KV_CACHE_TYPES: &[&str] = &["f16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0"];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct InferenceParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
