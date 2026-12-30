@@ -19,11 +19,10 @@ import type {
   InferenceParams,
   LoadedModelStatus,
   ReasoningEffort,
-  SettingsRecord,
   SkillRecord,
   UserAccount,
 } from '../types';
-import { ANTHROPIC_MODELS, MAX_CHAT_ATTACHMENT_BYTES } from '../constants';
+import { MAX_CHAT_ATTACHMENT_BYTES } from '../constants';
 import { Bi } from '../components/Bi';
 import { MarkdownView } from '../components/Markdown';
 import { ErrorCard } from '../components/common';
@@ -59,7 +58,6 @@ export type ChatSortBy = 'created' | 'updated' | 'tokens';
 export type ChatSortDirection = 'asc' | 'desc';
 
 const VISION_PIPELINE_TAGS = new Set(['image-text-to-text', 'visual-question-answering', 'image-to-text']);
-const ANTHROPIC_MODEL_VALUES = new Set(ANTHROPIC_MODELS.map(m => m.value));
 
 export function newChatSession(model = ''): ChatSession {
   const now = Date.now();
@@ -131,7 +129,6 @@ export function formatChatTime(timestamp?: number) {
 }
 
 export function modelSupportsImages(modelName: string, statuses: LoadedModelStatus[]): boolean {
-  if (ANTHROPIC_MODEL_VALUES.has(modelName)) return true;
   const status = statuses.find(s => s.model_name === modelName);
   if (!status) return false;
   return Boolean(status.mmproj_path) || VISION_PIPELINE_TAGS.has(status.model_type ?? '');
@@ -302,17 +299,11 @@ function ChatMsgStats({ meta, endedAt }: { meta?: ChatMsgMeta; endedAt?: number 
   );
 }
 export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAccount; requestedModel?: string }) {
-  const isAdmin = currentUser.role === 'admin';
   const loadedStatus = useAsyncData<LoadedModelStatus[]>(() => invoke('loaded_model_status'), []);
   useEffect(() => {
     const id = setInterval(() => { void loadedStatus.reload(); }, 4000);
     return () => clearInterval(id);
   }, [loadedStatus.reload]);
-  const settings = useAsyncData<SettingsRecord>(
-    () => invoke('get_settings', { requesterRole: currentUser.role }),
-    [currentUser.role],
-    isAdmin,
-  );
 
   const [groups, setGroups] = useState<ChatGroup[]>([]);
   const [activeGroupId, setActiveGroupId] = useState('');
@@ -373,17 +364,15 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
   loadedStatusDataRef.current = loadedStatus.data ?? [];
   const messages = activeSession?.messages ?? [];
 
-  const localModels = (loadedStatus.data ?? [])
+  const modelOptions = (loadedStatus.data ?? [])
     .filter(s => s.loaded && s.model_name)
     .map(s => ({ value: s.model_name!, label: s.model_name! }));
-  const hasAnthropicKey = isAdmin && Boolean(settings.data?.anthropic_api_key);
-  const modelOptions = [...localModels, ...(hasAnthropicKey ? ANTHROPIC_MODELS : [])];
 
   const activeLoadedStatus = loadedStatus.data?.find(s => s.model_name === model);
   const contextWindow = activeLoadedStatus?.context_length ?? 4096;
   const estimatedTokens = messages.reduce((sum, m) => sum + Math.ceil(m.content.length / 4), 0);
   const visionCapable = modelSupportsImages(model, loadedStatus.data ?? []);
-  const effortOptions = reasoningOptions(model, activeLoadedStatus);
+  const effortOptions = reasoningOptions(activeLoadedStatus);
   // Undefined = leave it to the model (or its load setting).
   const effort = effortOptions.find(option => option.value === effortByModel[model]);
   const loadEffort = activeLoadedStatus?.load_settings?.reasoning_effort;

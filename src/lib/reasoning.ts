@@ -15,16 +15,9 @@ export type ReasoningOption = { value: ReasoningEffort; label: string };
 /** Every level, for settings made before the model is loaded and its own levels are known. */
 export const allReasoningOptions = (Object.keys(REASONING_LABELS) as ReasoningEffort[]).map(value => ({ value, label: REASONING_LABELS[value] }));
 
-/** Claude models that take an effort level, and the levels they take. */
-const CLAUDE_LEVELS: Record<string, ReasoningEffort[]> = {
-  'claude-opus-4-6': ['low', 'medium', 'high', 'max'],
-  'claude-sonnet-4-6': ['low', 'medium', 'high', 'max'],
-};
-
 /** The efforts a model offers in Chat; empty when it has no reasoning setting. */
-export function reasoningOptions(model: string, status: LoadedModelStatus | undefined): ReasoningOption[] {
+export function reasoningOptions(status: LoadedModelStatus | undefined): ReasoningOption[] {
   const option = (value: ReasoningEffort) => ({ value, label: REASONING_LABELS[value] });
-  if (model.startsWith('claude-')) return (CLAUDE_LEVELS[model] ?? []).map(option);
   const support = status?.reasoning;
   if (!support) return [];
   const off = support.toggle ? [option('none')] : [];

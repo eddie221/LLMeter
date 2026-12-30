@@ -23,12 +23,6 @@ export const pageLabels: Array<[Page, string]> = [
   ['settings', 'Settings'],
 ];
 
-export const ANTHROPIC_MODELS = [
-  { value: 'claude-opus-4-6', label: 'Claude Opus 4.6' },
-  { value: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
-  { value: 'claude-haiku-4-5-20251001', label: 'Claude Haiku 4.5' },
-];
-
 export const shownNumberOptions = ['10', '25', '50', '100'];
 
 export const passwordPolicyText = 'At least 12 characters with uppercase, lowercase, number, and symbol.';

@@ -516,7 +516,7 @@ llmeter price clear <model>
 
 ### `settings show`
 
-Prints all settings, the default sampling values and where the files are. A saved Anthropic API key is shown as `set`.
+Prints all settings, the default sampling values and where the files are.
 
 ### `settings set`
 
@@ -546,7 +546,7 @@ llmeter skill delete --id <id>
 
 ### `backup create`
 
-Saves accounts, API keys, usage, request logs, prices, skills, settings and chats in one `.llmeter-backup` file. Works while the server runs, so it can be scheduled with cron. Models and the HTTPS certificate are not included. The file is not encrypted: it holds password hashes, chats and a saved Anthropic API key.
+Saves accounts, API keys, usage, request logs, prices, skills, settings and chats in one `.llmeter-backup` file. Works while the server runs, so it can be scheduled with cron. Models and the HTTPS certificate are not included. The file is not encrypted: it holds password hashes and chats.
 
 ```bash
 llmeter backup create -u <username> -p <password> [<folder>]

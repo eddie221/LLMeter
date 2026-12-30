@@ -1390,7 +1390,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port')+1])), Ha
             mlx_python_path: Some(executable.to_string_lossy().into()),
             hf_convert_script_path: settings.hf_convert_script_path,
             allow_non_localhost: false, require_api_key: true,
-            anthropic_api_key: None, inference_defaults: None, max_concurrency: None,
+            inference_defaults: None, max_concurrency: None,
             max_queue_length: None, queue_timeout_secs: None,
         }).unwrap();
         let mlx = db.import_model(snapshot.to_string_lossy().into()).unwrap();
@@ -1457,7 +1457,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port')+1])), Ha
             mlx_python_path: None,
             hf_convert_script_path: settings.hf_convert_script_path,
             allow_non_localhost: false, require_api_key: true,
-            anthropic_api_key: None, inference_defaults: None, max_concurrency: None,
+            inference_defaults: None, max_concurrency: None,
             max_queue_length: None, queue_timeout_secs: None,
         }).unwrap();
         let model = db.import_model(gguf.to_string_lossy().into()).unwrap();
@@ -1534,7 +1534,7 @@ HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port')+1])), Handler).se
             mlx_python_path: Some(executable.to_string_lossy().into()),
             hf_convert_script_path: settings.hf_convert_script_path,
             allow_non_localhost: false, require_api_key: true,
-            anthropic_api_key: None, inference_defaults: None, max_concurrency: None,
+            inference_defaults: None, max_concurrency: None,
             max_queue_length: None, queue_timeout_secs: None,
         }).unwrap();
         assert_eq!(db.get_settings().unwrap().mlx_python_path.as_deref(), executable.to_str());
