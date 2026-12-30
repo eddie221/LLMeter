@@ -624,7 +624,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
       }
       await refresh();
       await modelStore.reload();
-      setMessage(`Deleted ${model.name} from the model folder.`);
+      setMessage(`Deleted ${model.name}.`);
       setModelToDelete(null);
     } catch (err) {
       setMessage(String(err));
@@ -1635,7 +1635,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
           <Text>
             Delete <Text span fw={800}>{modelToDelete?.name}</Text>? This will eject the model if it is loaded and remove it from LLMeter.
           </Text>
-          <Text size="sm" c="dimmed">If the model file is inside the LLMeter model folder, the file will also be deleted. External imported files are left in place.</Text>
+          <Text size="sm" c="dimmed">The files LLMeter downloaded or copied for it are deleted from disk too, including its cache. This cannot be undone. Files you imported from another folder stay where they are.</Text>
           <Group justify="end">
             <Button variant="default" disabled={deletingModelId !== null} onClick={() => setModelToDelete(null)}>Cancel</Button>
             <Button color="red" variant="light" loading={deletingModelId !== null} onClick={() => void confirmDeleteModel()}>Delete model</Button>
@@ -1647,7 +1647,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
         opened={Boolean(hfDeleteTarget)}
         title="Delete downloaded model"
         message={<>Delete <Text span fw={700}>{hfDeleteTarget?.label}</Text> from the model folder?</>}
-        detail="The model is ejected if it is loaded, and its files are removed from disk. This cannot be undone."
+        detail="The model is ejected if it is loaded, and its files and cache are removed from disk. Files that another downloaded version uses are kept. This cannot be undone."
         confirmLabel="Delete"
         onConfirm={() => void confirmDeleteDownloadedHuggingFaceModel()}
         onCancel={() => setHfDeleteTarget(null)}

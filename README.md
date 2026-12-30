@@ -99,8 +99,8 @@ The same bootstrap can be run manually from this repository:
 python3 src-tauri/python/setup_mlx.py "$HOME/Library/Application Support/com.local.llmeter/python-envs/omlx" omlx
 ```
 
-MLX folders are registered in place, not copied. Deleting their catalog entries
-leaves the folders intact. In the Hugging Face browser, MLX-tagged models offer **Download MLX**: the
+MLX folders are registered in place, not copied. Deleting such a model
+leaves your folder intact; a model that LLMeter downloaded is deleted from disk with its cache. In the Hugging Face browser, MLX-tagged models offer **Download MLX**: the
 whole repo, except Python files, is downloaded to a fresh snapshot and imported directly as
 MLX. Other transformer models retain the optional GGUF conversion flow.
 

@@ -747,7 +747,7 @@ impl Db {
         self.get_model_by_path(stored_path.to_string_lossy().to_string())
     }
 
-    /// MLX snapshots are registered in place; deleting the record preserves the folder.
+    /// MLX folders are registered in place; deleting the model preserves a folder LLMeter did not download.
     fn import_mlx_directory(&self, path: &Path) -> Result<ModelRecord, String> {
         let path = path.canonicalize().map_err(|err| err.to_string())?;
         let (size, context) = crate::runtime_backend::inspect_mlx_directory(&path)?;
@@ -1060,32 +1060,13 @@ impl Db {
             .ok_or_else(|| format!("Model {id} not found after update."))
     }
 
+    /// Removes the model and the files LLMeter downloaded or copied for it.
     pub fn delete_model(&self, id: i64) -> Result<(), String> {
         let Some(model) = self.get_model_by_id(id)? else {
             return Ok(());
         };
 
-        fs::create_dir_all(&self.model_store_dir).map_err(|err| err.to_string())?;
-        let store_dir = self
-            .model_store_dir
-            .canonicalize()
-            .map_err(|err| format!("Unable to inspect model store: {err}"))?;
-        let model_path = PathBuf::from(&model.path);
-        match model_path.canonicalize() {
-            Ok(canonical_path)
-                if canonical_path.starts_with(&store_dir) && canonical_path.is_file() =>
-            {
-                fs::remove_file(&canonical_path)
-                    .map_err(|err| format!("Unable to delete model file: {err}"))?;
-            }
-            Ok(_) => {
-                // Imported external files are not owned by LLMeter. Remove the catalog
-                // record, but leave the original file in place.
-            }
-            Err(_) => {
-                // The record can still be removed if the file was deleted outside the app.
-            }
-        }
+        crate::model_downloads::delete_files(self, &model)?;
 
         self.connect()?
             .execute("DELETE FROM models WHERE id = ?1", params![id])
