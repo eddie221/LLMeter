@@ -113,10 +113,10 @@ export function modelDomain(model: ModelRecord): string {
   return model.domain ?? 'llm';
 }
 
-/** What the model accepts when LLMeter runs it: images need a GGUF projector, MLX models get text only. */
+/** What the model accepts when LLMeter runs it: images need a GGUF projector, or an MLX model with its vision weights. */
 export function modelInputs(model: ModelRecord): string {
   if (modelDomain(model) === 'audio') return 'audio';
-  return model.format !== 'mlx' && model.mmproj_path ? 'text + image' : 'text';
+  return model.reads_images ? 'text + image' : 'text';
 }
 
 export function ModelTypeBadge({ model }: { model: ModelRecord }) {
@@ -124,7 +124,7 @@ export function ModelTypeBadge({ model }: { model: ModelRecord }) {
   const inputs = modelInputs(model);
   const textOnlyVision = domain === 'vlm' && inputs === 'text';
   const title = textOnlyVision
-    ? model.format === 'mlx' ? 'This model can read images, but LLMeter runs MLX models with text input only.' : 'This model can read images once a multimodal projector (mmproj) is set.'
+    ? model.format === 'mlx' ? 'This conversion of a vision model has no vision weights, so it reads text only.' : 'This model can read images once a multimodal projector (mmproj) is set.'
     : undefined;
   return (
     <Group gap={8} wrap="nowrap" title={title}>

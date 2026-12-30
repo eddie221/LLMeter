@@ -43,7 +43,9 @@ SQLite is stored under the Tauri app data directory as `llmeter.sqlite`. First l
 
 - `GET /v1/models` (loaded models, with context window, default sampling values and thinking support; see Model information)
 - `POST /v1/chat/completions` (`"stream": true` streams OpenAI `chat.completion.chunk` events as the model generates, ending with `data: [DONE]`; the usage chunk is sent only with `stream_options.include_usage`; `developer` messages join the leading system message)
-- `POST /v1/messages` (Anthropic Messages format; `"stream": true` streams `text_delta` events, tool calls arrive as complete `tool_use` blocks at the end; a reply cut off at its token limit reports `max_tokens` and leaves out calls with unfinished arguments; images from tool results go in the user message after them, or become a note when the model has no vision projector)
+- `POST /v1/messages` (Anthropic Messages format; `"stream": true` streams `text_delta` events, tool calls arrive as complete `tool_use` blocks at the end; a reply cut off at its token limit reports `max_tokens` and leaves out calls with unfinished arguments; images from tool results go in the user message after them, or become a note when the model cannot read images)
+
+Chat requests may be up to 32 MB. MLX models take images only as base64 data, not as web addresses (an oMLX rule).
 
 A streaming request that fails before generating (unknown model, bad parameters, full queue) gets a normal JSON error and status code. If the client disconnects mid-stream, generation stops and the request is logged with status 499.
 
@@ -58,7 +60,7 @@ Each entry of `GET /v1/models` keeps OpenAI's `id`, `object`, `created` and `own
 | Field | Meaning |
 | --- | --- |
 | `type` | `llm`, `vlm`, `embedding`, `reranker` or `audio` |
-| `input_modalities` | What the model accepts as LLMeter runs it: `text`, plus `image` for a GGUF with a projector |
+| `input_modalities` | What the model accepts as LLMeter runs it: `text`, plus `image` for a GGUF with a projector or an MLX model with vision weights |
 | `context_length` | Context window in use, in tokens. GGUF: what llama-server reports; MLX: the length chosen at load, else the model's own limit |
 | `max_context_length` | The longest context the model was made for |
 | `default_parameters` | `temperature`, `top_k`, `top_p`, `min_p`, `repeat_penalty`, `presence_penalty` that apply when a request does not name them. GGUF: read from llama-server (`GET /props`), so its built-in defaults are included. MLX: the load settings; a value that is not set there is `null` and mlx-lm's own default applies. `null` as a whole for embedding and reranker models |

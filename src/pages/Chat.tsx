@@ -57,7 +57,6 @@ export type ChatRequestMessage = { role: ChatMsg['role']; content: string | Chat
 export type ChatSortBy = 'created' | 'updated' | 'tokens';
 export type ChatSortDirection = 'asc' | 'desc';
 
-const VISION_PIPELINE_TAGS = new Set(['image-text-to-text', 'visual-question-answering', 'image-to-text']);
 
 export function newChatSession(model = ''): ChatSession {
   const now = Date.now();
@@ -129,9 +128,7 @@ export function formatChatTime(timestamp?: number) {
 }
 
 export function modelSupportsImages(modelName: string, statuses: LoadedModelStatus[]): boolean {
-  const status = statuses.find(s => s.model_name === modelName);
-  if (!status) return false;
-  return Boolean(status.mmproj_path) || VISION_PIPELINE_TAGS.has(status.model_type ?? '');
+  return statuses.some(s => s.model_name === modelName && s.reads_images);
 }
 
 export function isTextLikeFile(file: File) {

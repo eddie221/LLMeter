@@ -140,11 +140,13 @@ impl ServerManager {
         };
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        // Room for images, which clients resend with every turn; axum's default is 2 MB.
+        let with_images = || axum::extract::DefaultBodyLimit::max(MAX_CHAT_BODY_BYTES);
         // Pages of other websites may call the public API (with a key), but never `/web/*`.
         let public_api = Router::new()
             .route("/v1/models", get(list_models))
-            .route("/v1/messages", post(anthropic_messages))
-            .route("/v1/chat/completions", post(chat_completions))
+            .route("/v1/messages", post(anthropic_messages).layer(with_images()))
+            .route("/v1/chat/completions", post(chat_completions).layer(with_images()))
             .route("/v1/embeddings", post(embeddings))
             .route("/api/v1/chat", post(simple_chat))
             .layer(CorsLayer::permissive());
@@ -178,10 +180,10 @@ impl ServerManager {
             .route("/web/chat/groups/delete", post(web_delete_chat_group))
             .route(
                 "/web/chat/sessions",
-                get(web_chat_sessions).post(web_save_chat_session),
+                get(web_chat_sessions).post(web_save_chat_session).layer(with_images()),
             )
             .route("/web/chat/sessions/delete", post(web_delete_chat_session))
-            .route("/web/chat", post(web_chat))
+            .route("/web/chat", post(web_chat).layer(with_images()))
             .route("/web/chat/cancel", post(web_chat_cancel))
             .route("/web/skills", get(web_skills))
             .route("/web/settings", get(web_settings))
@@ -2371,6 +2373,9 @@ fn anthropic_message_to_openai(
         out.push(message);
     }
 }
+
+/// The same as Anthropic's limit for one request.
+const MAX_CHAT_BODY_BYTES: usize = 32 * 1024 * 1024;
 
 const IMAGE_NOT_READ: &str = "[Image left out: this model cannot read images]";
 

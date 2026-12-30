@@ -33,7 +33,7 @@ LLMeter/
 src/
 ├── main.tsx                # App entry point — all pages, state, and Tauri command calls (~3 200 lines)
 ├── types.ts                # Shared TypeScript type definitions
-├── constants.ts            # App-wide constants (vision pipeline tags, etc.)
+├── constants.ts            # App-wide constants
 ├── vite-env.d.ts           # Vite client type references (CSS imports, env vars)
 ├── assets/model-logos/     # Model family logos (from Lobe Icons, see NOTICE)
 ├── components/

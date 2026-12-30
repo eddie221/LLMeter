@@ -156,6 +156,12 @@ struct LoadedModel {
     slots: usize,
 }
 
+impl LoadedModel {
+    fn reads_images(&self) -> bool {
+        self.info.input_modalities.contains(&"image")
+    }
+}
+
 /// How long a model's queue may get, from Settings (`SettingsRecord::queue_limits`).
 /// `None` means no limit.
 #[derive(Debug, Clone, Copy, Default)]
@@ -261,6 +267,7 @@ impl ModelRuntime {
                         n_threads: None,
                         load_settings: None,
                         reasoning: None,
+                        reads_images: false,
                         error: Some(format!(
                             "Loaded model process for '{model_name}' exited with {status}."
                         )),
@@ -279,6 +286,7 @@ impl ModelRuntime {
                     n_threads: loaded.n_threads,
                     load_settings: loaded.load_settings.clone(),
                     reasoning: loaded.reasoning.clone(),
+                    reads_images: loaded.reads_images(),
                     error: None,
                 }),
                 Err(err) => statuses.push(LoadedModelStatus {
@@ -294,6 +302,7 @@ impl ModelRuntime {
                     n_threads: loaded.n_threads,
                     load_settings: loaded.load_settings.clone(),
                     reasoning: loaded.reasoning.clone(),
+                    reads_images: loaded.reads_images(),
                     error: Some(err.to_string()),
                 }),
             }
@@ -321,6 +330,7 @@ impl ModelRuntime {
                 n_threads: None,
                 load_settings: None,
                 reasoning: None,
+                reads_images: reads_images(model),
                 error: None,
             });
         }
@@ -518,7 +528,7 @@ impl ModelRuntime {
     pub async fn prepare_chat_payload(&self, model_name: &str, payload: serde_json::Value) -> Result<serde_json::Value, String> {
         let inner = self.inner.lock().await;
         let loaded = inner.get(model_name).ok_or_else(|| format!("Model '{model_name}' is not loaded."))?;
-        let mut payload = crate::runtime_backend::prepare_payload(loaded.backend, payload, loaded.load_settings.as_ref(), loaded.reasoning.as_ref())?;
+        let mut payload = crate::runtime_backend::prepare_payload(loaded.backend, payload, loaded.load_settings.as_ref(), loaded.reasoning.as_ref(), loaded.reads_images())?;
         if loaded.backend == RuntimeBackend::Mlx {
             payload["model"] = crate::omlx::model_id(&loaded.model).into();
         }
@@ -536,9 +546,9 @@ impl ModelRuntime {
         })
     }
 
-    /// Whether a loaded model reads images: a GGUF with its vision projector.
+    /// Whether a loaded model reads images.
     pub async fn reads_images(&self, model_name: &str) -> bool {
-        self.inner.lock().await.get(model_name).is_some_and(|m| m.backend == RuntimeBackend::LlamaCpp && m.model.mmproj_path.is_some())
+        self.inner.lock().await.get(model_name).is_some_and(LoadedModel::reads_images)
     }
 
     /// What `/v1/models` reports about each loaded model, by runtime name.
@@ -556,6 +566,15 @@ impl ModelRuntime {
             .await
             .ok()?;
         response.error_for_status().ok()?.json().await.ok()
+    }
+
+    /// Whether oMLX runs its model with the vision part. When that part does not load, oMLX
+    /// falls back to text only and then drops images without an error.
+    async fn omlx_runs_vision(&self, port: u16) -> bool {
+        let url = format!("http://127.0.0.1:{port}/v1/models/status");
+        let Ok(response) = self.client.get(url).timeout(Duration::from_secs(5)).send().await else { return false };
+        let status: serde_json::Value = response.json().await.unwrap_or_default();
+        status["models"].as_array().is_some_and(|models| models.iter().any(|m| m["engine_type"] == "vlm"))
     }
 
     pub async fn embeddings_endpoint_for(&self, model_name: &str) -> Result<String, String> {
@@ -846,7 +865,7 @@ impl ModelRuntime {
             RuntimeBackend::MlxEmbeddings => None,
         };
         let reasoning = template.as_deref().and_then(crate::reasoning::detect);
-        let info = crate::model_info::describe(
+        let mut info = crate::model_info::describe(
             backend,
             &model,
             effective_context_length,
@@ -855,6 +874,10 @@ impl ModelRuntime {
             template.is_some(),
             reasoning.as_ref(),
         );
+        if backend == RuntimeBackend::Mlx && info.input_modalities.contains(&"image") && !self.omlx_runs_vision(port).await {
+            info.input_modalities.retain(|kind| *kind != "image");
+            self.push_log(format!("[{runtime_name}] oMLX could not load the vision part of this model; it reads text only")).await;
+        }
 
         tracing::info!("[{}] model ready on port {}", runtime_name, port);
         self.push_log(format!("[{runtime_name}] Ready — model loaded on :{port}")).await;
@@ -1177,6 +1200,42 @@ pub fn model_domain(model: &ModelRecord) -> &'static str {
     }
 }
 
+/// Whether a model reads images when LLMeter runs it: a GGUF with its projector, or an MLX
+/// vision model whose weights still have the vision part (some conversions drop it).
+pub fn reads_images(model: &ModelRecord) -> bool {
+    let dir = std::path::Path::new(&model.path);
+    if !dir.is_dir() {
+        return model.mmproj_path.is_some();
+    }
+    model_domain(model) == "vlm" && mlx_tensor_names(dir).iter().any(|name| ["vision", "visual", "vit."].iter().any(|part| name.contains(part)))
+}
+
+/// Tensor names of an MLX folder, from its index or else the headers of its weight files.
+fn mlx_tensor_names(dir: &std::path::Path) -> Vec<String> {
+    use std::io::Read;
+    let keys = |value: &serde_json::Value| value.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    if let Ok(bytes) = std::fs::read(dir.join("model.safetensors.index.json")) {
+        return serde_json::from_slice::<serde_json::Value>(&bytes).map(|index| keys(&index["weight_map"])).unwrap_or_default();
+    }
+    let header = |path: std::path::PathBuf| -> Option<serde_json::Value> {
+        let mut file = std::fs::File::open(path).ok()?;
+        let mut size = [0u8; 8];
+        file.read_exact(&mut size).ok()?;
+        // The format's own limit for a header is 100 MB.
+        let size = Some(u64::from_le_bytes(size)).filter(|size| *size <= 100_000_000)?;
+        serde_json::from_reader(file.take(size)).ok()
+    };
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "safetensors"))
+        .filter_map(header)
+        .flat_map(|header| keys(&header))
+        .collect()
+}
+
 fn mlx_load_error_message(engine: &str, err: &str) -> String {
     if err.contains("No module named 'omlx") {
         "The Python in Settings → MLX Python path has no oMLX, which chat models need. Install oMLX there, or leave the path blank to use the app's own environment.".into()
@@ -1315,6 +1374,7 @@ mod tests {
             mmproj_path: mmproj.map(Into::into),
             pooling_type: None,
             domain: None,
+            reads_images: false,
             reasoning: None,
         };
         // An embedding model that also has a vision tower is still an embedding model.
@@ -1322,8 +1382,22 @@ mod tests {
         let vision = folder("vision", r#"{"model_type":"gemma4","vision_config":{}}"#);
         let text = folder("text", r#"{"model_type":"qwen3"}"#);
         assert_eq!(model_domain(&model(embed, None, None)), "embedding");
-        assert_eq!(model_domain(&model(vision, None, None)), "vlm");
-        assert_eq!(model_domain(&model(text, None, None)), "llm");
+        assert_eq!(model_domain(&model(vision.clone(), None, None)), "vlm");
+        assert_eq!(model_domain(&model(text.clone(), None, None)), "llm");
+        // Reading images also takes the vision weights, found in the file header or the index.
+        let weights = |dir: &str, tensor: &str| {
+            let header = format!(r#"{{"{tensor}":{{"dtype":"F32","shape":[0],"data_offsets":[0,0]}}}}"#);
+            std::fs::write(format!("{dir}/model.safetensors"), [&(header.len() as u64).to_le_bytes()[..], header.as_bytes()].concat()).unwrap();
+        };
+        weights(&vision, "language_model.layers.0.weight");
+        assert!(!reads_images(&model(vision.clone(), None, None)));
+        weights(&vision, "vision_tower.patch_embed.weight");
+        assert!(reads_images(&model(vision.clone(), None, None)));
+        std::fs::write(format!("{vision}/model.safetensors.index.json"), r#"{"weight_map":{"language_model.weight":"model.safetensors"}}"#).unwrap();
+        assert!(!reads_images(&model(vision, None, None)));
+        weights(&text, "vision_tower.weight");
+        assert!(!reads_images(&model(text, None, None)));
+        assert!(reads_images(&model("/missing/model.gguf".into(), None, Some("/p.gguf"))));
         let gguf = || "/missing/model.gguf".to_string();
         assert_eq!(model_domain(&model(gguf(), None, None)), "llm");
         assert_eq!(model_domain(&model(gguf(), None, Some("/p.gguf"))), "vlm");

@@ -205,6 +205,9 @@ pub struct ModelRecord {
     /// `None` = no chat template found, so unknown.
     #[serde(default)]
     pub reasoning: Option<crate::model_info::ReasoningInfo>,
+    /// Whether it reads images when LLMeter runs it (`model_runtime::reads_images`). Filled in with `domain`.
+    #[serde(default)]
+    pub reads_images: bool,
 }
 
 /// One request in a model's queue, as shown on the Queue page.
@@ -258,6 +261,7 @@ pub struct LoadedModelStatus {
     pub load_settings: Option<ModelLoadSettings>,
     /// Reasoning options of the model's chat template. `None` = not a thinking model.
     pub reasoning: Option<crate::reasoning::ReasoningSupport>,
+    pub reads_images: bool,
     pub error: Option<String>,
 }
 

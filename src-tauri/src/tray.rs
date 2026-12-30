@@ -74,7 +74,7 @@ fn tray_model(db: &crate::db::Db, status: LoadedModelStatus) -> Option<TrayModel
         port: status.port,
         context_length: status.context_length,
         n_threads: status.n_threads,
-        vision: status.mmproj_path.is_some(),
+        vision: status.reads_images,
         load_settings: status.load_settings,
         draft_model_name,
         error: status.error,

@@ -12,6 +12,7 @@
 
 ## Unreleased
 
+- **MLX vision models read images**, in Chat, `/v1/chat/completions` and `/v1/messages` (also images returned by tools). LLMeter checks each model for its vision weights, because some MLX conversions leave them out; those stay text only. Images must be sent as base64 data, not as web addresses. Chat requests may now be 32 MB instead of 2 MB, for GGUF models too. Chat no longer offers images for a GGUF vision model whose projector is missing.
 - **Tool calls of Claude Code and other agents are more reliable.**
   - `POST /v1/messages`: a reply cut off at its token limit now reports `max_tokens`, and a tool call whose arguments were not finished is left out. It used to be sent with empty input, which the client could run. The model is now told when a tool failed (`is_error`). Images, from tools or attached by the user, reach GGUF models with a vision projector; other models get a note that an image was left out.
   - `POST /v1/chat/completions`: the `developer` role is accepted and joins the system message, `stop` may be a single string, and `parallel_tool_calls` is passed on to the model runtime.

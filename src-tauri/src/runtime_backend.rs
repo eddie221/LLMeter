@@ -395,6 +395,7 @@ pub fn prepare_payload(
     mut payload: serde_json::Value,
     settings: Option<&ModelLoadSettings>,
     reasoning: Option<&crate::reasoning::ReasoningSupport>,
+    reads_images: bool,
 ) -> Result<serde_json::Value, String> {
     if backend == RuntimeBackend::MlxEmbeddings {
         return Err("This is an embedding model. Use /v1/embeddings; it cannot chat.".into());
@@ -448,13 +449,12 @@ pub fn prepare_payload(
             messages.iter().any(|m| {
                 m["content"]
                     .as_array()
-                    .is_some_and(|parts| parts.iter().any(|p| p["type"] != "text"))
+                    .is_some_and(|parts| parts.iter().any(|p| p["type"] != "text" && !(reads_images && p["type"] == "image_url")))
             })
         })
     {
-        return Err(
-            "MLX models read text messages only here. Use a GGUF vision model for images.".into(),
-        );
+        let reads = if reads_images { "text and images" } else { "text" };
+        return Err(format!("This MLX model reads {reads} only."));
     }
     Ok(payload)
 }
@@ -482,10 +482,10 @@ mod tests {
         let request = json!({"model":"my-model:2", "temperature":null, "max_tokens":null,
             "repeat_penalty":1.1, "messages":[{"role":"user","content":"Hello"}]});
         assert_eq!(
-            prepare_payload(RuntimeBackend::LlamaCpp, request.clone(), None, None).unwrap(),
+            prepare_payload(RuntimeBackend::LlamaCpp, request.clone(), None, None, false).unwrap(),
             request
         );
-        let mlx = prepare_payload(RuntimeBackend::Mlx, request, None, None).unwrap();
+        let mlx = prepare_payload(RuntimeBackend::Mlx, request, None, None, false).unwrap();
         assert_eq!(mlx["model"], "default_model");
         assert_eq!(mlx["repetition_penalty"], 1.1);
         assert!(mlx.get("temperature").is_none());
@@ -522,6 +522,7 @@ mod tests {
             }),
             Some(&settings),
             None,
+            false,
         )
         .unwrap();
         assert_eq!(result["temperature"], 0.2);
@@ -533,15 +534,14 @@ mod tests {
     }
 
     #[test]
-    fn mlx_rejects_images_instead_of_silently_dropping_them() {
-        assert!(prepare_payload(
-            RuntimeBackend::Mlx,
-            json!({"messages":[{"content":[{"type":"image_url"}]}]}),
-            None,
-            None
-        )
-        .is_err());
-        assert!(prepare_payload(RuntimeBackend::MlxEmbeddings, json!({"messages":[]}), None, None).is_err());
+    fn mlx_takes_images_only_when_the_model_reads_them() {
+        let send = |kind: &str, reads_images: bool| {
+            prepare_payload(RuntimeBackend::Mlx, json!({"messages":[{"content":[{"type":kind}]}]}), None, None, reads_images)
+        };
+        assert!(send("image_url", false).is_err());
+        assert!(send("image_url", true).is_ok());
+        assert!(send("input_audio", true).is_err());
+        assert!(prepare_payload(RuntimeBackend::MlxEmbeddings, json!({"messages":[]}), None, None, true).is_err());
     }
 
     #[test]
