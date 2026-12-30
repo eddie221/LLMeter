@@ -825,7 +825,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             authenticate(&db, &a)?;
             let id = a.parse_id("id", "i")?;
             db.delete_model(id)?;
-            println!("deleted model id={id}");
+            println!("deleted model id={id} and the files LLMeter stored for it");
             Ok(())
         }
 

@@ -518,6 +518,63 @@ fn downloaded(db: &Db, kind: DownloadKind, repo: &str, first_file: &str) -> Resu
     }))
 }
 
+/// Deletes what LLMeter keeps on disk for a model: its weights, and what came with them unless
+/// another model uses it. Files outside LLMeter's own folders belong to the user and stay.
+pub fn delete_files(db: &Db, model: &ModelRecord) -> Result<(), String> {
+    let remove_dir = |dir: &Path| match fs::remove_dir_all(dir) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(format!("Unable to delete '{}': {err}", dir.display())),
+        _ => Ok(()),
+    };
+    let remove_file = |file: &Path| fs::remove_file(file).map_err(|err| format!("Unable to delete '{}': {err}", file.display()));
+    let others: Vec<ModelRecord> = db.list_models()?.into_iter().filter(|other| other.id != model.id).collect();
+    if model.format == "mlx" {
+        // Its prompt cache on disk holds conversations; it goes with the model.
+        let _ = fs::remove_dir_all(crate::omlx::base_dir(&db.omlx_dir(), &model.name));
+    }
+    // The file or folder is gone already, so only the record is left to remove.
+    let Ok(path) = Path::new(&model.path).canonicalize() else { return Ok(()) };
+
+    if path.is_dir() {
+        let Ok(cache) = hf_cache_dir(db).join("mlx").canonicalize() else { return Ok(()) };
+        let snapshot = path.strip_prefix(&cache).ok().and_then(|inside| inside.components().next()).map(|name| cache.join(name));
+        return match snapshot {
+            Some(snapshot) if !others.iter().any(|other| Path::new(&other.path).starts_with(&snapshot)) => remove_dir(&snapshot),
+            _ => Ok(()),
+        };
+    }
+
+    let Ok(store) = db.model_store_dir().canonicalize() else { return Ok(()) };
+    let Some(dir) = path.parent().filter(|dir| dir.starts_with(&store)) else { return Ok(()) };
+    let files = || -> Vec<PathBuf> { fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).collect() };
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    for part in files() {
+        let part_name = part.file_name().unwrap_or_default().to_string_lossy();
+        if crate::db::is_later_split_part(&part_name) && version_name(&part_name) == version_name(&name) {
+            remove_file(&part)?;
+        }
+    }
+    remove_file(&path)?;
+
+    let Some(repo) = &model.hf_repo else { return Ok(()) };
+    if converted_name(repo).is_ok_and(|converted| converted == name) {
+        // The original weights that were converted to this GGUF.
+        remove_dir(&hf_cache_dir(db).join(sanitize_storage_id(&repo.replace('/', "-"), "hf-model")))?;
+    }
+    // The rest is shared by the versions of a repo, also by one that is still downloading.
+    if repo_dir(db, repo).canonicalize().ok().as_deref() != Some(dir) || files().iter().any(|file| file.extension().is_some_and(|ext| ext == "part")) {
+        return Ok(());
+    }
+    if let Some(mmproj) = model.mmproj_path.as_ref().filter(|mmproj| !others.iter().any(|other| other.mmproj_path.as_ref() == Some(*mmproj))) {
+        if let Some(mmproj) = Path::new(mmproj).canonicalize().ok().filter(|mmproj| mmproj.parent() == Some(dir)) {
+            remove_file(&mmproj)?;
+        }
+    }
+    if !files().iter().any(|file| is_weights(&file.to_string_lossy())) {
+        remove_dir(dir)?;
+    }
+    Ok(())
+}
+
 /// "dir/Model-Q4_K_M-00001-of-00003.gguf" is the version "Model-Q4_K_M".
 fn version_name(file: &str) -> &str {
     let base = file.rsplit('/').next().unwrap_or(file);
@@ -677,6 +734,42 @@ mod tests {
         assert!(validate_gguf("../x.gguf").is_err());
     }
 
+    #[test]
+    fn deleting_a_model_deletes_only_what_llmeter_stored() {
+        let dir = std::env::temp_dir().join(crate::auth::generate_secret("llmeter-delete-test"));
+        let db = Db::new(dir.join("test.db"), dir.join("models"));
+        db.init().unwrap();
+        let mlx_folder = |folder: PathBuf| {
+            fs::create_dir_all(&folder).unwrap();
+            for (name, text) in [("config.json", r#"{"model_type":"llama"}"#), ("tokenizer_config.json", "{}"), ("tokenizer.json", "{}"), ("model.safetensors", "x")] {
+                fs::write(folder.join(name), text).unwrap();
+            }
+            folder
+        };
+        let cache = hf_cache_dir(&db);
+        let ours = mlx_folder(cache.join("mlx/snapshot-1/M"));
+        let other = mlx_folder(cache.join("mlx/snapshot-2/M"));
+        let users = mlx_folder(dir.join("user/M"));
+        for folder in [&ours, &users] {
+            let model = db.import_mlx_from_hf(folder, "org/M").unwrap();
+            fs::create_dir_all(crate::omlx::base_dir(&db.omlx_dir(), &model.name)).unwrap();
+            db.delete_model(model.id).unwrap();
+            assert!(!crate::omlx::base_dir(&db.omlx_dir(), &model.name).exists());
+        }
+        assert!(!cache.join("mlx/snapshot-1").exists() && other.exists() && users.join("model.safetensors").exists());
+
+        // A converted model takes the weights it was made from; the user's own file stays.
+        let (source, unrelated) = (cache.join("org-M"), cache.join("org-N"));
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&unrelated).unwrap();
+        fs::write(dir.join("M-q8_0.gguf"), "GGUF").unwrap();
+        let model = db.import_model_from_hf(dir.join("M-q8_0.gguf").to_string_lossy().into(), "org/M".into(), None, None).unwrap();
+        db.delete_model(model.id).unwrap();
+        assert!(!Path::new(&model.path).exists() && !source.exists() && unrelated.exists() && dir.join("M-q8_0.gguf").exists());
+        assert!(db.list_models().unwrap().is_empty() && dir.join("models").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     async fn wait(downloads: &DownloadQueue, done: impl Fn(&[DownloadJob]) -> bool) -> Vec<DownloadJob> {
         for _ in 0..500 {
             let jobs = downloads.list();
@@ -748,6 +841,18 @@ mod tests {
         assert_eq!((jobs.len(), jobs[3].status), (4, DownloadStatus::Done));
         downloads.clear();
         assert!(downloads.list().is_empty());
+
+        // Deleting a version takes all its parts, but leaves what the other version needs.
+        let repo = dir.join("models/org/M");
+        let q8 = jobs[3].model_id.unwrap();
+        db.delete_model(jobs[2].model_id.unwrap()).unwrap();
+        assert!(!repo.join("M-Q4_K_M-00001-of-00002.gguf").exists() && !repo.join("M-Q4_K_M-00002-of-00002.gguf").exists());
+        assert!(repo.join("mmproj-F16.gguf").exists() && repo.join("README.md").exists());
+        // A drafter is a model of its own, so the folder stays until that is deleted too.
+        db.delete_model(q8).unwrap();
+        assert!(!repo.join("mmproj-F16.gguf").exists() && repo.join("M-draft.gguf").exists());
+        db.delete_model(jobs[2].draft_model_id.unwrap()).unwrap();
+        assert!(!repo.exists() && dir.join("models").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

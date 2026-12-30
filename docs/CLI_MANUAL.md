@@ -328,7 +328,7 @@ llmeter model cancel-download -u <username> -p <password> --id <id>
 
 ### `model delete`
 
-Removes a model record from the database (does not delete the file on disk).
+Removes a model and deletes the files LLMeter downloaded or copied for it, including its cache. Files you imported from another folder stay. Files that another version of the same repo uses are kept. Unload the model first if it is loaded.
 
 ```bash
 llmeter model delete -u <username> -p <password> --id <id>
@@ -345,7 +345,7 @@ llmeter model delete -u admin -p adminpass --id 2
 
 **Output:**
 ```
-deleted model id=2
+deleted model id=2 and the files LLMeter stored for it
 ```
 
 ---
