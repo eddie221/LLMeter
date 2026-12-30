@@ -84,6 +84,9 @@ mod tests {
         let runtime = ModelRuntime::new();
         let ask = |user_id, source: &str| admit(&db, &runtime, &TaskOwner::new(user_id, source, "/v1/messages"));
 
+        // Usage is reported without any limit set; anonymous requests only once there are some.
+        assert_eq!(db.user_usage(None).unwrap().iter().map(|u| u.usage.target_id).collect::<Vec<_>>(), [ann, bob]);
+
         // Failed requests and earlier months do not count.
         log(&key.key_prefix, 5_000, 400, now_ts());
         log(&key.key_prefix, 5_000, 200, now_ts() - 40 * 86_400);
@@ -164,6 +167,13 @@ mod tests {
         ask(ann).unwrap();
         assert!(set(EVERY_USER, Some(0.0), None).is_err());
         assert!(set(bob, Some(f64::NAN), None).is_err());
+
+        // The usage report lists everyone, one user only themselves, and says what has no price.
+        db.delete_api_key(db.create_api_key(ann, "unused".into()).unwrap().record.id).unwrap();
+        let used = db.user_usage(None).unwrap();
+        assert_eq!(used.iter().map(|u| (u.usage.target_id, u.username.as_deref(), u.usage.tokens_today, u.usage.unpriced_tokens_this_month)).collect::<Vec<_>>(),
+            [(ANONYMOUS_USER, None, 2_000_000, 0), (ann, Some("ann"), 2_000_000, 0), (bob, Some("bob"), 19_000_000, 18_000_000)]);
+        assert_eq!(db.user_usage(Some(bob)).unwrap().iter().map(|u| u.usage.target_id).collect::<Vec<_>>(), [bob]);
 
         let listed = db.usage_limits(None).unwrap();
         assert_eq!(listed.iter().map(|l| (l.target_id, l.values.cost_per_day, l.cost_today)).collect::<Vec<_>>(),

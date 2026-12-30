@@ -27,6 +27,7 @@ LM Studio-style commands:
 Account and dashboard commands:
   login --username <name> --password <password>
   dashboard [--scope all|mine]
+  usage [--scope all|mine]       Tokens and cost today and this month, with limits (all: admin)
   logs [--search <text>]
   users                                              (admin)
   apikeys [--user-id <id>]                           (admin)
@@ -428,6 +429,31 @@ async function main() {
         { key: 'output', label: 'Output' },
       ]);
     }
+    return;
+  }
+
+  if (command === 'usage') {
+    const scope = args.scope ? `?scope=${encodeURIComponent(String(args.scope))}` : '';
+    const data = await request(baseUrl, `/web/usage${scope}`, args);
+    if (args.json) { printJson(data); return; }
+    const amount = (used, max, format) => (max === null ? format(used) : `${format(used)} / ${format(max)}`);
+    const count = value => value.toLocaleString('en-US');
+    const cost = value => `$${value.toFixed(4)}`;
+    printTable(data.map(row => ({
+      user: row.username ?? '(anonymous)',
+      tokensDay: amount(row.tokens_today, row.tokens_per_day, count),
+      tokensMonth: amount(row.tokens_this_month, row.tokens_per_month, count),
+      costDay: amount(row.cost_today, row.cost_per_day, cost),
+      costMonth: amount(row.cost_this_month, row.cost_per_month, cost),
+    })), [
+      { key: 'user', label: 'User' },
+      { key: 'tokensDay', label: 'Tokens today' },
+      { key: 'tokensMonth', label: 'Tokens this month' },
+      { key: 'costDay', label: 'Cost today' },
+      { key: 'costMonth', label: 'Cost this month' },
+    ]);
+    const unpriced = data.reduce((sum, row) => sum + row.unpriced_tokens_this_month, 0);
+    if (unpriced > 0) console.log(`Costs leave out ${count(unpriced)} tokens this month of models without a price.`);
     return;
   }
 

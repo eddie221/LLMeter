@@ -59,6 +59,8 @@ llmeter chat --model gemma-3-1b-it --input "Hello"
 
 ```bash
 llmeter dashboard --scope mine
+llmeter usage                     # your tokens and cost today and this month, with your limits
+llmeter usage --scope all         # every user (admin)
 llmeter logs --search gemma
 llmeter users
 llmeter apikeys

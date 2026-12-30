@@ -155,6 +155,17 @@ pub struct UsageLimit {
     pub tokens_this_month: i64,
     pub cost_today: f64,
     pub cost_this_month: f64,
+    /// Tokens this month of models without a price; the costs leave them out.
+    pub unpriced_tokens_this_month: i64,
+}
+
+/// What one user has used so far, with the limits that apply. The names are `None` for `ANONYMOUS_USER`.
+#[derive(Debug, Clone, Serialize)]
+pub struct UserUsage {
+    pub username: Option<String>,
+    pub display_name: Option<String>,
+    #[serde(flatten)]
+    pub usage: UsageLimit,
 }
 
 /// Replaces the limits of a user or API key; none at all removes them.
