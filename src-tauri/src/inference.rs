@@ -19,7 +19,8 @@ pub struct ChatCompletionRequest {
     pub repeat_penalty: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub presence_penalty: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// OpenAI allows one string as well as a list; the runtimes get a list.
+    #[serde(default, deserialize_with = "one_or_many_strings", skip_serializing_if = "Option::is_none")]
     pub stop: Option<Vec<String>>,
     /// none | minimal | low | medium | high | xhigh | max. Translated for each model in
     /// `reasoning::apply`; the runtime never sees it as is.
@@ -31,6 +32,27 @@ pub struct ChatCompletionRequest {
     pub tools: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_choice: Option<serde_json::Value>,
+    /// Forwarded as is. Whether it limits a reply to one call is up to the runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_tool_calls: Option<bool>,
+}
+
+impl ChatCompletionRequest {
+    /// OpenAI's `developer` role is `system` under a newer name, which chat templates do not
+    /// know. Many also refuse a system message anywhere but first, so as soon as there is a
+    /// developer message all of them become one leading system message.
+    pub fn fold_developer_messages(&mut self) {
+        if !self.messages.iter().any(|m| m.role == "developer") {
+            return;
+        }
+        let (instructions, mut rest): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.messages).into_iter().partition(|m| matches!(m.role.as_str(), "system" | "developer"));
+        let text = instructions.iter().map(|m| m.content.to_log_text()).filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
+        if !text.is_empty() {
+            rest.insert(0, ChatMessage::new("system", ChatMessageContent::text(text)));
+        }
+        self.messages = rest;
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +107,20 @@ impl Default for ChatMessageContent {
     fn default() -> Self {
         Self::Text(String::new())
     }
+}
+
+fn one_or_many_strings<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<String>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match Option::deserialize(deserializer)? {
+        None => None,
+        Some(OneOrMany::One(text)) => Some(vec![text]),
+        Some(OneOrMany::Many(texts)) => Some(texts),
+    })
 }
 
 fn null_as_empty_content<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<ChatMessageContent, D::Error> {
@@ -726,5 +762,40 @@ mod tests {
             );
             assert!(validate_messages(&[empty("system")]).is_err());
         }
+    }
+
+    #[test]
+    fn stop_takes_a_string_or_a_list() {
+        let stop = |value: serde_json::Value| {
+            serde_json::from_value::<ChatCompletionRequest>(serde_json::json!({"model": "m", "messages": [], "stop": value})).map(|r| r.stop)
+        };
+        assert_eq!(stop(serde_json::json!("END")).unwrap(), Some(vec!["END".to_string()]));
+        assert_eq!(stop(serde_json::json!(["a", "b"])).unwrap(), Some(vec!["a".to_string(), "b".to_string()]));
+        assert_eq!(stop(serde_json::json!(null)).unwrap(), None);
+        assert!(stop(serde_json::json!(5)).is_err());
+        let without: ChatCompletionRequest = serde_json::from_value(serde_json::json!({"model": "m", "messages": []})).unwrap();
+        assert!(without.stop.is_none() && without.parallel_tool_calls.is_none());
+    }
+
+    #[test]
+    fn developer_messages_become_one_leading_system_message() {
+        let fold = |messages: serde_json::Value| {
+            let mut request: ChatCompletionRequest = serde_json::from_value(serde_json::json!({"model": "m", "messages": messages})).unwrap();
+            request.fold_developer_messages();
+            request.messages.iter().map(|m| (m.role.clone(), m.content.to_log_text())).collect::<Vec<_>>()
+        };
+        let pair = |role: &str, text: &str| (role.to_string(), text.to_string());
+        assert_eq!(
+            fold(serde_json::json!([
+                {"role": "system", "content": "a"}, {"role": "developer", "content": [{"type": "text", "text": "b"}]},
+                {"role": "user", "content": "hi"}, {"role": "developer", "content": "c"}
+            ])),
+            vec![pair("system", "a\n\nb\n\nc"), pair("user", "hi")]
+        );
+        // Without a developer message nothing moves.
+        assert_eq!(
+            fold(serde_json::json!([{"role": "user", "content": "hi"}, {"role": "system", "content": "s"}])),
+            vec![pair("user", "hi"), pair("system", "s")]
+        );
     }
 }

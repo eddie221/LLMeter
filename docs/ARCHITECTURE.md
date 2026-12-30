@@ -42,8 +42,8 @@ SQLite is stored under the Tauri app data directory as `llmeter.sqlite`. First l
 ## API Surface
 
 - `GET /v1/models` (loaded models, with context window, default sampling values and thinking support; see Model information)
-- `POST /v1/chat/completions` (`"stream": true` streams OpenAI `chat.completion.chunk` events as the model generates, ending with `data: [DONE]`; the usage chunk is sent only with `stream_options.include_usage`)
-- `POST /v1/messages` (Anthropic Messages format; `"stream": true` streams `text_delta` events, tool calls arrive as complete `tool_use` blocks at the end)
+- `POST /v1/chat/completions` (`"stream": true` streams OpenAI `chat.completion.chunk` events as the model generates, ending with `data: [DONE]`; the usage chunk is sent only with `stream_options.include_usage`; `developer` messages join the leading system message)
+- `POST /v1/messages` (Anthropic Messages format; `"stream": true` streams `text_delta` events, tool calls arrive as complete `tool_use` blocks at the end; a reply cut off at its token limit reports `max_tokens` and leaves out calls with unfinished arguments; images from tool results go in the user message after them, or become a note when the model has no vision projector)
 
 A streaming request that fails before generating (unknown model, bad parameters, full queue) gets a normal JSON error and status code. If the client disconnects mid-stream, generation stops and the request is logged with status 499.
 

@@ -47,6 +47,7 @@ pub async fn run_app_chat(
         reasoning_effort: params.as_ref().and_then(|p| p.reasoning_effort.clone()),
         tools: None,
         tool_choice: None,
+        parallel_tool_calls: None,
     };
     runtime
         .push_log(format!(
