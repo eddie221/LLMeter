@@ -167,6 +167,8 @@ impl ServerManager {
             .route("/web/admin/models/load", post(web_admin_load_model))
             .route("/web/admin/models/eject", post(web_admin_eject_model))
             .route("/web/admin/models/delete", post(web_admin_delete_model))
+            .route("/web/admin/downloads", get(web_admin_downloads).post(web_admin_queue_download))
+            .route("/web/admin/downloads/cancel", post(web_admin_cancel_download))
             .route(
                 "/web/chat/groups",
                 get(web_chat_groups).post(web_create_chat_group),
@@ -765,6 +767,39 @@ async fn web_admin_eject_model(
     }
     match state.runtime.eject_model(payload.model_name).await {
         Ok(statuses) => Json(json!({ "loaded_models": statuses })).into_response(),
+        Err(err) => api_error(StatusCode::BAD_REQUEST, &err),
+    }
+}
+
+/// The download queue, for the CLIs.
+async fn web_admin_downloads(State(state): State<ApiState>, headers: HeaderMap) -> Response {
+    match require_web_admin(&state.db, &headers) {
+        Ok(_) => Json(state.runtime.downloads.list()).into_response(),
+        Err(response) => response,
+    }
+}
+
+async fn web_admin_queue_download(State(state): State<ApiState>, headers: HeaderMap, Json(payload): Json<crate::model_downloads::DownloadRequest>) -> Response {
+    if let Err(response) = require_web_admin(&state.db, &headers) {
+        return response;
+    }
+    match state.runtime.downloads.add(&state.db, payload).await {
+        Ok(job) => Json(job).into_response(),
+        Err(err) => api_error(StatusCode::BAD_REQUEST, &err),
+    }
+}
+
+#[derive(Deserialize)]
+struct CancelDownloadRequest {
+    id: i64,
+}
+
+async fn web_admin_cancel_download(State(state): State<ApiState>, headers: HeaderMap, Json(payload): Json<CancelDownloadRequest>) -> Response {
+    if let Err(response) = require_web_admin(&state.db, &headers) {
+        return response;
+    }
+    match state.runtime.downloads.cancel(payload.id) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(err) => api_error(StatusCode::BAD_REQUEST, &err),
     }
 }

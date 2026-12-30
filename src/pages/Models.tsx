@@ -1,5 +1,4 @@
 import { invoke, isWeb, serverUrl } from '../lib/backend';
-import { listen } from '../lib/backend';
 import {
   ActionIcon,
   Badge,
@@ -28,7 +27,7 @@ import {
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import type {
-  DownloadProgressPayload,
+  DownloadJob,
   HfFormatFilter,
   HuggingFaceFile,
   HuggingFaceModel,
@@ -60,18 +59,8 @@ import { renderLogLine } from './Logs';
 
 export type HfDownloadOption = { key: string; label: string; size: number | null; files: Array<{ name: string; size: number | null }> };
 
-export type DownloadStatus = 'downloading' | 'done' | 'error' | 'cancelled';
-export type DownloadEntry = {
-  id: string;
-  label: string;
-  sizeBytes: number | null;
-  downloadedBytes: number;
-  totalBytes: number | null;
-  status: DownloadStatus;
-  startedAt: number;
-  partIndex: number;
-  partTotal: number;
-};
+const isActiveDownload = (job: DownloadJob) => job.status === 'queued' || job.status === 'downloading' || job.status === 'converting';
+const downloadPercent = (job: DownloadJob) => job.total_bytes ? Math.min(100, (job.downloaded_bytes / job.total_bytes) * 100) : null;
 
 export type Compat = 'fits' | 'tight' | 'too_large' | 'unknown';
 
@@ -404,8 +393,8 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const [hfModels, setHfModels] = useState<HuggingFaceModel[]>([]);
   const [hfLoading, setHfLoading] = useState(false);
   const [hfError, setHfError] = useState<string | null>(null);
-  const [hfDownloading, setHfDownloading] = useState<string | null>(null);
-  const [hfDownloadProgress, setHfDownloadProgress] = useState<DownloadProgressPayload | null>(null);
+  const [hfDeleting, setHfDeleting] = useState(false);
+  const [addingDownload, setAddingDownload] = useState(false);
   const [selectedHfModelId, setSelectedHfModelId] = useState<string | null>(null);
   const [selectedHfFileKey, setSelectedHfFileKey] = useState<string | null>(null);
   const [hfFormatFilter, setHfFormatFilter] = useState<HfFormatFilter>('all');
@@ -438,7 +427,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const [deletingModelId, setDeletingModelId] = useState<number | null>(null);
   const [modelToDelete, setModelToDelete] = useState<ModelRecord | null>(null);
   const [downloadToast, setDownloadToast] = useState<{ message: string; key: number } | null>(null);
-  const [downloads, setDownloads] = useState<Map<string, DownloadEntry>>(new Map());
+  const [downloads, setDownloads] = useState<DownloadJob[]>([]);
   const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [downloadsFilter, setDownloadsFilter] = useState('');
   const [loadModelOpen, setLoadModelOpen] = useState(false);
@@ -485,80 +474,43 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     catch (err) { setMessage(String(err)); }
   };
 
-  /**
-   * Downloads one runnable model: every part of a split GGUF (registered once, as its first
-   * part), the chosen vision projector, and optionally a drafter that is then set as the
-   * model's draft model for its next load.
-   */
-  const downloadHuggingFaceModel = async (
-    files: Array<{ url: string; name: string }>,
-    label: string,
-    totalSize: number | null = null,
-    extras: { mmprojFile: string | null; skipMmproj: boolean; drafter: { url: string; name: string } | null } = { mmprojFile: null, skipMmproj: false, drafter: null },
-  ) => {
+  // The queue lives in the backend, so it also holds what was added with the CLI.
+  const seenDownloads = useRef<DownloadJob[] | null>(null);
+  const reloadDownloads = async () => {
+    const next = await invoke<DownloadJob[]>('list_downloads', { requesterRole: currentUser.role });
+    const seen = seenDownloads.current;
+    if (JSON.stringify(next) === JSON.stringify(seen)) return;
+    seenDownloads.current = next;
+    setDownloads(next);
+    // Downloads that were done before this page opened were handled then.
+    const finished = seen ? next.filter(job => job.status === 'done' && seen.find(old => old.id === job.id)?.status !== 'done') : [];
+    if (!finished.length) return;
+    for (const { model_id: id, draft_model_id: draftId } of finished) {
+      if (id !== null && draftId !== null) rememberLoadAcceleration(id, { ...defaultModelLoadSettings, ...savedAcceleration(id, defaultModelLoadSettings), draft_model_id: draftId });
+    }
+    await reload();
+    await modelStore.reload();
+  };
+  const reloadDownloadsRef = useRef(reloadDownloads);
+  reloadDownloadsRef.current = reloadDownloads;
+  useEffect(() => {
+    if (!isAdmin || isWeb) return;
+    const poll = () => { reloadDownloadsRef.current().catch(() => {}); };
+    poll();
+    const id = setInterval(poll, 1000);
+    return () => clearInterval(id);
+  }, [isAdmin]);
+
+  /** Adds one runnable model to the download queue: all its parts, and its projector and drafter if chosen. */
+  const queueDownload = async (input: { repo: string; kind: DownloadJob['kind']; files: HuggingFaceRepoFileRequest[]; mmproj?: HuggingFaceRepoFileRequest | null; drafter?: HuggingFaceRepoFileRequest | null }) => {
     setMessage(null);
     setHfError(null);
-    const downloadId = files.map(file => file.url).join('|');
-    setHfDownloading(downloadId);
-    setHfDownloadProgress(null);
-    // Register in downloads panel
-    setDownloads(prev => {
-      const next = new Map(prev);
-      next.set(downloadId, { id: downloadId, label, sizeBytes: totalSize, downloadedBytes: 0, totalBytes: totalSize, status: 'downloading', startedAt: Date.now(), partIndex: 1, partTotal: files.length });
-      return next;
-    });
-    setDownloadsOpen(true);
+    setAddingDownload(true);
     try {
-      let record: ModelRecord | null = null;
-      for (const [index, file] of files.entries()) {
-        const last = index === files.length - 1;
-        record = await invoke<ModelRecord | null>('download_model', {
-          url: file.url,
-          fileName: file.name,
-          requesterRole: currentUser.role,
-          downloadId,
-          partIndex: index + 1,
-          partTotal: files.length,
-          register: last,
-          primaryFileName: files[0].name,
-          mmprojFile: extras.mmprojFile,
-          skipMmproj: extras.skipMmproj,
-        });
-      }
-      if (record && extras.drafter) {
-        const draft = await invoke<ModelRecord | null>('download_model', {
-          url: extras.drafter.url,
-          fileName: extras.drafter.name,
-          requesterRole: currentUser.role,
-          downloadId: `${downloadId}_draft`,
-          partIndex: 1,
-          partTotal: 1,
-          register: true,
-          skipMmproj: true,
-        });
-        if (draft) rememberLoadAcceleration(record.id, { ...defaultModelLoadSettings, ...savedAcceleration(record.id, defaultModelLoadSettings), draft_model_id: draft.id });
-      }
-      await reload();
-      await modelStore.reload();
-      setDownloads(prev => {
-        const next = new Map(prev);
-        const entry = next.get(downloadId);
-        if (entry) next.set(downloadId, { ...entry, status: 'done' });
-        return next;
-      });
-    } catch (err) {
-      const msg = String(err);
-      setDownloads(prev => {
-        const next = new Map(prev);
-        const entry = next.get(downloadId);
-        if (entry) next.set(downloadId, { ...entry, status: msg.toLowerCase().includes('cancel') ? 'cancelled' : 'error' });
-        return next;
-      });
-      if (!msg.toLowerCase().includes('cancel')) setHfError(msg);
-    } finally {
-      setHfDownloading(null);
-      setHfDownloadProgress(null);
-    }
+      // The Downloads panel stays closed: it would cover the versions to add next.
+      await invoke('queue_download', { input, requesterRole: currentUser.role });
+      await reloadDownloads();
+    } catch (err) { setHfError(String(err)); } finally { setAddingDownload(false); }
   };
 
   const [hfDeleteTarget, setHfDeleteTarget] = useState<{ models: ModelRecord[]; label: string } | null>(null);
@@ -572,9 +524,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     setMessage(null);
     setHfError(null);
     const uniqueModels = Array.from(new Map(models.map(model => [model.id, model])).values());
-    const deleteId = `delete:${uniqueModels.map(model => model.id).join(',')}`;
-    setHfDownloading(deleteId);
-    setHfDownloadProgress(null);
+    setHfDeleting(true);
     try {
       for (const model of uniqueModels) {
         await invoke('delete_model', { modelId: model.id, requesterRole: currentUser.role });
@@ -585,61 +535,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     } catch (err) {
       setHfError(String(err));
     } finally {
-      setHfDownloading(null);
-    }
-  };
-
-  const convertHuggingFaceModel = async (model: HuggingFaceModel) => {
-    const modelId = huggingFaceModelId(model);
-    const files = huggingFaceConvertibleFiles(model);
-    const isMlx = model.tags?.includes('mlx') ?? false;
-    setMessage(null);
-    setHfError(null);
-    const downloadId = `${isMlx ? 'mlx' : 'convert'}:${modelId}`;
-    setHfDownloading(downloadId);
-    setHfDownloadProgress(null);
-    if (isMlx) {
-      const totalSize = files.every(file => file.size != null)
-        ? files.reduce((sum, file) => sum + (file.size ?? 0), 0) : null;
-      setDownloads(prev => {
-        const next = new Map(prev);
-        next.set(downloadId, {
-          id: downloadId, label: `${modelId} (MLX)`, sizeBytes: totalSize,
-          downloadedBytes: 0, totalBytes: null, status: 'downloading',
-          startedAt: Date.now(), partIndex: 1, partTotal: files.length,
-        });
-        return next;
-      });
-      setDownloadsOpen(true);
-    }
-    try {
-      await invoke(isMlx ? 'download_mlx_model' : 'download_and_convert_hf_model', {
-        modelId,
-        files,
-        requesterRole: currentUser.role,
-        outtype: 'q8_0',
-      });
-      if (isMlx) setDownloads(prev => {
-        const next = new Map(prev);
-        const entry = next.get(downloadId);
-        if (entry) next.set(downloadId, { ...entry, status: 'done' });
-        return next;
-      });
-      await refresh();
-      await modelStore.reload();
-      setMessage(`${modelId.split('/').pop() ?? modelId} ${isMlx ? 'downloaded as MLX' : 'converted to GGUF'}.`);
-    } catch (err) {
-      const message = String(err);
-      if (isMlx) setDownloads(prev => {
-        const next = new Map(prev);
-        const entry = next.get(downloadId);
-        if (entry) next.set(downloadId, { ...entry, status: message.toLowerCase().includes('cancel') ? 'cancelled' : 'error' });
-        return next;
-      });
-      if (!message.toLowerCase().includes('cancel')) setHfError(message);
-    } finally {
-      setHfDownloading(null);
-      setHfDownloadProgress(null);
+      setHfDeleting(false);
     }
   };
 
@@ -805,7 +701,11 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   const selectedHfConvertibleFiles = selectedHfModel ? huggingFaceConvertibleFiles(selectedHfModel) : [];
   const selectedHfIsMlx = selectedHfModel?.tags?.includes('mlx') ?? false;
   const selectedMlxDownloaded = selectedHfIsMlx && (data ?? []).some(m => m.format === 'mlx' && m.hf_repo === selectedHfModelIdValue);
-  const convertDownloadId = `${selectedHfIsMlx ? 'mlx' : 'convert'}:${selectedHfModelIdValue}`;
+  // The same keys as `DownloadJob.key`.
+  const activeDownload = (key: string) => downloads.find(job => job.key === key.toLowerCase() && isActiveDownload(job)) ?? null;
+  const anyDownloadActive = downloads.some(isActiveDownload);
+  const selectedHfKind = selectedHfIsMlx ? 'mlx' : 'convert';
+  const convertDownload = activeDownload(`${selectedHfKind}:${selectedHfModelIdValue}`);
   const selectedHfFit = selectedHfModel ? hfFits.get(selectedHfModelIdValue) ?? null : null;
   const activeHfFile = selectedHfFiles.find(f => f.key === selectedHfFileKey)
     ?? selectedHfFiles.find(f => f.key === selectedHfFit?.recommended?.key)
@@ -827,8 +727,6 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     return () => { cancelled = true; };
   }, [selectedHfModelIdValue, selectedHfDrafter?.name]); // eslint-disable-line react-hooks/exhaustive-deps
   const activeHfFitOption = selectedHfFit?.options.find(option => option.key === (activeHfFile?.key ?? selectedHfFit.options[0]?.key)) ?? selectedHfFit?.options[0] ?? null;
-  const convertProgress = hfDownloadProgress?.download_id === convertDownloadId ? hfDownloadProgress : null;
-  const convertProgressValue = convertProgress?.total_bytes ? Math.min(100, Math.round((convertProgress.downloaded_bytes / convertProgress.total_bytes) * 1000) / 10) : null;
   const downloadedModelsByFile = new Map<string, ModelRecord[]>();
   for (const model of data ?? []) {
     const key = fileBaseName(model.path);
@@ -959,43 +857,11 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     setSelectedHfModelId(current => current && filteredHfModels.some(model => huggingFaceModelId(model) === current) ? current : huggingFaceModelId(filteredHfModels[0] ?? {}));
   }, [filteredHfModels]);
 
-  useEffect(() => {
-    let active = true;
-    let unlisten: (() => void) | null = null;
-    listen<DownloadProgressPayload>('model-download-progress', event => {
-      if (!active) return;
-      setHfDownloadProgress(event.payload);
-      // Keep downloads panel in sync
-      const p = event.payload;
-      setDownloads(prev => {
-        const entry = prev.get(p.download_id);
-        if (!entry) return prev;
-        const next = new Map(prev);
-        next.set(p.download_id, {
-          ...entry,
-          downloadedBytes: p.downloaded_bytes,
-          totalBytes: p.total_bytes ?? entry.totalBytes,
-          partIndex: p.part_index,
-          partTotal: p.part_total,
-          status: p.status === 'done' ? 'done' : p.status === 'cancelled' ? 'cancelled' : 'downloading',
-        });
-        return next;
-      });
-    }).then(dispose => {
-      if (active) {
-        unlisten = dispose;
-      } else {
-        dispose();
-      }
-    }).catch(() => {});
-    return () => {
-      active = false;
-      unlisten?.();
-    };
-  }, []);
-
-  const cancelDownload = async (downloadId: string) => {
-    try { await invoke('cancel_download', { downloadId }); } catch {}
+  const cancelDownload = async (id: number) => {
+    try { await invoke('cancel_download', { id, requesterRole: currentUser.role }); await reloadDownloads(); } catch (err) { setMessage(String(err)); }
+  };
+  const clearDownloads = async () => {
+    try { await invoke('clear_downloads', { requesterRole: currentUser.role }); await reloadDownloads(); } catch (err) { setMessage(String(err)); }
   };
 
   // Poll llama-server logs every 1.5 s
@@ -1560,20 +1426,13 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                 {selectedHfModel ? (() => {
                   const caps = hfCapabilities(selectedHfModel);
                   const activeFile = activeHfFile;
-                  const activeDownloadFiles = activeFile?.files.map(part => ({ url: huggingFaceResolveUrl(selectedHfModelIdValue, part.name), name: part.name })) ?? [];
-                  const activeDownloadId = activeDownloadFiles.map(p => p.url).join('|');
+                  const activeJob = activeFile ? activeDownload(`gguf:${selectedHfModelIdValue}:${activeFile.files[0].name}`) : null;
                   const activeDownloadedModels = activeFile?.files.flatMap(part => downloadedModelsByFile.get(fileBaseName(part.name)) ?? []) ?? [];
                   // A split GGUF is registered as its first part.
                   const activeIsDownloaded = Boolean(activeFile) && (downloadedModelsByFile.get(fileBaseName(activeFile!.files[0].name)) ?? []).length > 0;
                   const includeMmproj = hfIncludeMmproj && Boolean(selectedHfMmproj);
                   const includeDrafter = hfIncludeDrafter && drafterUsable && Boolean(selectedHfDrafter);
                   const bundleSize = activeFile?.size ? activeFile.size + (includeMmproj ? selectedHfMmproj?.size ?? 0 : 0) + (includeDrafter ? selectedHfDrafter?.size ?? 0 : 0) : null;
-                  const drafterProgress = hfDownloadProgress?.download_id === activeDownloadId + '_draft' ? hfDownloadProgress : null;
-                  const activeDeleteId = `delete:${Array.from(new Set(activeDownloadedModels.map(m => m.id))).join(',')}`;
-                  const activeProgress = hfDownloadProgress?.download_id === activeDownloadId ? hfDownloadProgress : null;
-                  const activeProgressValue = activeProgress?.total_bytes ? Math.min(100, Math.round((activeProgress.downloaded_bytes / activeProgress.total_bytes) * 1000) / 10) : null;
-                  const mmprojectProgress = hfDownloadProgress?.download_id === activeDownloadId + '_mmproj' ? hfDownloadProgress : null;
-                  const mmprojectProgressValue = mmprojectProgress?.total_bytes ? Math.min(100, Math.round((mmprojectProgress.downloaded_bytes / mmprojectProgress.total_bytes) * 1000) / 10) : null;
                   return (
                     <>
                       {/* Header */}
@@ -1641,46 +1500,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                                 );
                               })}
                             </div>
-                            {/* Progress */}
-                            {(activeProgress || mmprojectProgress) ? (
-                              <Stack gap="xs">
-                                {activeProgress && (
-                                  <div className="hfProgressBlock">
-                                    <Group justify="space-between" gap="xs">
-                                      <Text size="xs" className="hfDownloadInfo">
-                                        {activeProgress.status === 'done' ? 'Model downloaded' : `Downloading part ${activeProgress.part_index}/${activeProgress.part_total}`}
-                                      </Text>
-                                      <Text size="xs" c="dimmed">
-                                        {activeProgressValue !== null ? `${activeProgressValue.toFixed(1)}%` : formatBytes(activeProgress.downloaded_bytes)}
-                                      </Text>
-                                    </Group>
-                                    <Progress value={activeProgressValue ?? 100} size="sm" color="green" animated={activeProgress.status === 'downloading'} striped={activeProgressValue === null || activeProgress.status === 'downloading'} />
-                                  </div>
-                                )}
-                                {mmprojectProgress && (
-                                  <div className="hfProgressBlock">
-                                    <Group justify="space-between" gap="xs">
-                                      <Text size="xs" className="hfDownloadInfo">
-                                        {mmprojectProgress.status === 'done' ? 'mmproj downloaded' : 'Downloading mmproj…'}
-                                      </Text>
-                                      <Text size="xs" c="dimmed">
-                                        {mmprojectProgressValue !== null ? `${mmprojectProgressValue.toFixed(1)}%` : formatBytes(mmprojectProgress.downloaded_bytes)}
-                                      </Text>
-                                    </Group>
-                                    <Progress value={mmprojectProgressValue ?? 100} size="sm" color="violet" animated={mmprojectProgress.status === 'downloading'} striped={mmprojectProgressValue === null || mmprojectProgress.status === 'downloading'} />
-                                  </div>
-                                )}
-                              </Stack>
-                            ) : null}
-                            {drafterProgress && (
-                              <div className="hfProgressBlock">
-                                <Group justify="space-between" gap="xs">
-                                  <Text size="xs" className="hfDownloadInfo">{drafterProgress.status === 'done' ? 'Drafter downloaded' : 'Downloading drafter…'}</Text>
-                                  <Text size="xs" c="dimmed">{drafterProgress.total_bytes ? `${Math.min(100, (drafterProgress.downloaded_bytes / drafterProgress.total_bytes) * 100).toFixed(1)}%` : formatBytes(drafterProgress.downloaded_bytes)}</Text>
-                                </Group>
-                                <Progress value={drafterProgress.total_bytes ? (drafterProgress.downloaded_bytes / drafterProgress.total_bytes) * 100 : 100} size="sm" color="cyan" animated={drafterProgress.status === 'downloading'} striped />
-                              </div>
-                            )}
+                            {activeJob ? <DownloadProgress job={activeJob} /> : null}
                             {/* What one download brings: always a runnable model, plus optional companions */}
                             {!activeIsDownloaded && activeFile ? (
                               <div className="dlBundle">
@@ -1730,23 +1550,25 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                             <Stack gap="xs">
                               <Group gap="xs" style={{ width: '100%' }}>
                                 {activeIsDownloaded ? (
-                                  <Button color="red" variant="light" size="sm" loading={hfDownloading === activeDeleteId} disabled={Boolean(hfDownloading) && hfDownloading !== activeDeleteId} onClick={() => deleteDownloadedHuggingFaceModel(activeDownloadedModels, activeFile?.label ?? '')}>Delete</Button>
+                                  <Button color="red" variant="light" size="sm" loading={hfDeleting} onClick={() => deleteDownloadedHuggingFaceModel(activeDownloadedModels, activeFile?.label ?? '')}>Delete</Button>
                                 ) : null}
                                 <Button
                                   color={activeIsDownloaded ? 'green' : 'blue'}
                                   variant={activeIsDownloaded ? 'light' : 'filled'}
                                   size="md"
-                                  loading={hfDownloading === activeDownloadId}
-                                  disabled={activeIsDownloaded || Boolean(hfDownloading) || !activeFile}
-                                  onClick={() => activeFile && downloadHuggingFaceModel(activeDownloadFiles, activeFile.label, bundleSize, {
-                                    mmprojFile: includeMmproj ? selectedHfMmproj?.name ?? null : null,
-                                    skipMmproj: !includeMmproj,
-                                    drafter: includeDrafter && selectedHfDrafter ? { url: huggingFaceResolveUrl(selectedHfModelIdValue, selectedHfDrafter.name), name: selectedHfDrafter.name } : null,
+                                  loading={addingDownload}
+                                  disabled={activeIsDownloaded || Boolean(activeJob) || !activeFile}
+                                  onClick={() => activeFile && void queueDownload({
+                                    repo: selectedHfModelIdValue,
+                                    kind: 'gguf',
+                                    files: activeFile.files,
+                                    mmproj: includeMmproj ? selectedHfMmproj : null,
+                                    drafter: includeDrafter ? selectedHfDrafter : null,
                                   })}
                                   className="hfDownloadBtn"
                                   style={{ flex: 1 }}
                                 >
-                                  {activeIsDownloaded ? '✓ Downloaded' : `↓ Download${bundleSize ? `  ${formatBytes(bundleSize)}` : ''}`}
+                                  {activeIsDownloaded ? '✓ Downloaded' : activeJob ? (activeJob.status === 'queued' ? 'In the queue' : 'Downloading…') : `↓ ${anyDownloadActive ? 'Add to queue' : 'Download'}${bundleSize ? `  ${formatBytes(bundleSize)}` : ''}`}
                                 </Button>
                               </Group>
                             </Stack>
@@ -1754,21 +1576,9 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                         ) : (
                           <Stack gap="sm">
                             <Text c="dimmed" size="sm">{selectedHfIsMlx ? 'Download the MLX model directly and run it with oMLX.' : 'No GGUF file listed. Download weights and convert locally with llama.cpp.'}</Text>
-                            {convertProgress ? (
-                              <div className="hfProgressBlock">
-                                <Group justify="space-between" gap="xs">
-                                  <Text size="xs" className="hfDownloadInfo">
-                                    {convertProgress.status === 'converting' ? 'Converting to GGUF' : `Downloading file ${convertProgress.part_index}/${convertProgress.part_total}`}
-                                  </Text>
-                                  <Text size="xs" c="dimmed">
-                                    {convertProgressValue !== null ? `${convertProgressValue.toFixed(1)}%` : formatBytes(convertProgress.downloaded_bytes)}
-                                  </Text>
-                                </Group>
-                                <Progress value={convertProgressValue ?? 100} size="sm" color={convertProgress.status === 'converting' ? 'blue' : 'green'} animated striped />
-                              </div>
-                            ) : null}
-                            <Button loading={hfDownloading === convertDownloadId} disabled={selectedMlxDownloaded || Boolean(hfDownloading) || selectedHfConvertibleFiles.length === 0} onClick={() => selectedHfModel && convertHuggingFaceModel(selectedHfModel)}>
-                              {selectedMlxDownloaded ? '✓ Downloaded' : selectedHfIsMlx ? 'Download MLX' : 'Download + Convert to GGUF'}
+                            {convertDownload ? <DownloadProgress job={convertDownload} /> : null}
+                            <Button loading={addingDownload} disabled={selectedMlxDownloaded || Boolean(convertDownload) || selectedHfConvertibleFiles.length === 0} onClick={() => void queueDownload({ repo: selectedHfModelIdValue, kind: selectedHfKind, files: selectedHfConvertibleFiles })}>
+                              {selectedMlxDownloaded ? '✓ Downloaded' : convertDownload ? (convertDownload.status === 'queued' ? 'In the queue' : convertDownload.status === 'converting' ? 'Converting…' : 'Downloading…') : `${anyDownloadActive ? 'Add to queue: ' : ''}${selectedHfIsMlx ? 'Download MLX' : 'Download + Convert to GGUF'}`}
                             </Button>
                             <Text c="dimmed" size="xs">{selectedHfIsMlx ? 'Keeps the original MLX weights and tokenizer. No GGUF conversion required.' : 'Requires convert_hf_to_gguf.py from llama.cpp in Server Settings. Default output type: q8_0.'}</Text>
                           </Stack>
@@ -1874,9 +1684,10 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
           {/* List */}
           <div className="downloadsPanelList">
             {(() => {
-              const all = Array.from(downloads.values()).filter(d => !downloadsFilter || d.label.toLowerCase().includes(downloadsFilter.toLowerCase())).reverse();
-              const active = all.filter(d => d.status === 'downloading');
-              const completed = all.filter(d => d.status !== 'downloading');
+              const all = downloads.filter(job => !downloadsFilter || job.label.toLowerCase().includes(downloadsFilter.toLowerCase()));
+              const running = all.filter(job => isActiveDownload(job) && job.status !== 'queued');
+              const queued = all.filter(job => job.status === 'queued');
+              const completed = all.filter(job => !isActiveDownload(job)).reverse();
               if (all.length === 0) return (
                 <div className="downloadsPanelEmpty">
                   <i className="bi bi-cloud-arrow-down" style={{ fontSize: 28, opacity: 0.3 }} />
@@ -1885,19 +1696,17 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
               );
               return (
                 <>
-                  {active.length > 0 && (
-                    <>
-                      <div className="downloadsPanelSection">Downloading</div>
-                      {active.map(d => <DownloadItem key={d.id} entry={d} onCancel={() => void cancelDownload(d.id)} />)}
-                    </>
-                  )}
+                  {running.length > 0 && <div className="downloadsPanelSection">Downloading</div>}
+                  {running.map(job => <DownloadItem key={job.id} job={job} onCancel={job.status === 'downloading' ? () => void cancelDownload(job.id) : undefined} />)}
+                  {queued.length > 0 && <div className="downloadsPanelSection">Waiting ({queued.length})</div>}
+                  {queued.map(job => <DownloadItem key={job.id} job={job} onCancel={() => void cancelDownload(job.id)} />)}
                   {completed.length > 0 && (
                     <>
                       <div className="downloadsPanelSection">
                         <span>Completed</span>
-                        <button type="button" className="downloadsClearBtn" onClick={() => setDownloads(prev => { const next = new Map(prev); for (const [k, v] of next) if (v.status !== 'downloading') next.delete(k); return next; })}>Clear</button>
+                        <button type="button" className="downloadsClearBtn" onClick={() => void clearDownloads()}>Clear</button>
                       </div>
-                      {completed.map(d => <DownloadItem key={d.id} entry={d} />)}
+                      {completed.map(job => <DownloadItem key={job.id} job={job} />)}
                     </>
                   )}
                 </>
@@ -1912,15 +1721,15 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
       )}
 
       {/* Floating downloads button */}
-      {downloads.size > 0 && !downloadsOpen && (
+      {downloads.length > 0 && !downloadsOpen && (
         <button type="button" className="downloadsFloatBtn" onClick={() => setDownloadsOpen(true)} title="Downloads" aria-label="Show downloads">
-          {Array.from(downloads.values()).some(d => d.status === 'downloading') ? (
+          {anyDownloadActive ? (
             <span className="downloadsFloatSpinner"><Bi name="cloud-arrow-down" /></span>
           ) : (
             <Bi name="cloud-arrow-down" />
           )}
-          {Array.from(downloads.values()).filter(d => d.status === 'downloading').length > 0 && (
-            <span className="downloadsFloatBadge">{Array.from(downloads.values()).filter(d => d.status === 'downloading').length}</span>
+          {anyDownloadActive && (
+            <span className="downloadsFloatBadge">{downloads.filter(isActiveDownload).length}</span>
           )}
         </button>
       )}
@@ -1928,34 +1737,52 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   );
 }
 
-function DownloadItem({ entry, onCancel }: { entry: DownloadEntry; onCancel?: () => void }) {
-  const pct = entry.totalBytes && entry.totalBytes > 0 ? Math.min(100, Math.round((entry.downloadedBytes / entry.totalBytes) * 100)) : null;
-  const statusColor = entry.status === 'done' ? '#4ade80' : entry.status === 'error' ? '#f87171' : entry.status === 'cancelled' ? '#6b7280' : '#60a5fa';
+/** Progress of a queued or running download, all its files together. */
+function DownloadProgress({ job }: { job: DownloadJob }) {
+  if (job.status === 'queued') return <Text size="xs" c="dimmed">Waiting for the downloads before it.</Text>;
+  const converting = job.status === 'converting';
+  const percent = downloadPercent(job);
+  return (
+    <div className="hfProgressBlock">
+      <Group justify="space-between" gap="xs" wrap="nowrap">
+        <Text size="xs" className="hfDownloadInfo" truncate>{converting ? 'Converting to GGUF' : fileBaseName(job.file_name)}</Text>
+        {converting ? null : <Text size="xs" c="dimmed" style={{ whiteSpace: 'nowrap' }}>{formatBytes(job.downloaded_bytes)}{job.total_bytes ? ` / ${formatBytes(job.total_bytes)}` : ''}</Text>}
+      </Group>
+      <Progress value={converting ? 100 : percent ?? 100} size="sm" color={converting ? 'blue' : 'green'} animated striped aria-label={`Download of ${job.label}`} />
+    </div>
+  );
+}
+
+const DOWNLOAD_ICONS: Record<DownloadJob['status'], [icon: string, color: string]> = {
+  queued: ['hourglass-split', 'var(--muted)'],
+  downloading: ['cloud-arrow-down', '#60a5fa'],
+  converting: ['cloud-arrow-down', '#60a5fa'],
+  done: ['check-circle-fill', '#4ade80'],
+  failed: ['x-circle-fill', '#f87171'],
+  cancelled: ['slash-circle', '#6b7280'],
+};
+
+function DownloadItem({ job, onCancel }: { job: DownloadJob; onCancel?: () => void }) {
+  const [icon, color] = DOWNLOAD_ICONS[job.status];
+  const size = job.total_bytes ? formatBytes(job.total_bytes) : null;
   return (
     <div className="downloadItem">
-      <div className="downloadItemIcon">
-        <i className={`bi bi-${entry.status === 'done' ? 'check-circle-fill' : entry.status === 'error' ? 'x-circle-fill' : entry.status === 'cancelled' ? 'slash-circle' : 'cloud-arrow-down'}`} style={{ color: statusColor, fontSize: 18 }} />
-      </div>
+      <div className="downloadItemIcon"><i className={`bi bi-${icon}`} style={{ color, fontSize: 18 }} /></div>
       <div className="downloadItemBody">
-        <Text size="xs" fw={600} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{entry.label}</Text>
-        <Group gap="xs" align="center">
-          <Text size="xs" c="dimmed">
-            {entry.status === 'downloading'
-              ? `${formatBytes(entry.downloadedBytes)}${entry.totalBytes ? ` / ${formatBytes(entry.totalBytes)}` : ''}${entry.partTotal > 1 ? ` · part ${entry.partIndex}/${entry.partTotal}` : ''}`
-              : entry.status === 'done' ? (entry.sizeBytes ? formatBytes(entry.sizeBytes) : 'Done')
-              : entry.status === 'cancelled' ? 'Cancelled'
-              : 'Failed'}
-          </Text>
-        </Group>
-        {entry.status === 'downloading' && (
-          <Progress value={pct ?? 100} size="xs" color="amber" animated={pct === null} striped={pct === null} mt={3} />
+        <Text size="xs" fw={600} truncate title={`${job.repo} · ${job.label}`}>{job.label}</Text>
+        {job.status === 'downloading' ? <>
+          <Text size="xs" c="dimmed">{formatBytes(job.downloaded_bytes)}{size ? ` / ${size}` : ''}</Text>
+          <Progress value={downloadPercent(job) ?? 100} size="xs" color="amber" animated={!size} striped={!size} mt={3} aria-label={`Download of ${job.label}`} />
+        </> : (
+          <Text size="xs" c="dimmed">{job.status === 'done' ? size ?? 'Done' : job.status === 'queued' ? `Waiting${size ? ` · ${size}` : ''}` : job.status === 'converting' ? 'Converting to GGUF' : job.status === 'cancelled' ? 'Cancelled' : 'Failed'}</Text>
         )}
+        {job.error ? <Text size="xs" c={job.status === 'done' ? 'yellow' : 'red'} style={{ overflowWrap: 'anywhere' }}>{job.error}</Text> : null}
       </div>
-      {entry.status === 'downloading' && onCancel && (
-        <button type="button" className="downloadItemCancel" onClick={onCancel} title="Cancel download" aria-label={`Cancel download of ${entry.label}`}>
+      {onCancel ? (
+        <button type="button" className="downloadItemCancel" onClick={onCancel} title={job.status === 'queued' ? 'Remove from the queue' : 'Cancel download'} aria-label={`${job.status === 'queued' ? 'Remove from the queue' : 'Cancel download'}: ${job.label}`}>
           <Bi name="x-lg" />
         </button>
-      )}
+      ) : null}
     </div>
   );
 }

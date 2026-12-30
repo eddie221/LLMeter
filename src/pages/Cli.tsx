@@ -116,6 +116,28 @@ const CLI_GROUPS: CliGroup[] = [
         example: 'llmeter -u admin -p secret model import --path /models/mistral-7b.gguf',
       },
       {
+        syntax: 'llmeter model download <owner/repo>...',
+        description: 'Add Hugging Face models to the download queue of the running server. They download one after another; a model that is queued or downloaded already is refused.',
+        options: [
+          { flag: '--file <version>', description: 'Version to download, e.g. Q4_K_M, when a repo has several' },
+          { flag: '--no-mmproj', description: 'Leave out the vision projector' },
+        ],
+        example: 'llmeter -u admin -p secret model download unsloth/gemma-3-1b-it-GGUF --file Q4_K_M',
+      },
+      {
+        syntax: 'llmeter model downloads',
+        description: 'Show the download queue with progress and errors.',
+        example: 'llmeter -u admin -p secret model downloads',
+      },
+      {
+        syntax: 'llmeter model cancel-download',
+        description: 'Stop a running download, or take a waiting one out of the queue.',
+        options: [
+          { flag: '--id <id>', description: 'ID from model downloads', required: true },
+        ],
+        example: 'llmeter -u admin -p secret model cancel-download --id 2',
+      },
+      {
         syntax: 'llmeter model delete',
         description: 'Remove a model record (does not delete the file on disk).',
         options: [

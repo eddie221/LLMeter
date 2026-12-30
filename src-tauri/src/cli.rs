@@ -183,6 +183,31 @@ where
     result
 }
 
+/// Calls the running server as `user`: a POST with a body, else a GET.
+fn call_server(db: &Db, user: &UserAccount, path: &str, body: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+    let port = db.get_settings()?.port;
+    let mut answer = serde_json::Value::Null;
+    with_temp_key(db, user, |secret| {
+        answer = make_runtime()?.block_on(async {
+            let client = reqwest::Client::new();
+            let url = format!("http://127.0.0.1:{port}{path}");
+            let request = match &body {
+                Some(body) => client.post(url).json(body),
+                None => client.get(url),
+            };
+            let response = request.bearer_auth(secret).send().await.map_err(|e| format!("cannot reach server — is it running? ({e})"))?;
+            let status = response.status();
+            let answer: serde_json::Value = response.json().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(answer["error"]["message"].as_str().map_or(format!("server error {status}"), String::from));
+            }
+            Ok(answer)
+        })?;
+        Ok(())
+    })?;
+    Ok(answer)
+}
+
 fn make_runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Runtime::new().map_err(|e| format!("failed to start tokio runtime: {e}"))
 }
@@ -608,6 +633,60 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let path = a.require("path", "f")?;
             let model = db.import_model(path.to_string())?;
             println!("imported model '{}' (id={})", model.name, model.id);
+            Ok(())
+        }
+
+        ("model" | "models", "download") => {
+            let db = open_db(&a)?;
+            let user = authenticate(&db, &a)?;
+            let repos = &a.positional[2..];
+            if repos.is_empty() {
+                return Err("usage: llmeter model download <owner/repo>... [--file <version>] [--no-mmproj]".into());
+            }
+            if a.flags.get("no-mmproj").is_some_and(|value| value != "true") {
+                return Err("put --no-mmproj after the repo names".into());
+            }
+            let mut failed = 0;
+            for repo in repos {
+                let body = serde_json::json!({ "repo": repo, "file": a.flags.get("file"), "no_mmproj": a.flags.contains_key("no-mmproj") });
+                match call_server(&db, &user, "/web/admin/downloads", Some(body)) {
+                    Ok(job) => println!("queued '{}' (download id={})", job["label"].as_str().unwrap_or(repo), job["id"]),
+                    Err(err) => {
+                        eprintln!("{repo}: {err}");
+                        failed += 1;
+                    }
+                }
+            }
+            if failed > 0 {
+                return Err(format!("{failed} of {} not added", repos.len()));
+            }
+            println!("follow the queue with `llmeter model downloads`");
+            Ok(())
+        }
+
+        ("model" | "models", "downloads") => {
+            let db = open_db(&a)?;
+            let user = authenticate(&db, &a)?;
+            let jobs = call_server(&db, &user, "/web/admin/downloads", None)?;
+            println!("{:<6} {:<12} {:<22} {}", "ID", "Status", "Downloaded", "Model");
+            println!("{}", "─".repeat(72));
+            for job in jobs.as_array().into_iter().flatten() {
+                let size = |key: &str| job[key].as_i64().map(format_bytes);
+                let progress = [size("downloaded_bytes"), size("total_bytes")].into_iter().flatten().collect::<Vec<_>>().join(" / ");
+                println!("{:<6} {:<12} {:<22} {}", job["id"].as_i64().unwrap_or_default(), job["status"].as_str().unwrap_or("—"), progress, job["label"].as_str().unwrap_or("—"));
+                if let Some(error) = job["error"].as_str() {
+                    println!("       {error}");
+                }
+            }
+            Ok(())
+        }
+
+        ("model" | "models", "cancel-download") => {
+            let db = open_db(&a)?;
+            let user = authenticate(&db, &a)?;
+            let id = a.parse_id("id", "i")?;
+            call_server(&db, &user, "/web/admin/downloads/cancel", Some(serde_json::json!({ "id": id })))?;
+            println!("cancelled download id={id}");
             Ok(())
         }
 
@@ -1127,6 +1206,11 @@ fn print_help() {
     println!("  model list                   List imported models");
     println!("    --detail                     Show size, path, max context, type, and HF repo");
     println!("  model import --path <p>      Import a GGUF model file");
+    println!("  model download <repo>...     Add Hugging Face models to the download queue of the running server");
+    println!("    --file <version>             Version to download, e.g. Q4_K_M, when a repo has several");
+    println!("    --no-mmproj                  Leave out the vision projector");
+    println!("  model downloads              Show the download queue");
+    println!("  model cancel-download --id <id>  Stop a download, or take it out of the queue");
     println!("  model delete --id <id>       Remove a model record");
     println!("  model load                   Load a model into the running server");
     println!("    --name <n>                   Model name (use instead of --id)");

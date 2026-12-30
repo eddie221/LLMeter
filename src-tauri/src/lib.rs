@@ -10,6 +10,7 @@ mod hardware;
 mod inference;
 mod limits;
 mod llama_server;
+mod model_downloads;
 mod model_info;
 mod omlx;
 mod model_runtime;
@@ -23,12 +24,12 @@ mod tray;
 mod types;
 
 use crate::db::{Db, SOURCE_DESKTOP};
+use crate::model_downloads::{DownloadJob, DownloadRequest};
 use crate::model_runtime::ModelRuntime;
 use crate::server::ServerManager;
 use crate::types::*;
 use base64::{engine::general_purpose, Engine as _};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tauri::{Emitter, Manager, State};
@@ -41,9 +42,6 @@ pub struct AppState {
     database_path: PathBuf,
     session_store_dir: PathBuf,
     hf_cache_dir: PathBuf,
-    python_env_dir: PathBuf,
-    /// Download IDs that have been requested to cancel.
-    cancelled_downloads: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     // Keeps the async log-file writer alive for the lifetime of the app.
     _log_guard: tracing_appender::non_blocking::WorkerGuard,
 }
@@ -386,60 +384,6 @@ fn ensure_converter_python_requirements(python_bin: &Path, script: &Path) -> Res
     Ok(())
 }
 
-#[derive(Clone, serde::Serialize)]
-struct DownloadProgressPayload {
-    download_id: String,
-    file_name: String,
-    downloaded_bytes: u64,
-    total_bytes: Option<u64>,
-    part_index: usize,
-    part_total: usize,
-    status: String,
-}
-
-/// A multi-GB download arrives as roughly a million small network chunks. Emitting one
-/// IPC event (and one React re-render) per chunk floods the webview until the app hangs,
-/// so progress is reported once per whole percent. When the server sends no total size,
-/// it falls back to at most a few events per second.
-struct ProgressThrottle {
-    last_percent: Option<u64>,
-    last: Option<std::time::Instant>,
-}
-
-impl ProgressThrottle {
-    const INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
-
-    fn new() -> Self {
-        Self { last_percent: None, last: None }
-    }
-
-    fn ready(&mut self, downloaded: u64, total: Option<u64>) -> bool {
-        if let Some(total) = total.filter(|total| *total > 0) {
-            let percent = (downloaded.min(total) as u128 * 100 / total as u128) as u64;
-            if self.last_percent.is_some_and(|last| percent <= last) {
-                return false;
-            }
-            self.last_percent = Some(percent);
-            return true;
-        }
-        let now = std::time::Instant::now();
-        match self.last {
-            Some(last) if now.duration_since(last) < Self::INTERVAL => false,
-            _ => {
-                self.last = Some(now);
-                true
-            }
-        }
-    }
-}
-
-/// Buffer disk writes so each network chunk does not become its own write syscall.
-const DOWNLOAD_BUFFER_BYTES: usize = 8 * 1024 * 1024;
-
-fn create_download_file(path: &Path) -> std::io::Result<std::io::BufWriter<fs::File>> {
-    Ok(std::io::BufWriter::with_capacity(DOWNLOAD_BUFFER_BYTES, fs::File::create(path)?))
-}
-
 fn legacy_user_session_dir(state: &AppState, user_id: i64) -> PathBuf {
     state.session_store_dir.join(format!("user_{user_id}"))
 }
@@ -703,56 +647,9 @@ async fn delete_model(
     Ok(())
 }
 
-struct HfRepoMeta {
-    pipeline_tag: Option<String>,
-    mmproj_filename: Option<String>,
-}
-
-async fn fetch_hf_repo_meta(client: &reqwest::Client, repo_id: &str) -> HfRepoMeta {
-    let url = format!("https://huggingface.co/api/models/{repo_id}");
-    let Ok(response) = client.get(&url).send().await else {
-        return HfRepoMeta {
-            pipeline_tag: None,
-            mmproj_filename: None,
-        };
-    };
-    if !response.status().is_success() {
-        return HfRepoMeta {
-            pipeline_tag: None,
-            mmproj_filename: None,
-        };
-    }
-    let Ok(json) = response.json::<serde_json::Value>().await else {
-        return HfRepoMeta {
-            pipeline_tag: None,
-            mmproj_filename: None,
-        };
-    };
-    let pipeline_tag = json
-        .get("pipeline_tag")
-        .and_then(|v| v.as_str())
-        .map(String::from);
-    let mmproj_filename = json
-        .get("siblings")
-        .and_then(|v| v.as_array())
-        .and_then(|siblings| {
-            siblings
-                .iter()
-                .filter_map(|s| s.get("rfilename")?.as_str())
-                .find(|name| {
-                    let lower = name.to_ascii_lowercase();
-                    lower.contains("mmproj") && lower.ends_with(".gguf")
-                })
-                .map(String::from)
-        });
-    HfRepoMeta {
-        pipeline_tag,
-        mmproj_filename,
-    }
-}
-
 async fn fetch_hf_pipeline_tag(client: &reqwest::Client, repo_id: &str) -> Option<String> {
-    fetch_hf_repo_meta(client, repo_id).await.pipeline_tag
+    let response = client.get(format!("https://huggingface.co/api/models/{repo_id}")).send().await.ok()?.error_for_status().ok()?;
+    response.json::<serde_json::Value>().await.ok()?.get("pipeline_tag")?.as_str().map(String::from)
 }
 
 #[tauri::command]
@@ -799,479 +696,30 @@ async fn refresh_model_type(
 }
 
 #[tauri::command]
-#[tracing::instrument(skip_all, fields(file_name = %file_name, part_index, part_total), err)]
-async fn download_model(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    url: String,
-    file_name: String,
-    requester_role: String,
-    download_id: String,
-    part_index: usize,
-    part_total: usize,
-    // `false` for every part of a split GGUF but the last; the last registers the first part,
-    // which is the file llama-server opens. Absent = register this file.
-    register: Option<bool>,
-    // The first part's file name when this call finishes a split GGUF.
-    primary_file_name: Option<String>,
-    // Which projector to fetch with a vision model; absent = the repo's first one.
-    mmproj_file: Option<String>,
-    // `true` to skip the projector (text-only use, or downloading a drafter).
-    skip_mmproj: Option<bool>,
-) -> Result<Option<ModelRecord>, String> {
+#[tracing::instrument(skip_all, fields(repo = %input.repo), err)]
+async fn queue_download(state: State<'_, AppState>, input: DownloadRequest, requester_role: String) -> Result<DownloadJob, String> {
     require_admin(&requester_role)?;
-    tracing::info!("download_model started");
-    let register = register.unwrap_or(true);
-    let parsed = reqwest::Url::parse(&url).map_err(|err| format!("Invalid download URL: {err}"))?;
-    if parsed.scheme() != "https" || parsed.host_str() != Some("huggingface.co") {
-        return Err("Only HTTPS downloads from huggingface.co are supported.".into());
-    }
-    let safe_name = sanitize_model_file_name(&file_name)?;
-    if !safe_name.to_ascii_lowercase().ends_with(".gguf") {
-        return Err("Only GGUF model downloads are supported.".into());
-    }
-
-    // Extract owner/repo from https://huggingface.co/{owner}/{repo}/resolve/...
-    let hf_repo = {
-        let segments: Vec<&str> = parsed
-            .path_segments()
-            .map(|s| s.collect())
-            .unwrap_or_default();
-        if segments.len() >= 2 {
-            Some(format!("{}/{}", segments[0], segments[1]))
-        } else {
-            None
-        }
-    };
-
-    // Store in a per-repo subfolder when the HF repo is known.
-    let model_dir = if let Some(repo) = &hf_repo {
-        let mut p = state.db.model_store_dir();
-        for segment in repo.split('/') {
-            p = p.join(segment);
-        }
-        p
-    } else {
-        state.db.model_store_dir()
-    };
-    fs::create_dir_all(&model_dir).map_err(|err| err.to_string())?;
-    let destination = unique_download_path(&model_dir, &safe_name);
-    let partial = destination.with_extension("gguf.part");
-
-    let client = reqwest::Client::new();
-    let meta = if let Some(repo) = &hf_repo {
-        fetch_hf_repo_meta(&client, repo).await
-    } else {
-        HfRepoMeta {
-            pipeline_tag: None,
-            mmproj_filename: None,
-        }
-    };
-    let pipeline_tag = meta.pipeline_tag;
-    // Projectors are fetched once, with the call that registers the model.
-    let mmproj_hf_filename = if !register || skip_mmproj.unwrap_or(false) {
-        None
-    } else {
-        mmproj_file.filter(|name| !name.is_empty()).or(meta.mmproj_filename)
-    };
-
-    let mut response = client
-        .get(parsed)
-        .send()
-        .await
-        .map_err(|err| format!("Unable to start model download: {err}"))?;
-    if !response.status().is_success() {
-        let _ = fs::remove_file(&partial);
-        return Err(format!(
-            "Model download failed with HTTP {}",
-            response.status()
-        ));
-    }
-
-    let total_bytes = response.content_length();
-    let mut downloaded_bytes = 0_u64;
-    let emit_progress =
-        |status: &str, downloaded_bytes: u64, total_bytes: Option<u64>| -> Result<(), String> {
-            app.emit(
-                "model-download-progress",
-                DownloadProgressPayload {
-                    download_id: download_id.clone(),
-                    file_name: safe_name.clone(),
-                    downloaded_bytes,
-                    total_bytes,
-                    part_index,
-                    part_total,
-                    status: status.to_string(),
-                },
-            )
-            .map_err(|err| err.to_string())
-        };
-    let _ = emit_progress("downloading", downloaded_bytes, total_bytes);
-
-    let mut file = create_download_file(&partial)
-        .map_err(|err| format!("Unable to create download file: {err}"))?;
-    let mut throttle = ProgressThrottle::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|err| format!("Model download interrupted: {err}"))?
-    {
-        // Check for user-requested cancellation on every chunk.
-        if state.cancelled_downloads.lock().unwrap().remove(&download_id) {
-            drop(file);
-            let _ = fs::remove_file(&partial);
-            let _ = emit_progress("cancelled", downloaded_bytes, total_bytes);
-            return Err("Download cancelled.".into());
-        }
-        file.write_all(&chunk)
-            .map_err(|err| format!("Unable to write model download: {err}"))?;
-        downloaded_bytes += chunk.len() as u64;
-        if throttle.ready(downloaded_bytes, total_bytes) {
-            let _ = emit_progress("downloading", downloaded_bytes, total_bytes);
-        }
-    }
-    file.flush()
-        .map_err(|err| format!("Unable to finalize model download: {err}"))?;
-    drop(file);
-    fs::rename(&partial, &destination)
-        .map_err(|err| format!("Unable to move downloaded model into place: {err}"))?;
-    let _ = emit_progress("finalizing", downloaded_bytes, total_bytes);
-
-    // Download mmproj projector for vision models if present in the same HF repo.
-    let mmproj_stored_path: Option<String> =
-        if let (Some(repo), Some(mmproj_file)) = (&hf_repo, &mmproj_hf_filename) {
-            let safe_mmproj =
-                sanitize_model_file_name(mmproj_file).unwrap_or_else(|_| "mmproj.gguf".into());
-
-            // Skip download if mmproj already exists in the model subfolder.
-            let existing_mmproj = fs::read_dir(&model_dir).ok().and_then(|entries| {
-                entries.filter_map(|e| e.ok()).find(|e| {
-                    let n = e.file_name().to_string_lossy().to_ascii_lowercase();
-                    n.contains("mmproj") && n.ends_with(".gguf")
-                })
-            });
-            if let Some(existing) = existing_mmproj {
-                tracing::info!("mmproj already exists at {:?}, skipping download", existing.path());
-                Some(existing.path().to_string_lossy().to_string())
-            } else {
-
-            let mmproj_url = format!("https://huggingface.co/{repo}/resolve/main/{mmproj_file}");
-            let mmproj_dest = unique_download_path(&model_dir, &safe_mmproj);
-            let mmproj_partial = mmproj_dest.with_extension("gguf.part");
-            let emit_mmproj = |status: &str, dl: u64, total: Option<u64>| -> Result<(), String> {
-                app.emit(
-                    "model-download-progress",
-                    DownloadProgressPayload {
-                        download_id: format!("{download_id}_mmproj"),
-                        file_name: safe_mmproj.clone(),
-                        downloaded_bytes: dl,
-                        total_bytes: total,
-                        part_index: 0,
-                        part_total: 1,
-                        status: status.to_string(),
-                    },
-                )
-                .map_err(|err| err.to_string())
-            };
-            match client.get(&mmproj_url).send().await {
-                Ok(mut mmproj_resp) if mmproj_resp.status().is_success() => {
-                    let mmproj_total = mmproj_resp.content_length();
-                    let _ = emit_mmproj("downloading", 0, mmproj_total);
-                    match fs::File::create(&mmproj_partial) {
-                        Ok(f) => {
-                            let mut f = std::io::BufWriter::with_capacity(DOWNLOAD_BUFFER_BYTES, f);
-                            let mut throttle = ProgressThrottle::new();
-                            let mut dl: u64 = 0;
-                            let mut ok = true;
-                            while let Ok(Some(chunk)) = mmproj_resp.chunk().await {
-                                if f.write_all(&chunk).is_err() {
-                                    ok = false;
-                                    break;
-                                }
-                                dl += chunk.len() as u64;
-                                if throttle.ready(dl, mmproj_total) {
-                                    let _ = emit_mmproj("downloading", dl, mmproj_total);
-                                }
-                            }
-                            ok = ok && f.flush().is_ok();
-                            drop(f);
-                            if ok && fs::rename(&mmproj_partial, &mmproj_dest).is_ok() {
-                                let _ = emit_mmproj("done", dl, mmproj_total);
-                                Some(mmproj_dest.to_string_lossy().to_string())
-                            } else {
-                                let _ = fs::remove_file(&mmproj_partial);
-                                None
-                            }
-                        }
-                        Err(_) => None,
-                    }
-                }
-                _ => None,
-            }
-            } // end else (mmproj not already present)
-        } else {
-            None
-        };
-
-    if !register {
-        let _ = emit_progress("done", downloaded_bytes, total_bytes);
-        tracing::info!(part_index, part_total, "download_model stored a part");
-        return Ok(None);
-    }
-    let model_path = primary_file_name
-        .and_then(|name| sanitize_model_file_name(&name).ok())
-        .map(|name| model_dir.join(name))
-        .filter(|path| path.is_file())
-        .unwrap_or_else(|| destination.clone());
-    let record = if let Some(repo) = hf_repo {
-        state.db.import_model_from_hf(
-            model_path.to_string_lossy().to_string(),
-            repo,
-            pipeline_tag,
-            mmproj_stored_path,
-        )?
-    } else {
-        state
-            .db
-            .import_model(model_path.to_string_lossy().to_string())?
-    };
-    let _ = emit_progress("done", downloaded_bytes, total_bytes);
-    tracing::info!(model_id = record.id, model_name = %record.name, "download_model completed");
-    Ok(Some(record))
+    state.runtime.downloads.add(&state.db, input).await
 }
 
 #[tauri::command]
-#[tracing::instrument(skip_all, fields(model_id = %model_id), err)]
-async fn download_and_convert_hf_model(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    model_id: String,
-    files: Vec<HuggingFaceRepoFileRequest>,
-    requester_role: String,
-    outtype: Option<String>,
-) -> Result<ModelRecord, String> {
-    download_hf_snapshot(app, state, model_id, files, requester_role, outtype, false).await
+fn list_downloads(state: State<'_, AppState>, requester_role: String) -> Result<Vec<DownloadJob>, String> {
+    require_admin(&requester_role)?;
+    Ok(state.runtime.downloads.list())
 }
 
 #[tauri::command]
-async fn download_mlx_model(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    model_id: String,
-    files: Vec<HuggingFaceRepoFileRequest>,
-    requester_role: String,
-) -> Result<ModelRecord, String> {
-    download_hf_snapshot(app, state, model_id, files, requester_role, None, true).await
+fn cancel_download(state: State<'_, AppState>, id: i64, requester_role: String) -> Result<(), String> {
+    require_admin(&requester_role)?;
+    state.runtime.downloads.cancel(id)
 }
 
-async fn download_hf_snapshot(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    model_id: String,
-    files: Vec<HuggingFaceRepoFileRequest>,
-    requester_role: String,
-    outtype: Option<String>,
-    mlx: bool,
-) -> Result<ModelRecord, String> {
+/// Removes the downloads that have ended from the list.
+#[tauri::command]
+fn clear_downloads(state: State<'_, AppState>, requester_role: String) -> Result<(), String> {
     require_admin(&requester_role)?;
-    tracing::info!(
-        num_files = files.len(),
-        "download_and_convert_hf_model started"
-    );
-    validate_hugging_face_model_id(&model_id)?;
-    let outtype = outtype.unwrap_or_else(|| "q8_0".into());
-    if !matches!(outtype.as_str(), "f16" | "bf16" | "f32" | "q8_0") {
-        return Err("Supported GGUF conversion output types are f16, bf16, f32, and q8_0.".into());
-    }
-    let script = if mlx {
-        None
-    } else {
-        let script = state.db.get_settings()?.hf_convert_script_path
-            .filter(|value| !value.trim().is_empty())
-            .ok_or("Set the llama.cpp convert_hf_to_gguf.py path in Server Settings first.")?;
-        if !Path::new(&script).is_file() {
-            return Err(format!("Converter script '{script}' was not found."));
-        }
-        Some(script)
-    };
-    if files.is_empty() { return Err("No model files were selected.".into()); }
-    for file in &files { validate_hugging_face_repo_file(&file.name)?; }
-
-    // A fresh MLX snapshot avoids overwriting weights of a currently loaded model.
-    let repo_dir = if mlx {
-        state.hf_cache_dir.join("mlx").join(auth::generate_secret("snapshot-"))
-            .join(model_id.split('/').last().unwrap_or("model"))
-    } else {
-        state.hf_cache_dir.join(sanitize_storage_id(&model_id.replace('/', "-"), "hf-model"))
-    };
-    fs::create_dir_all(&repo_dir).map_err(|err| err.to_string())?;
-    let client = reqwest::Client::new();
-    let pipeline_tag = fetch_hf_pipeline_tag(&client, &model_id).await;
-    let download_id = format!("{}:{model_id}", if mlx { "mlx" } else { "convert" });
-    if mlx { state.cancelled_downloads.lock().unwrap().remove(&download_id); }
-    let check_cancelled = || -> Result<(), String> {
-        if mlx && state.cancelled_downloads.lock().unwrap().remove(&download_id) {
-            return Err("MLX download cancelled.".into());
-        }
-        Ok(())
-    };
-    let file_total = files.len();
-    for (index, repo_file) in files.iter().enumerate() {
-        check_cancelled()?;
-        validate_hugging_face_repo_file(&repo_file.name)?;
-        let relative_path = std::path::Path::new(&repo_file.name);
-        let destination = repo_dir.join(relative_path);
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-        }
-        let encoded_file = repo_file
-            .name
-            .split('/')
-            .map(encode_url_path_segment)
-            .collect::<Vec<_>>()
-            .join("/");
-        let url = format!("https://huggingface.co/{model_id}/resolve/main/{encoded_file}");
-        let parsed =
-            reqwest::Url::parse(&url).map_err(|err| format!("Invalid download URL: {err}"))?;
-        let mut response = client
-            .get(parsed)
-            .send()
-            .await
-            .map_err(|err| format!("Unable to start Hugging Face download: {err}"))?;
-        if !response.status().is_success() {
-            return Err(format!(
-                "Download failed for '{}' with HTTP {}.",
-                repo_file.name,
-                response.status()
-            ));
-        }
-        let total_bytes = response.content_length().or(repo_file.size);
-        let mut downloaded_bytes = 0_u64;
-        let emit_progress = |status: &str, downloaded_bytes: u64, total_bytes: Option<u64>| {
-            let _ = app.emit(
-                "model-download-progress",
-                DownloadProgressPayload {
-                    download_id: download_id.clone(),
-                    file_name: repo_file.name.clone(),
-                    downloaded_bytes,
-                    total_bytes,
-                    part_index: index + 1,
-                    part_total: file_total,
-                    status: status.to_string(),
-                },
-            );
-        };
-        emit_progress("downloading", downloaded_bytes, total_bytes);
-        let partial = destination.with_extension("download.part");
-        let mut file = create_download_file(&partial)
-            .map_err(|err| format!("Unable to create download file: {err}"))?;
-        let mut throttle = ProgressThrottle::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|err| format!("Hugging Face download interrupted: {err}"))?
-        {
-            if let Err(error) = check_cancelled() {
-                drop(file);
-                let _ = fs::remove_file(&partial);
-                emit_progress("cancelled", downloaded_bytes, total_bytes);
-                return Err(error);
-            }
-            file.write_all(&chunk)
-                .map_err(|err| format!("Unable to write Hugging Face file: {err}"))?;
-            downloaded_bytes += chunk.len() as u64;
-            if throttle.ready(downloaded_bytes, total_bytes) {
-                emit_progress("downloading", downloaded_bytes, total_bytes);
-            }
-        }
-        file.flush()
-            .map_err(|err| format!("Unable to finalize Hugging Face file: {err}"))?;
-        drop(file);
-        fs::rename(&partial, &destination)
-            .map_err(|err| format!("Unable to move Hugging Face file into place: {err}"))?;
-    }
-
-    if mlx {
-        check_cancelled()?;
-        let record = state.db.import_mlx_from_hf(&repo_dir, &model_id)?;
-        let _ = app.emit("model-download-progress", DownloadProgressPayload {
-            download_id, file_name: model_id, downloaded_bytes: 1, total_bytes: Some(1),
-            part_index: file_total, part_total: file_total, status: "done".into(),
-        });
-        return Ok(record);
-    }
-    let script = script.ok_or("Missing GGUF converter script.")?;
-
-    let safe_name = sanitize_model_file_name(&format!(
-        "{}-{outtype}.gguf",
-        model_id.split('/').last().unwrap_or("model")
-    ))?;
-    let destination = unique_download_path(&state.db.model_store_dir(), &safe_name);
-    let _ = app.emit(
-        "model-download-progress",
-        DownloadProgressPayload {
-            download_id: download_id.clone(),
-            file_name: safe_name.clone(),
-            downloaded_bytes: 0,
-            total_bytes: None,
-            part_index: file_total,
-            part_total: file_total,
-            status: "converting".into(),
-        },
-    );
-    let python_bin = ensure_converter_python_env(&state.python_env_dir)?;
-    ensure_converter_python_requirements(&python_bin, Path::new(&script))?;
-    // Quitting stops the converter, so write to a name the model store scan ignores and
-    // rename once the file is complete.
-    let partial = destination.with_extension("gguf.part");
-    let converter = Command::new(python_bin)
-        .arg(&script)
-        .arg(&repo_dir)
-        .arg("--outfile")
-        .arg(&partial)
-        .arg("--outtype")
-        .arg(&outtype)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|err| format!("Unable to start GGUF converter: {err}"))?;
-    let guard = child_guard::ChildGuard::new(Some(converter.id()));
-    let output = converter
-        .wait_with_output()
-        .map_err(|err| format!("GGUF converter failed: {err}"))?;
-    drop(guard);
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let _ = fs::remove_file(&partial);
-        return Err(format!(
-            "GGUF conversion failed. {}\n{}",
-            stderr.trim(),
-            stdout.trim()
-        ));
-    }
-    fs::rename(&partial, &destination)
-        .map_err(|err| format!("Unable to save the converted GGUF: {err}"))?;
-    let record = state.db.import_model_from_hf(
-        destination.to_string_lossy().to_string(),
-        model_id,
-        pipeline_tag,
-        None,
-    )?;
-    let _ = app.emit(
-        "model-download-progress",
-        DownloadProgressPayload {
-            download_id,
-            file_name: safe_name,
-            downloaded_bytes: 1,
-            total_bytes: Some(1),
-            part_index: file_total,
-            part_total: file_total,
-            status: "done".into(),
-        },
-    );
-    Ok(record)
+    state.runtime.downloads.clear();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1946,15 +1394,6 @@ fn cancel_chat(state: State<'_, AppState>, request_id: String) {
 }
 
 #[tauri::command]
-async fn cancel_download(
-    state: State<'_, AppState>,
-    download_id: String,
-) -> Result<(), String> {
-    state.cancelled_downloads.lock().unwrap().insert(download_id);
-    Ok(())
-}
-
-#[tauri::command]
 fn get_cli_binary_path() -> Option<String> {
     if cfg!(debug_assertions) {
         return None;
@@ -2014,7 +1453,6 @@ pub fn run() {
             let model_store_dir = app_data_dir.join("models");
             let session_store_dir = app_data_dir.join("sessions");
             let hf_cache_dir = app_data_dir.join("huggingface-cache");
-            let python_env_dir = app_data_dir.join("python-envs").join("hf-to-gguf");
             let log_dir = app_data_dir.join("logs");
 
             std::fs::create_dir_all(&session_store_dir)
@@ -2045,8 +1483,6 @@ pub fn run() {
                 database_path: db_path,
                 session_store_dir,
                 hf_cache_dir,
-                python_env_dir,
-                cancelled_downloads: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
                 _log_guard: log_guard,
             });
             tauri::async_runtime::spawn(async move {
@@ -2095,9 +1531,9 @@ pub fn run() {
             list_models,
             import_model,
             delete_model,
-            download_model,
-            download_and_convert_hf_model,
-            download_mlx_model,
+            queue_download,
+            list_downloads,
+            clear_downloads,
             get_model_store_dir,
             get_app_storage_dirs,
             list_backups,
@@ -2227,32 +1663,5 @@ mod daemon_pid_tests {
         assert!(!running(std::process::id()));
         assert!(running(std::os::unix::process::parent_id()));
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-}
-
-#[cfg(test)]
-mod progress_throttle_tests {
-    use super::ProgressThrottle;
-
-    #[test]
-    fn progress_throttle_emits_once_per_percent() {
-        let mut throttle = ProgressThrottle::new();
-        let total = Some(10_000);
-        let emitted = (0..=10_000u64)
-            .step_by(7)
-            .filter(|bytes| throttle.ready(*bytes, total))
-            .count();
-        // 0% .. 99% (10_000 itself is not a multiple of 7, so 100% comes from the final event).
-        assert_eq!(emitted, 100);
-        assert!(throttle.ready(10_000, total));
-        assert!(!throttle.ready(10_000, total));
-    }
-
-    #[test]
-    fn progress_throttle_falls_back_to_time_without_total() {
-        let mut throttle = ProgressThrottle::new();
-        assert!(throttle.ready(1, None));
-        assert!(!throttle.ready(2, None));
-        assert!(!throttle.ready(3, Some(0)));
     }
 }
