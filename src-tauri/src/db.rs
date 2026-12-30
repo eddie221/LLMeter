@@ -7,7 +7,7 @@ use crate::types::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -2177,6 +2177,9 @@ fn collect_rows<T>(
         .map_err(|err| err.to_string())
 }
 
+/// Buffered, because skipping a token list reads hundreds of thousands of lengths.
+type GgufReader = BufReader<fs::File>;
+
 fn gguf_pooling_type_to_str(value: u32) -> Option<&'static str> {
     match value {
         1 => Some("none"),
@@ -2188,8 +2191,10 @@ fn gguf_pooling_type_to_str(value: u32) -> Option<&'static str> {
     }
 }
 
-fn read_gguf_pooling_type(path: &Path) -> Result<Option<String>, String> {
-    let mut file = fs::File::open(path).map_err(|err| err.to_string())?;
+/// Opens a GGUF file at the value of the first metadata key that `wanted` accepts, and
+/// returns it with the value's type.
+fn find_gguf_value(path: &Path, wanted: impl Fn(&str) -> bool) -> Result<Option<(GgufReader, u32)>, String> {
+    let mut file = BufReader::new(fs::File::open(path).map_err(|err| err.to_string())?);
     let mut magic = [0u8; 4];
     file.read_exact(&mut magic).map_err(|err| err.to_string())?;
     if &magic != b"GGUF" {
@@ -2205,47 +2210,39 @@ fn read_gguf_pooling_type(path: &Path) -> Result<Option<String>, String> {
         }
         let mut key = vec![0u8; key_len];
         file.read_exact(&mut key).map_err(|err| err.to_string())?;
-        let key = String::from_utf8_lossy(&key);
         let value_type = read_u32(&mut file)?;
-        if key == "llm.pooling_type" {
-            return match read_gguf_numeric_value(&mut file, value_type)? {
-                Some(v) => Ok(gguf_pooling_type_to_str(v).map(|s| s.to_string())),
-                None => Ok(None),
-            };
+        if wanted(&String::from_utf8_lossy(&key)) {
+            return Ok(Some((file, value_type)));
         }
         skip_gguf_value(&mut file, value_type)?;
     }
     Ok(None)
+}
+
+fn read_gguf_pooling_type(path: &Path) -> Result<Option<String>, String> {
+    let Some((mut file, value_type)) = find_gguf_value(path, |key| key == "llm.pooling_type")? else { return Ok(None) };
+    let value = read_gguf_numeric_value(&mut file, value_type)?;
+    Ok(value.and_then(gguf_pooling_type_to_str).map(str::to_string))
 }
 
 fn read_gguf_context_length(path: &Path) -> Result<Option<u32>, String> {
-    let mut file = fs::File::open(path).map_err(|err| err.to_string())?;
-    let mut magic = [0u8; 4];
-    file.read_exact(&mut magic).map_err(|err| err.to_string())?;
-    if &magic != b"GGUF" {
-        return Ok(None);
-    }
-    let _version = read_u32(&mut file)?;
-    let _tensor_count = read_u64(&mut file)?;
-    let kv_count = read_u64(&mut file)?;
-    for _ in 0..kv_count {
-        let key_len = read_u64(&mut file)? as usize;
-        if key_len > 4096 {
-            return Ok(None);
-        }
-        let mut key = vec![0u8; key_len];
-        file.read_exact(&mut key).map_err(|err| err.to_string())?;
-        let key = String::from_utf8_lossy(&key);
-        let value_type = read_u32(&mut file)?;
-        if key.ends_with(".context_length") {
-            return read_gguf_numeric_value(&mut file, value_type);
-        }
-        skip_gguf_value(&mut file, value_type)?;
-    }
-    Ok(None)
+    let Some((mut file, value_type)) = find_gguf_value(path, |key| key.ends_with(".context_length"))? else { return Ok(None) };
+    read_gguf_numeric_value(&mut file, value_type)
 }
 
-fn read_gguf_numeric_value(file: &mut fs::File, value_type: u32) -> Result<Option<u32>, String> {
+/// `Ok(None)` when the file has no chat template.
+pub fn read_gguf_chat_template(path: &Path) -> Result<Option<String>, String> {
+    let Some((mut file, value_type)) = find_gguf_value(path, |key| key == "tokenizer.chat_template")? else { return Ok(None) };
+    let len = read_u64(&mut file)?;
+    if value_type != 8 || len > 4 * 1024 * 1024 {
+        return Err("The GGUF chat template is damaged.".into());
+    }
+    let mut template = vec![0u8; len as usize];
+    file.read_exact(&mut template).map_err(|err| err.to_string())?;
+    Ok(Some(String::from_utf8_lossy(&template).into_owned()))
+}
+
+fn read_gguf_numeric_value(file: &mut GgufReader, value_type: u32) -> Result<Option<u32>, String> {
     let value = match value_type {
         0 => read_exact_array::<1>(file)?[0] as u64,
         2 => u16::from_le_bytes(read_exact_array::<2>(file)?) as u64,
@@ -2259,7 +2256,7 @@ fn read_gguf_numeric_value(file: &mut fs::File, value_type: u32) -> Result<Optio
     Ok(u32::try_from(value).ok())
 }
 
-fn skip_gguf_value(file: &mut fs::File, value_type: u32) -> Result<(), String> {
+fn skip_gguf_value(file: &mut GgufReader, value_type: u32) -> Result<(), String> {
     match value_type {
         0 | 1 | 7 => skip_bytes(file, 1),
         2 | 3 => skip_bytes(file, 2),
@@ -2281,26 +2278,24 @@ fn skip_gguf_value(file: &mut fs::File, value_type: u32) -> Result<(), String> {
     }
 }
 
-fn read_u32(file: &mut fs::File) -> Result<u32, String> {
+fn read_u32(file: &mut GgufReader) -> Result<u32, String> {
     Ok(u32::from_le_bytes(read_exact_array::<4>(file)?))
 }
 
-fn read_u64(file: &mut fs::File) -> Result<u64, String> {
+fn read_u64(file: &mut GgufReader) -> Result<u64, String> {
     Ok(u64::from_le_bytes(read_exact_array::<8>(file)?))
 }
 
-fn read_exact_array<const N: usize>(file: &mut fs::File) -> Result<[u8; N], String> {
+fn read_exact_array<const N: usize>(file: &mut GgufReader) -> Result<[u8; N], String> {
     let mut bytes = [0u8; N];
     file.read_exact(&mut bytes).map_err(|err| err.to_string())?;
     Ok(bytes)
 }
 
-fn skip_bytes(file: &mut fs::File, bytes: u64) -> Result<(), String> {
+fn skip_bytes(file: &mut GgufReader, bytes: u64) -> Result<(), String> {
     let offset =
         i64::try_from(bytes).map_err(|_| "GGUF metadata value is too large to skip".to_string())?;
-    file.seek(SeekFrom::Current(offset))
-        .map_err(|err| err.to_string())?;
-    Ok(())
+    file.seek_relative(offset).map_err(|err| err.to_string())
 }
 
 fn model_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelRecord> {
@@ -2318,6 +2313,7 @@ fn model_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelRecord> {
         mmproj_path: row.get(10).unwrap_or(None),
         pooling_type: row.get(11).unwrap_or(None),
         domain: None,
+        reasoning: None,
     })
 }
 

@@ -231,11 +231,13 @@ llmeter model list -u <username> -p <password>
 
 **Output:**
 ```
-ID     Name                                     Format   Status
-──────────────────────────────────────────────────────────────
-1      llama-3.2-3b-instruct-q8_0              gguf     ready
-2      mistral-7b-instruct-v0.2-q4_k_m         gguf     ready
+ID     Name                                     Format   Status   Thinking
+────────────────────────────────────────────────────────────────────────────────────────────────────
+1      llama-3.2-3b-instruct-q8_0               gguf     ready    no
+2      Qwen4-35B-A3B-MLX-4bit                   mlx      ready    off/low/high/xhigh (default high)
 ```
+
+**Thinking** lists the `reasoning_effort` choices the model has, read from its files, so it also works for models that are not loaded. `off/on` means the model has no levels, `no` that it cannot think, and `-` that it has no chat template to read. `off` is `none` in requests and in `--reasoning-effort`.
 
 ---
 

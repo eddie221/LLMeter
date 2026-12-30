@@ -20,6 +20,12 @@ pub struct ReasoningSupport {
     pub levels: Vec<String>,
     /// Template variable that switches thinking on and off. `None` means it cannot be turned off.
     pub toggle: Option<String>,
+    /// Level the template uses when a request names none. `None` = not stated.
+    #[serde(default)]
+    pub default_effort: Option<String>,
+    /// Whether the model thinks when a request does not say. `None` = could not be told.
+    #[serde(default)]
+    pub default_enabled: Option<bool>,
 }
 
 impl ReasoningSupport {
@@ -49,7 +55,64 @@ pub fn detect(template: &str) -> Option<ReasoningSupport> {
         None
     };
     let levels = if template.contains("reasoning_effort") { template_levels(template) } else { Vec::new() };
-    (toggle.is_some() || !levels.is_empty()).then_some(ReasoningSupport { levels, toggle })
+    if toggle.is_none() && levels.is_empty() {
+        return None;
+    }
+    let default_effort = template_default_effort(template).filter(|l| levels.contains(l));
+    let default_enabled = match &toggle {
+        None => Some(true),
+        Some(toggle) => template_default_toggle(template, toggle, default_effort.is_some()),
+    };
+    Some(ReasoningSupport { levels, toggle, default_effort, default_enabled })
+}
+
+/// One space between words and none around `|`, so one spelling matches however it is laid out.
+fn normalized(template: &str) -> String {
+    let text = template.replace("{%-", "{%").replace("-%}", "%}").replace('"', "'").replace('|', " | ");
+    text.split_whitespace().collect::<Vec<_>>().join(" ").replace(" | ", "|").replace("%} {%", "%}{%")
+}
+
+/// The one value all of `found` agree on.
+fn agreed<T: PartialEq>(mut found: impl Iterator<Item = T>) -> Option<T> {
+    let first = found.next()?;
+    found.all(|other| other == first).then_some(first)
+}
+
+/// Only spellings that state the default outright are read; anything else stays unknown.
+fn template_default_effort(template: &str) -> Option<String> {
+    let text = normalized(template);
+    let spellings = [
+        "reasoning_effort|default('",
+        "reasoning_effort is not none else '",
+        "reasoning_effort is defined else '",
+        "reasoning_effort is not defined %}{% set reasoning_effort = '",
+        "reasoning_effort is undefined %}{% set reasoning_effort = '",
+    ];
+    let found = spellings.iter().flat_map(|s| text.split(s).skip(1)).filter_map(|rest| rest.split('\'').next());
+    agreed(found).map(str::to_string)
+}
+
+fn template_default_toggle(template: &str, toggle: &str, has_default_effort: bool) -> Option<bool> {
+    let text = normalized(template);
+    let spellings = [
+        (format!("{toggle}|default(true"), true),
+        (format!("{toggle}|default(false"), false),
+        // Only an explicit false stops it, or only an explicit true starts it.
+        (format!("{toggle} is defined and {toggle} is false"), true),
+        (format!("{toggle} is defined and not {toggle}"), true),
+        (format!("{toggle} is undefined or {toggle}"), true),
+        (format!("{toggle} is not defined or {toggle}"), true),
+        (format!("{toggle} is defined and {toggle} is true"), false),
+        (format!("{toggle} is defined and {toggle} %}}"), false),
+        (format!("{toggle} is defined %}}{{% set {toggle} = false"), false),
+        (format!("{toggle} is not defined %}}{{% set {toggle} = false"), false),
+        (format!("{toggle} is defined %}}{{% set {toggle} = true"), true),
+        (format!("{toggle} is not defined %}}{{% set {toggle} = true"), true),
+        // Qwen4: left open on purpose, and then the default effort applies.
+        (format!("{toggle}|default(none"), true),
+    ];
+    let skip_open = usize::from(!has_default_effort);
+    agreed(spellings[..spellings.len() - skip_open].iter().filter(|(s, _)| text.contains(s.as_str())).map(|(_, on)| *on))
 }
 
 /// Levels a template accepts: the list it checks against (`reasoning_effort not in ('low', ...)`)
@@ -155,7 +218,34 @@ mod tests {
     use serde_json::json;
 
     fn support(levels: &[&str], toggle: Option<&str>) -> ReasoningSupport {
-        ReasoningSupport { levels: levels.iter().map(|s| s.to_string()).collect(), toggle: toggle.map(Into::into) }
+        ReasoningSupport { levels: levels.iter().map(|s| s.to_string()).collect(), toggle: toggle.map(Into::into), default_effort: None, default_enabled: None }
+    }
+
+    /// Levels and toggle only; the defaults have their own test.
+    fn options(template: &str) -> Option<ReasoningSupport> {
+        detect(template).map(|s| ReasoningSupport { default_effort: None, default_enabled: None, ..s })
+    }
+
+    #[test]
+    fn defaults_are_read_only_where_the_template_states_them() {
+        let defaults = |template: &str| detect(template).map(|s| (s.default_effort, s.default_enabled)).unwrap();
+        let level = |l: &str| Some(l.to_string());
+        // Qwen4
+        let qwen4 = "{%- set enable_thinking = enable_thinking | default(none) -%}\n{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}\
+            {%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}";
+        assert_eq!(defaults(qwen4), (level("high"), Some(true)));
+        // Qwen3.8
+        let qwen38 = "{%- if enable_thinking is undefined or enable_thinking is true %}{%- set r = reasoning_effort|default('xhigh') %}{% if r not in ('xhigh') %}{% endif %}{% if reasoning_effort == 'xhigh' %}";
+        assert_eq!(defaults(qwen38), (level("xhigh"), Some(true)));
+        // Qwen3.5, Gemma 4, DeepSeek
+        assert_eq!(defaults("{%- if enable_thinking is defined and enable_thinking is false %}"), (None, Some(true)));
+        assert_eq!(defaults("{%- set enable_thinking = enable_thinking | default(false) -%}"), (None, Some(false)));
+        assert_eq!(defaults("{% if not thinking is defined %}{% set thinking = false %}{% endif %}"), (None, Some(false)));
+        // gpt-oss
+        assert_eq!(defaults("{%- if reasoning_effort is not defined %}\n  {%- set reasoning_effort = \"medium\" %}"), (level("medium"), Some(true)));
+        // Not stated, or stated twice differently.
+        assert_eq!(defaults("{% if enable_thinking %}x{% endif %}"), (None, None));
+        assert_eq!(defaults("{{ enable_thinking|default(true) }}{{ enable_thinking|default(false) }}"), (None, None));
     }
 
     #[test]
@@ -163,19 +253,19 @@ mod tests {
         // Qwen3.8: checks the level through a derived variable and refuses the others.
         let qwen = "{%- if enable_thinking is undefined or enable_thinking is true %}{%- set resolved_reasoning_effort = reasoning_effort|default('xhigh') %}\
             {%- if resolved_reasoning_effort not in ('xhigh', 'medium', 'low') %}{{- raise_exception('no') }}{%- endif %}{%- if resolved_reasoning_effort == 'low' %}";
-        assert_eq!(detect(qwen), Some(support(&["low", "medium", "xhigh"], Some("enable_thinking"))));
+        assert_eq!(options(qwen), Some(support(&["low", "medium", "xhigh"], Some("enable_thinking"))));
         // Gemma: thinking is only on or off.
         assert_eq!(
-            detect("{%- set enable_thinking = enable_thinking | default(false) -%}"),
+            options("{%- set enable_thinking = enable_thinking | default(false) -%}"),
             Some(support(&[], Some("enable_thinking")))
         );
         // gpt-oss: prints whatever level it is given and cannot stop thinking.
         let gpt_oss = "{%- if reasoning_effort is not defined %}{%- set reasoning_effort = \"medium\" %}{%- endif %}{{- \"Reasoning: \" + reasoning_effort }}";
-        assert_eq!(detect(gpt_oss), Some(support(&["low", "medium", "high"], None)));
+        assert_eq!(options(gpt_oss), Some(support(&["low", "medium", "high"], None)));
         // DeepSeek style: a bare `thinking` switch and one special level.
         let deepseek = "{% if not thinking is defined %}{% set thinking = false %}{% endif %}{% if reasoning_effort == 'max' %}x{% endif %}";
-        assert_eq!(detect(deepseek), Some(support(&["low", "medium", "high", "max"], Some("thinking"))));
-        assert_eq!(detect("{{ messages[0].content }}"), None);
+        assert_eq!(options(deepseek), Some(support(&["low", "medium", "high", "max"], Some("thinking"))));
+        assert_eq!(options("{{ messages[0].content }}"), None);
     }
 
     #[test]

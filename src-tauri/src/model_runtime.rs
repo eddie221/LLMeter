@@ -1308,6 +1308,7 @@ mod tests {
             mmproj_path: mmproj.map(Into::into),
             pooling_type: None,
             domain: None,
+            reasoning: None,
         };
         // An embedding model that also has a vision tower is still an embedding model.
         let embed = folder("embed", r#"{"model_type":"embedding_gemma2","vision_config":{}}"#);

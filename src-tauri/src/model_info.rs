@@ -6,7 +6,7 @@
 use crate::reasoning::ReasoningSupport;
 use crate::runtime_backend::RuntimeBackend;
 use crate::types::{ModelLoadSettings, ModelRecord};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -37,15 +37,57 @@ pub struct DefaultParameters {
     pub presence_penalty: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReasoningInfo {
     pub supported: bool,
     /// `reasoning_effort` levels the model tells apart. Empty = thinking is only on or off.
     pub levels: Vec<String>,
     /// Whether `reasoning_effort: "none"` turns thinking off.
     pub can_disable: bool,
-    /// Effort used when a request names none. `None` = the chat template decides.
+    /// Effort used when a request names none: the load setting, else what the chat template
+    /// states. `None` = not stated, or the model has no levels.
     pub default_effort: Option<String>,
+    /// Whether the model thinks when a request does not say. `None` = could not be told.
+    pub default_enabled: Option<bool>,
+}
+
+/// One line for the CLI, such as `off/low/high/xhigh (default high)`.
+impl std::fmt::Display for ReasoningInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if !self.supported {
+            return f.write_str("no");
+        }
+        let mut choices: Vec<&str> = self.can_disable.then_some("off").into_iter().collect();
+        if self.levels.is_empty() {
+            choices.push("on");
+        }
+        choices.extend(self.levels.iter().map(String::as_str));
+        f.write_str(&choices.join("/"))?;
+        let default = match (self.default_enabled, &self.default_effort) {
+            (Some(false), _) => "off",
+            (_, Some(effort)) if !self.levels.is_empty() => effort,
+            (Some(true), _) if self.levels.is_empty() => "on",
+            _ => return Ok(()),
+        };
+        write!(f, " (default {default})")
+    }
+}
+
+/// Fills in what a listed model's files say about it, whether or not it is loaded.
+pub fn describe_files(model: &mut ModelRecord) {
+    let kind = crate::model_runtime::model_domain(model);
+    model.domain = Some(kind.into());
+    if matches!(kind, "embedding" | "reranker") {
+        model.reasoning = Some(reasoning_info(RuntimeBackend::LlamaCpp, None, None));
+        return;
+    }
+    let path = std::path::Path::new(&model.path);
+    let (backend, template) = if path.is_dir() {
+        (RuntimeBackend::Mlx, crate::reasoning::mlx_chat_template(path))
+    } else {
+        (RuntimeBackend::LlamaCpp, crate::db::read_gguf_chat_template(path).ok().flatten())
+    };
+    model.reasoning = template.map(|t| reasoning_info(backend, None, crate::reasoning::detect(&t).as_ref()));
 }
 
 /// `props` is llama-server's `GET /props`. `template_read` says whether the chat template was
@@ -89,7 +131,7 @@ pub fn describe(
         context_length,
         max_context_length,
         default_parameters: generates.then(|| default_parameters(settings, running.map(|r| &r["params"]))),
-        reasoning: (template_read || !generates).then(|| reasoning_info(settings, reasoning.filter(|_| generates))),
+        reasoning: (template_read || !generates).then(|| reasoning_info(backend, settings, reasoning.filter(|_| generates))),
     }
 }
 
@@ -118,12 +160,20 @@ fn default_parameters(settings: Option<&ModelLoadSettings>, running: Option<&Val
     }
 }
 
-fn reasoning_info(settings: Option<&ModelLoadSettings>, support: Option<&ReasoningSupport>) -> ReasoningInfo {
+fn reasoning_info(backend: RuntimeBackend, settings: Option<&ModelLoadSettings>, support: Option<&ReasoningSupport>) -> ReasoningInfo {
+    let default_effort = support.and_then(|s| s.effective(settings?.reasoning_effort.as_deref()?));
     ReasoningInfo {
         supported: support.is_some(),
         levels: support.map(|s| s.levels.clone()).unwrap_or_default(),
         can_disable: support.is_some_and(|s| s.toggle.is_some()),
-        default_effort: support.and_then(|s| s.effective(settings?.reasoning_effort.as_deref()?)),
+        default_enabled: match (support, &default_effort) {
+            (None, _) => Some(false),
+            (Some(_), Some(effort)) => Some(effort != crate::reasoning::NONE),
+            // llama-server sets `enable_thinking` itself, over a template that defaults to off.
+            (Some(support), None) if backend == RuntimeBackend::LlamaCpp && support.toggle.as_deref() == Some("enable_thinking") => Some(true),
+            (Some(support), None) => support.default_enabled,
+        },
+        default_effort: default_effort.or_else(|| support?.default_effort.clone()),
     }
 }
 
@@ -169,7 +219,7 @@ mod tests {
             json!({
                 "type": "llm", "input_modalities": ["text"], "context_length": 4096, "max_context_length": 32768,
                 "default_parameters": { "temperature": 0.7, "top_k": 20, "top_p": 0.95, "min_p": 0.05, "repeat_penalty": 1.0, "presence_penalty": 0.0 },
-                "reasoning": { "supported": false, "levels": [], "can_disable": false, "default_effort": null }
+                "reasoning": { "supported": false, "levels": [], "can_disable": false, "default_effort": null, "default_enabled": false }
             })
         );
     }
@@ -177,7 +227,7 @@ mod tests {
     #[test]
     fn unknown_values_stay_null() {
         // mlx-lm: a switched-off setting is not sent, so its value is not ours to state.
-        let support = ReasoningSupport { levels: vec!["low".into(), "xhigh".into()], toggle: Some("enable_thinking".into()) };
+        let support = ReasoningSupport { levels: vec!["low".into(), "xhigh".into()], toggle: Some("enable_thinking".into()), default_effort: Some("low".into()), default_enabled: Some(true) };
         let info = describe(RuntimeBackend::Mlx, &model("mlx"), None, Some(&settings()), None, true, Some(&support));
         assert_eq!(info.context_length, Some(32768));
         assert_eq!(
@@ -185,13 +235,40 @@ mod tests {
             Some(DefaultParameters { temperature: Some(0.7), top_k: Some(40), repeat_penalty: Some(1.1), ..Default::default() })
         );
         // The load setting "high" is not a level of this model; its nearest one is what runs.
-        assert_eq!(info.reasoning.unwrap().default_effort.as_deref(), Some("xhigh"));
+        assert_eq!(info.reasoning.unwrap().to_string(), "off/low/xhigh (default xhigh)");
+        // Without a load setting, the template's default.
+        assert_eq!(reasoning_info(RuntimeBackend::Mlx, None, Some(&support)).to_string(), "off/low/xhigh (default low)");
+        let on_off = ReasoningSupport { levels: vec![], default_effort: None, default_enabled: Some(false), ..support };
+        assert_eq!(reasoning_info(RuntimeBackend::Mlx, None, Some(&on_off)).to_string(), "off/on (default off)");
+        assert_eq!(reasoning_info(RuntimeBackend::LlamaCpp, None, Some(&on_off)).to_string(), "off/on (default on)");
 
         let mut unknown = model("gguf");
         unknown.context_length_max = None;
         let info = describe(RuntimeBackend::LlamaCpp, &unknown, None, None, None, false, None);
         assert_eq!((info.context_length, info.max_context_length, info.reasoning), (None, None, None));
         assert_eq!(info.default_parameters, Some(DefaultParameters::default()));
+    }
+
+    #[test]
+    fn unloaded_gguf_models_say_how_they_think() {
+        // One key to skip (an array of strings), then the chat template.
+        let text = |s: &str| [&(s.len() as u64).to_le_bytes()[..], s.as_bytes()].concat();
+        let file = [
+            b"GGUF".to_vec(), 3u32.to_le_bytes().to_vec(), 0u64.to_le_bytes().to_vec(), 2u64.to_le_bytes().to_vec(),
+            text("tokenizer.ggml.tokens"), 9u32.to_le_bytes().to_vec(), 8u32.to_le_bytes().to_vec(), 2u64.to_le_bytes().to_vec(), text("a"), text("bc"),
+            text("tokenizer.chat_template"), 8u32.to_le_bytes().to_vec(), text("{% set enable_thinking = enable_thinking|default(true) %}"),
+        ].concat();
+        let path = std::env::temp_dir().join(crate::auth::generate_secret("llmeter-template"));
+        std::fs::write(&path, file).unwrap();
+        let mut record = model("gguf");
+        record.path = path.to_string_lossy().into();
+        describe_files(&mut record);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(record.reasoning.unwrap().to_string(), "off/on (default on)");
+        // No file to read: unknown, not "no".
+        let mut missing = model("gguf");
+        describe_files(&mut missing);
+        assert_eq!(missing.reasoning, None);
     }
 
     #[test]

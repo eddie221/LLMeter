@@ -1,4 +1,4 @@
-import type { LoadedModelStatus, ReasoningEffort } from '../types';
+import type { LoadedModelStatus, ReasoningEffort, ReasoningInfo } from '../types';
 
 export const REASONING_LABELS: Record<ReasoningEffort, string> = {
   none: 'Off',
@@ -31,4 +31,15 @@ export function reasoningOptions(model: string, status: LoadedModelStatus | unde
   // A model without levels only thinks or does not; any level turns it on.
   if (support.levels.length === 0) return [...off, { value: 'medium', label: 'On' }];
   return [...off, ...support.levels.map(option)];
+}
+
+/** One line such as "Off, Low, High (default High)" for a model's details. */
+export function thinkingSummary(reasoning: ReasoningInfo | null): string {
+  if (!reasoning) return 'Unknown';
+  if (!reasoning.supported) return 'No';
+  const hasLevels = reasoning.levels.length > 0;
+  const choices = [...(reasoning.can_disable ? ['Off'] : []), ...(hasLevels ? reasoning.levels.map(level => REASONING_LABELS[level]) : ['On'])].join(', ');
+  const whenOn = hasLevels ? reasoning.default_effort && REASONING_LABELS[reasoning.default_effort] : reasoning.default_enabled && 'On';
+  const standard = reasoning.default_enabled === false ? 'Off' : whenOn;
+  return standard ? `${choices} (default ${standard})` : choices;
 }
