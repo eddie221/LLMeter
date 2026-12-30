@@ -264,6 +264,33 @@ imported model 'llama-3.2-3b-q8_0' (id=1)
 
 ---
 
+### `model download`
+
+Adds models from Hugging Face to the download queue of the running server or app, which downloads them one after another. A split GGUF and its vision projector count as one download. A model that is already queued or downloaded is refused; other versions (quantizations) of the same repo are not.
+
+```bash
+llmeter model download -u <username> -p <password> <owner/repo>... [--file <version>] [--no-mmproj]
+```
+
+| Flag | Required | Description |
+|------|----------|-------------|
+| `--file` | When the repo has several versions | Part of the version's name, such as `Q4_K_M`. Without it, the error lists the versions |
+| `--no-mmproj` | No | Leaves out the vision projector |
+
+### `model downloads`
+
+Shows the queue: ID, status, downloaded size and errors. The queue is forgotten when the server or app quits.
+
+### `model cancel-download`
+
+Stops a running download, or takes a waiting one out of the queue.
+
+```bash
+llmeter model cancel-download -u <username> -p <password> --id <id>
+```
+
+---
+
 ### `model delete`
 
 Removes a model record from the database (does not delete the file on disk).

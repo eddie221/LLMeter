@@ -114,6 +114,7 @@ pub struct ModelRuntime {
     pub client: reqwest::Client,
     pub compactor: crate::compact::Compactor,
     pub recent_requests: Arc<crate::limits::RecentRequests>,
+    pub downloads: crate::model_downloads::DownloadQueue,
 }
 
 impl Default for ModelRuntime {
@@ -133,6 +134,7 @@ impl Default for ModelRuntime {
             client: reqwest::Client::new(),
             compactor: Default::default(),
             recent_requests: Default::default(),
+            downloads: Default::default(),
         }
     }
 }

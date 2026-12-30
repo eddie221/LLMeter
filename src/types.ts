@@ -54,6 +54,7 @@ export type HuggingFaceModel = { id?: string; modelId?: string; author?: string;
 export type HuggingFaceFile = { rfilename?: string; size?: number; lfs?: { size?: number } };
 export type HuggingFaceRepoFileRequest = { name: string; size: number | null };
 export type HfFormatFilter = 'all' | 'gguf' | 'mlx' | 'transformer';
-export type DownloadProgressPayload = { download_id: string; file_name: string; downloaded_bytes: number; total_bytes: number | null; part_index: number; part_total: number; status: string };
+/** One model in the download queue. `error` on a finished one says which extra file is missing. */
+export type DownloadJob = { id: number; key: string; label: string; repo: string; kind: 'gguf' | 'mlx' | 'convert'; status: 'queued' | 'downloading' | 'converting' | 'done' | 'failed' | 'cancelled'; file_name: string; downloaded_bytes: number; total_bytes: number | null; error: string | null; model_id: number | null; draft_model_id: number | null };
 export type ChatGroup = { id: string; name: string };
 export type SystemMemory = { total_bytes: number; available_bytes: number };

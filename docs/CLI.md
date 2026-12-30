@@ -52,6 +52,10 @@ llmeter load gemma-3-1b-it --ctx-size 4096 --threads 10
 llmeter unload gemma-3-1b-it
 llmeter unload --all
 
+llmeter download unsloth/gemma-3-1b-it-GGUF --file Q4_K_M   # add to the download queue (admin)
+llmeter downloads                 # show the download queue
+llmeter cancel-download 2         # stop a download, or take it out of the queue
+
 llmeter chat --model gemma-3-1b-it --input "Hello"
 ```
 

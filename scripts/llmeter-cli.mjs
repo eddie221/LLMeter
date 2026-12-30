@@ -22,6 +22,9 @@ LM Studio-style commands:
   ps | loaded                    List models currently loaded in RAM
   load <model|id> [--ctx-size N] [--threads N]      Load a model into RAM (admin)
   unload [model] | eject [model]                    Eject one loaded model, or all if omitted (admin)
+  download <owner/repo>... [--file <version>] [--no-mmproj]   Add Hugging Face models to the download queue (admin)
+  downloads                                         Show the download queue (admin)
+  cancel-download <id>                              Stop a download or take it out of the queue (admin)
   chat --model <model> --input <text> [--system <prompt>]
 
 Account and dashboard commands:
@@ -410,6 +413,48 @@ async function main() {
       console.log(data.output);
       if (data.usage) console.error(`\nusage: input=${data.usage.input_tokens} output=${data.usage.output_tokens} total=${data.usage.total_tokens}`);
     }
+    return;
+  }
+
+  if (command === 'download') {
+    const repos = args._.slice(1);
+    if (!repos.length) throw new Error('Usage: llmeter download <owner/repo>... [--file <version>] [--no-mmproj]');
+    if (args['no-mmproj'] && args['no-mmproj'] !== true) throw new Error('Put --no-mmproj after the repo names.');
+    const file = args.file ? requireValue(args, 'file') : null;
+    let failed = 0;
+    for (const repo of repos) {
+      try {
+        const job = await request(baseUrl, '/web/admin/downloads', args, { method: 'POST', body: JSON.stringify({ repo, file, no_mmproj: Boolean(args['no-mmproj']) }) });
+        if (args.json) printJson(job);
+        else console.log(`Queued ${job.label} (download ${job.id}).`);
+      } catch (error) {
+        failed += 1;
+        console.error(`${repo}: ${error.message}`);
+      }
+    }
+    if (failed) throw new Error(`${failed} of ${repos.length} not added.`);
+    return;
+  }
+
+  if (command === 'downloads') {
+    const jobs = await request(baseUrl, '/web/admin/downloads', args);
+    if (args.json) printJson(jobs);
+    else printTable(jobs.map(job => ({ ...job, size: `${formatSize(job.downloaded_bytes)} / ${formatSize(job.total_bytes)}`, note: job.error ?? '' })), [
+      { key: 'id', label: 'ID' },
+      { key: 'status', label: 'Status' },
+      { key: 'size', label: 'Downloaded' },
+      { key: 'label', label: 'Model' },
+      { key: 'note', label: 'Note' },
+    ]);
+    return;
+  }
+
+  if (command === 'cancel-download') {
+    const id = Number(args._[1]);
+    if (!Number.isInteger(id)) throw new Error('Usage: llmeter cancel-download <id>');
+    const data = await request(baseUrl, '/web/admin/downloads/cancel', args, { method: 'POST', body: JSON.stringify({ id }) });
+    if (args.json) printJson(data);
+    else console.log(`Cancelled download ${id}.`);
     return;
   }
 
