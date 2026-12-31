@@ -393,7 +393,7 @@ llmeter model load --name <i>model-name</i> --ctx 32768
 llmeter server status
 llmeter server stop</code></pre>
     <p>The server runs in the background with the same data as the app. Use one or the other: both listen on the same port. Create the admin account in the app, or in a browser on the same computer, before the first command.</p>
-    <p>On Windows, <code>server stop</code> and <code>server status</code> do not work in this version. End <code>llmeter.exe</code> and <code>llama-server.exe</code> in Task Manager instead.</p>
+    <p>On Windows, <code>server stop</code> and <code>server status</code> do not work in this version. End <code>llmeter.exe</code> and <code>llama-server.exe</code> in Task Manager instead. LLMeter also does not notice a server that is already running: do not start a second one, and end the first one before <code>backup restore</code>.</p>
     <p>To let other computers in, start it with:</p>
 <pre tabindex="0"><code>llmeter server start --host 0.0.0.0 --allow-remote</code></pre>
 

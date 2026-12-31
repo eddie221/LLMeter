@@ -389,7 +389,7 @@ llmeter model load --name <i>model-name</i> --ctx 32768
 llmeter server status
 llmeter server stop</code></pre>
     <p>伺服器會在背景執行，資料和 App 共用。兩者使用同一個連接埠，所以一次只開一個。執行第一個指令前，先在 App 或同一台電腦的瀏覽器建立管理員帳號。</p>
-    <p>在 Windows，這個版本的 <code>server stop</code> 和 <code>server status</code> 不能用。請在工作管理員結束 <code>llmeter.exe</code> 和 <code>llama-server.exe</code>。</p>
+    <p>在 Windows，這個版本的 <code>server stop</code> 和 <code>server status</code> 不能用。請在工作管理員結束 <code>llmeter.exe</code> 和 <code>llama-server.exe</code>。LLMeter 也不會發現已經有伺服器在執行，所以不要重複啟動，執行 <code>backup restore</code> 前也要先結束它。</p>
     <p>要讓其他電腦連線，用這個指令啟動：</p>
 <pre tabindex="0"><code>llmeter server start --host 0.0.0.0 --allow-remote</code></pre>
 
