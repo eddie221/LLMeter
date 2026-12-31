@@ -182,23 +182,30 @@ fn read_pid(pid_path: &Path) -> Option<u32> {
         .and_then(|s| s.trim().parse::<u32>().ok())
 }
 
-fn process_running(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        // kill -0 checks existence without sending a signal
-        std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+pub(crate) fn process_running(pid: u32) -> bool {
+    if cfg!(windows) {
+        return runs_this_program(pid);
     }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        false
-    }
+    // kill -0 checks existence without sending a signal
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Whether `pid` is a process of this same program. Windows soon gives a used id to another
+/// program, and `server stop` ends the process by force there, so an old PID file must not match.
+fn runs_this_program(pid: u32) -> bool {
+    let pid = sysinfo::Pid::from_u32(pid);
+    let mut system = sysinfo::System::new();
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+    let own = std::env::current_exe().unwrap_or_default();
+    system
+        .process(pid)
+        .is_some_and(|process| own.file_name().is_some_and(|name| process.name().eq_ignore_ascii_case(name)))
 }
 
 // ── daemon HTTP helper ────────────────────────────────────────────────────────
@@ -457,6 +464,9 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+            // CREATE_NO_WINDOW: in this terminal's console, closing it or Ctrl-C would end the server.
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
 
             let child = cmd
                 .spawn()
@@ -494,17 +504,16 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 return Err(format!("no process found with pid={pid}"));
             }
 
-            #[cfg(unix)]
-            {
-                std::process::Command::new("kill")
-                    .arg(pid.to_string())
-                    .status()
-                    .map_err(|e| format!("failed to send SIGTERM: {e}"))?;
-            }
-            #[cfg(not(unix))]
-            {
-                return Err("server stop is not supported on this platform".into());
-            }
+            // Windows cannot ask a process without a window to quit, so /F ends it by force and
+            // /T ends its model processes too.
+            let (program, options): (_, &[&str]) =
+                if cfg!(windows) { ("taskkill", &["/F", "/T", "/PID"]) } else { ("kill", &[]) };
+            std::process::Command::new(program)
+                .args(options)
+                .arg(pid.to_string())
+                .stdout(Stdio::null())
+                .status()
+                .map_err(|e| format!("failed to run {program}: {e}"))?;
 
             // The daemon stops its model processes before exiting, which can take a moment.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
@@ -1837,6 +1846,20 @@ fn print_help() {
 mod tests {
     use super::*;
     use crate::types::SetupAdminRequest;
+
+    #[test]
+    fn only_a_process_of_this_program_counts() {
+        assert!(runs_this_program(std::process::id()));
+        let mut other = std::process::Command::new(if cfg!(windows) { "ping" } else { "sleep" })
+            .args(if cfg!(windows) { &["-n", "60", "127.0.0.1"][..] } else { &["60"] })
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let counted = runs_this_program(other.id());
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert!(!counted);
+    }
 
     #[test]
     fn set_commands_change_only_what_is_given() {

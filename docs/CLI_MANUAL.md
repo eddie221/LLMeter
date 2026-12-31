@@ -92,7 +92,7 @@ The server process runs silently with no terminal output. A PID file is written 
 
 ### `server stop`
 
-Sends SIGTERM to the background server and removes the PID file.
+Stops the background server and its models, and removes the PID file. On macOS and Linux it sends SIGTERM; on Windows it ends the processes with `taskkill /F /T`. If the desktop app runs the server, the app quits.
 
 ```bash
 llmeter server stop -u <username> -p <password>
