@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (2026-12-31)
 
 - **Server commands work on Windows.** `llmeter server stop` was refused, `server status` always said "stopped", `server start` could start a second server, and `backup restore` did not notice a running server; the desktop app did not notice a server started from the command line either. `server stop` now also ends the models. A server started with `server start` keeps running when its terminal is closed.
 
