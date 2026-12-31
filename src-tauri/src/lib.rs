@@ -1215,17 +1215,17 @@ fn set_usage_limit(state: State<'_, AppState>, input: SetUsageLimitRequest, requ
     state.db.set_usage_limit(input)
 }
 
-#[tauri::command]
-#[tracing::instrument(skip_all, fields(requester_user_id, search = ?search))]
-fn list_logs(
-    state: State<'_, AppState>,
-    search: Option<String>,
-    requester_user_id: i64,
-    requester_role: String,
-) -> Result<Vec<RequestLogRecord>, String> {
-    state
-        .db
-        .list_logs(search, requester_user_id, requester_role)
+// `async`: a plain command runs on the main thread, and a text search takes long enough to freeze the window.
+#[tauri::command(async)]
+#[tracing::instrument(skip_all, fields(requester_user_id, search = ?filter.search))]
+fn log_page(state: State<'_, AppState>, filter: LogFilter, requester_user_id: i64, requester_role: String) -> Result<LogPage, String> {
+    state.db.log_page(filter, requester_user_id, &requester_role)
+}
+
+#[tauri::command(async)]
+#[tracing::instrument(skip_all, fields(id, requester_user_id), err)]
+fn get_log(state: State<'_, AppState>, id: i64, requester_user_id: i64, requester_role: String) -> Result<RequestLogRecord, String> {
+    state.db.get_log(id, requester_user_id, &requester_role)
 }
 
 #[tauri::command]
@@ -1551,7 +1551,8 @@ pub fn run() {
             user_usage,
             list_usage_limits,
             set_usage_limit,
-            list_logs,
+            log_page,
+            get_log,
             queue_status,
             dashboard,
             list_model_prices,

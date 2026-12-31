@@ -1251,6 +1251,91 @@ impl Db {
         collect_rows(rows)
     }
 
+    /// Part of the logs for the Logs page, without the prompts and replies.
+    pub fn log_page(&self, filter: LogFilter, requester_user_id: i64, requester_role: &str) -> Result<LogPage, String> {
+        let admin = bool_i64(requester_role == "admin");
+        let search = filter.search.unwrap_or_default();
+        let conn = self.connect()?;
+        let ids: Vec<i64> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT request_logs.id
+                     FROM request_logs
+                     LEFT JOIN users ON users.id = request_logs.user_id
+                     WHERE (?1 = 1 OR request_logs.user_id = ?2)
+                       AND (?5 IS NULL OR COALESCE(users.username, users.display_name) = ?5)
+                       AND (?6 IS NULL OR model = ?6)
+                       AND (?7 IS NULL OR endpoint = ?7)
+                       AND (?8 IS NULL OR (status_code >= 400) = ?8)
+                       AND (?3 = '' OR endpoint LIKE ?4 OR model LIKE ?4 OR api_key_prefix LIKE ?4 OR users.username LIKE ?4 OR users.display_name LIKE ?4 OR input_text LIKE ?4 OR output_text LIKE ?4)
+                     ORDER BY request_logs.id DESC",
+                )
+                .map_err(|err| err.to_string())?;
+            let rows = stmt
+                .query_map(
+                    params![admin, requester_user_id, search, format!("%{search}%"), filter.user, filter.model, filter.endpoint, filter.status.map(|s| s == "error")],
+                    |row| row.get(0),
+                )
+                .map_err(|err| err.to_string())?;
+            collect_rows(rows)?
+        };
+        let mut one = conn
+            .prepare(
+                "SELECT request_logs.id, request_logs.user_id, users.username, users.display_name, api_key_prefix, endpoint, model, '', '', input_tokens, output_tokens, status_code, error_message, request_logs.created_at, request_logs.cached_tokens, request_logs.tokens_per_second
+                 FROM request_logs
+                 LEFT JOIN users ON users.id = request_logs.user_id
+                 WHERE request_logs.id = ?1",
+            )
+            .map_err(|err| err.to_string())?;
+        let logs = ids
+            .iter()
+            .skip(filter.offset)
+            .take(filter.limit.min(500))
+            .map(|id| one.query_row([id], log_from_row))
+            .collect::<Result<_, _>>()
+            .map_err(|err| err.to_string())?;
+        let total = conn
+            .query_row("SELECT COUNT(*) FROM request_logs WHERE ?1 = 1 OR user_id = ?2", params![admin, requester_user_id], |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+        let choices = |column: &str| -> Result<Vec<String>, String> {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT DISTINCT {column} AS choice
+                     FROM request_logs
+                     LEFT JOIN users ON users.id = request_logs.user_id
+                     WHERE (?1 = 1 OR request_logs.user_id = ?2) AND choice != ''
+                     ORDER BY choice COLLATE NOCASE"
+                ))
+                .map_err(|err| err.to_string())?;
+            let rows = stmt.query_map(params![admin, requester_user_id], |row| row.get(0)).map_err(|err| err.to_string())?;
+            collect_rows(rows)
+        };
+        Ok(LogPage {
+            logs,
+            total,
+            matched: ids.len() as i64,
+            users: choices("COALESCE(users.username, users.display_name)")?,
+            models: choices("model")?,
+            endpoints: choices("endpoint")?,
+        })
+    }
+
+    /// One log with its prompt and reply. Users who are not admins only get their own.
+    pub fn get_log(&self, id: i64, requester_user_id: i64, requester_role: &str) -> Result<RequestLogRecord, String> {
+        self.connect()?
+            .query_row(
+                "SELECT request_logs.id, request_logs.user_id, users.username, users.display_name, api_key_prefix, endpoint, model, input_text, output_text, input_tokens, output_tokens, status_code, error_message, request_logs.created_at, request_logs.cached_tokens, request_logs.tokens_per_second
+                 FROM request_logs
+                 LEFT JOIN users ON users.id = request_logs.user_id
+                 WHERE request_logs.id = ?1 AND (?2 = 1 OR request_logs.user_id = ?3)",
+                params![id, bool_i64(requester_role == "admin"), requester_user_id],
+                log_from_row,
+            )
+            .optional()
+            .map_err(|err| err.to_string())?
+            .ok_or_else(|| "Log not found.".into())
+    }
+
     /// Data for the Overview "Usage detail" view: the same rows the dashboard counts, filtered
     /// by user, time, any set of models and a text search over prompt, reply, endpoint, key and user.
     pub fn usage_detail(
@@ -2439,6 +2524,45 @@ mod usage_detail_tests {
             tokens_per_second: tps,
         })
         .unwrap();
+    }
+
+    #[test]
+    fn log_pages_cover_every_record_and_leave_out_the_text() {
+        let dir = std::env::temp_dir().join(generate_secret("llmeter-log-page-test"));
+        let db = Db::new(dir.join("test.db"), dir.join("models"));
+        db.init().unwrap();
+        let user = |name: &str| {
+            db.create_user(CreateUserRequest { username: name.into(), display_name: name.into(), password: "Str0ng!Passw0rd".into(), role: "user".into() }).unwrap().id
+        };
+        let (ann, bob) = (user("ann"), user("bob"));
+        for i in 0..600 {
+            let text = if i == 0 { "needle" } else { "hay" };
+            log(&db, if i < 10 { bob } else { ann }, if i < 5 { "old" } else { "new" }, text, (1, 1), if i == 1 { 500 } else { 200 }, i, None);
+        }
+        let page = |filter: LogFilter| db.log_page(LogFilter { limit: 50, ..filter }, 1, "admin").unwrap();
+
+        let last = page(LogFilter { offset: 550, ..Default::default() });
+        assert_eq!((last.logs.len(), last.total, last.matched), (50, 600, 600));
+        assert_eq!(last.logs[49].created_at, 0);
+        assert!(last.logs.iter().all(|l| l.input_text.is_empty() && l.output_text.is_empty()));
+        assert_eq!((last.models, last.users), (vec!["new".to_string(), "old".into()], vec!["ann".to_string(), "bob".into()]));
+
+        // The oldest records are found from the first page on.
+        let found = page(LogFilter { search: Some("needle".into()), ..Default::default() });
+        assert_eq!((found.logs.len(), found.matched, found.total), (1, 1, 600));
+        assert_eq!(page(LogFilter { status: Some("error".into()), ..Default::default() }).logs[0].created_at, 1);
+        assert_eq!(page(LogFilter { status: Some("ok".into()), model: Some("old".into()), ..Default::default() }).matched, 4);
+        assert_eq!(page(LogFilter { user: Some("bob".into()), endpoint: Some("/v1/chat/completions".into()), ..Default::default() }).matched, 10);
+        assert_eq!(page(LogFilter { endpoint: Some("/other".into()), ..Default::default() }).matched, 0);
+
+        // Users only see their own, also when they ask for someone else's.
+        let own = db.log_page(LogFilter { limit: 50, ..Default::default() }, bob, "user").unwrap();
+        assert_eq!((own.total, own.users), (10, vec!["bob".to_string()]));
+        let id = found.logs[0].id;
+        assert_eq!(db.get_log(id, bob, "user").unwrap().input_text, "needle");
+        assert_eq!(db.get_log(id, 1, "admin").unwrap().output_text, "reply");
+        assert!(db.get_log(id, ann, "user").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

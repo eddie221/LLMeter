@@ -14,13 +14,13 @@ import {
   Textarea,
   TextInput,
 } from '@mantine/core';
+import { useDebouncedValue } from '@mantine/hooks';
 import React, { useState } from 'react';
 
-import type { RequestLogRecord, UserAccount } from '../types';
+import type { LogPage, RequestLogRecord, UserAccount } from '../types';
 import { EmptyState, ErrorCard, Header, NoMatches, TableControls } from '../components/common';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
-import { useTableState } from '../hooks/useTableState';
 import { formatDate } from '../lib/format';
 
 const LOG_MODULE_PALETTE = ['#ffb547', '#5cc8e0', '#c49bff', '#7fd88f', '#ff8a6b', '#f2e05c', '#6f9cff', '#ff7ab8', '#b6e36a', '#4fd1b0'];
@@ -79,17 +79,43 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<RequestLogRecord | null>(null);
   const [visibleColumns, setVisibleColumns] = useState<string[]>(['time', 'userId', 'username', 'endpoint', 'model', 'key', 'tokens', 'cached', 'speed', 'status', 'details']);
-  const { data, error, reload } = useAsyncData<RequestLogRecord[]>(() => invoke('list_logs', { search, requesterUserId: currentUser.id, requesterRole: currentUser.role }), [search, currentUser.id, currentUser.role]);
-  // The text search runs on the server (prompts and outputs are too big to ship); the column filters narrow what it returned.
-  const logsTable = useTableState(data, undefined, {
+  const [debouncedSearch] = useDebouncedValue(search, 300);
+  const [picked, setPicked] = useState<Record<string, string | null>>({});
+  const [shown, setShown] = useState('25');
+  const [page, setPage] = useState(0);
+  const size = Number(shown);
+  const offset = page * size;
+  const requester = { requesterUserId: currentUser.id, requesterRole: currentUser.role };
+  // Search, filters and paging run on the server. Each load brings two pages, so Next shows at once.
+  const { data, error, reload } = useAsyncData<LogPage & { offset: number }>(
+    async () => ({ ...await invoke<LogPage>('log_page', { filter: { ...picked, search: debouncedSearch, offset, limit: size * 2 }, ...requester }), offset }),
+    [debouncedSearch, picked, offset, size, currentUser.id, currentUser.role],
+  );
+  const detail = useAsyncData<RequestLogRecord>(() => invoke('get_log', { id: selected?.id, ...requester }), [selected?.id], selected !== null);
+  const detailText = detail.data?.id === selected?.id ? detail.data : null;
+  // Until a page that was not loaded ahead arrives (Previous), the rows shown so far stay.
+  const start = data && offset === data.offset + size ? size : 0;
+  const visibleLogs = data?.logs.slice(start, start + size) ?? [];
+  const filtersActive = Object.values(picked).some(value => value != null);
+  const filter = (key: string, label: string, allLabel: string, options: { value: string; label: string }[]) => ({ key, label, allLabel, options, value: picked[key] ?? null });
+  const choices = (values?: string[]) => (values ?? []).map(value => ({ value, label: value }));
+  const controls = {
+    shown,
+    onShownChange: (value: string) => { setShown(value); setPage(0); },
+    page,
+    totalPages: Math.max(1, Math.ceil((data?.matched ?? 0) / size)),
+    onPageChange: setPage,
     filters: [
-      { key: 'user', label: 'User', value: (log) => log.username ?? log.display_name ?? null, allLabel: 'All users' },
-      { key: 'model', label: 'Model', value: (log) => log.model, allLabel: 'All models' },
-      { key: 'endpoint', label: 'Endpoint', value: (log) => log.endpoint, allLabel: 'All endpoints' },
-      { key: 'status', label: 'Status', value: (log) => (log.status_code < 400 ? 'ok' : 'error'), options: [{ value: 'ok', label: 'OK' }, { value: 'error', label: 'Errors' }] },
+      filter('user', 'User', 'All users', choices(data?.users)),
+      filter('model', 'Model', 'All models', choices(data?.models)),
+      filter('endpoint', 'Endpoint', 'All endpoints', choices(data?.endpoints)),
+      filter('status', 'Status', 'All', [{ value: 'ok', label: 'OK' }, { value: 'error', label: 'Errors' }]),
     ],
-  });
-  const visibleLogs = logsTable.rows;
+    onFilterChange: (key: string, value: string | null) => { setPicked(current => ({ ...current, [key]: value })); setPage(0); },
+    onClearFilters: filtersActive ? () => { setPicked({}); setPage(0); } : undefined,
+    total: data?.total ?? 0,
+    matched: data?.matched ?? 0,
+  };
   const hasColumn = (key: string) => visibleColumns.includes(key);
   const logColumnOptions = [
     { value: 'time', label: 'Time' },
@@ -109,7 +135,7 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
     <Header title="Logs" subtitle="Search prompts, outputs, token counts, and API key prefixes." onRefresh={reload} />
     {error ? <ErrorCard message={error} /> : null}
     <Group align="end">
-      <TextInput label="Search" placeholder="Prompt, output, model or key prefix" leftSection={<i className="bi bi-search" aria-hidden="true" />} value={search} onChange={(e) => { setSearch(e.currentTarget.value); logsTable.controls.onPageChange(0); }} className="grow" />
+      <TextInput label="Search" placeholder="Prompt, output, model or key prefix" leftSection={<i className="bi bi-search" aria-hidden="true" />} value={search} onChange={(e) => { setSearch(e.currentTarget.value); setPage(0); }} className="grow" />
       <Menu closeOnItemClick={false} position="bottom-end" withinPortal>
         <Menu.Target>
           <Button variant="default" leftSection={<i className="bi bi-layout-three-columns" aria-hidden="true" />}>Columns {visibleColumns.length < logColumnOptions.length ? `(${visibleColumns.length}/${logColumnOptions.length})` : ''}</Button>
@@ -125,7 +151,7 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
       </Menu>
     </Group>
     <Group justify="end">
-      <TableControls {...logsTable.controls} />
+      <TableControls {...controls} />
     </Group>
     <Card withBorder>
       <Table.ScrollContainer minWidth={isPhone ? 0 : 1120} type="native" className="logTableScroll">
@@ -158,8 +184,8 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
           </Table.Tr>)}</Table.Tbody>
         </Table>
 	      </Table.ScrollContainer>
-	      {logsTable.noMatches ? <NoMatches search="" filtered /> : null}
-	      {logsTable.total === 0 ? <EmptyState title="No logs found" description={search.trim() ? 'Try a different search term, or clear the search box to see all logs.' : 'Requests and desktop chat executions will appear here after clients call the API or users chat with a model.'} compact /> : null}
+	      {data && data.total > 0 && data.matched === 0 ? <NoMatches search={debouncedSearch} filtered={filtersActive} /> : null}
+	      {data?.total === 0 ? <EmptyState title="No logs found" description="Requests and desktop chat executions will appear here after clients call the API or users chat with a model." compact /> : null}
 	    </Card>
     <Modal opened={selected !== null} onClose={() => setSelected(null)} title="Request details" size="xl" centered>
       {selected ? <Stack>
@@ -175,8 +201,11 @@ export function LogsPage({ currentUser }: { currentUser: UserAccount }) {
           <Card withBorder><Text size="xs" c="dimmed" tt="uppercase" fw={800}>Cached prompt tokens</Text><Text>{selected.cached_tokens != null ? selected.cached_tokens.toLocaleString() : '-'}</Text></Card>
           <Card withBorder><Text size="xs" c="dimmed" tt="uppercase" fw={800}>Tokens/s</Text><Text>{selected.tokens_per_second != null ? selected.tokens_per_second.toFixed(1) : '—'}</Text></Card>
         </SimpleGrid>
-        <PromptBlock key={`in-${selected.id}`} label="Input" text={selected.input_text} />
-        <PromptBlock key={`out-${selected.id}`} label="Output" text={selected.output_text} />
+        {detail.error ? <ErrorCard message={detail.error} /> : null}
+        {detailText ? <>
+          <PromptBlock key={`in-${selected.id}`} label="Input" text={detailText.input_text} />
+          <PromptBlock key={`out-${selected.id}`} label="Output" text={detailText.output_text} />
+        </> : detail.error ? null : <Text c="dimmed" size="sm">Loading input and output…</Text>}
         {selected.error_message ? <ErrorCard message={selected.error_message} /> : null}
       </Stack> : null}
     </Modal>
