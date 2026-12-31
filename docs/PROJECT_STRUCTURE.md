@@ -38,6 +38,7 @@ src/
 ├── assets/model-logos/     # Model family logos (from Lobe Icons, see NOTICE)
 ├── components/
 │   ├── common.tsx          # Shared UI components (ErrorCard, etc.)
+│   ├── Markdown.tsx        # Markdown of chat replies and skills (react-markdown); treats the text as untrusted
 │   └── FitRadar.tsx        # Model fit radar, memory bar and fit card (Import Model)
 ├── hooks/
 │   ├── useAsyncData.ts     # Generic async data-loading hook
