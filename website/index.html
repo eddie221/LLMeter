@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLMeter：會計量的本機 LLM 伺服器</title>
+<meta name="description" content="LLMeter 在你的電腦上執行 GGUF 與 MLX 模型，提供 OpenAI 與 Anthropic 相容的 API，並記下每位使用者、每把 API key 用了多少 token。">
+<meta name="theme-color" content="#111316">
+<link rel="icon" href="img/icon.png">
+<link rel="stylesheet" href="style.css">
+<script src="script.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">跳到主要內容</a>
+
+<header class="top">
+  <a class="brand" href="#main" aria-label="LLMeter，回到頁首">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 12l5-4"/></svg>
+    LLMeter
+  </a>
+  <nav aria-label="頁面章節">
+    <a href="#connect">接上工具</a>
+    <a href="#usage">用量</a>
+    <a href="#share">多人共用</a>
+    <a href="#models">模型</a>
+    <a href="#start">開始使用</a>
+  </nav>
+  <a class="mini" href="#receipt" hidden><span>本頁已讀</span> <b data-total>0</b> <span>tokens</span></a>
+</header>
+
+<main id="main">
+  <section class="hero" data-meter="開頭">
+    <div class="wrap">
+      <h1>本機模型用了多少 token，<br>看錶就知道。</h1>
+      <div class="lede">
+        <p>LLMeter 是一個桌面 App。它在你的電腦上執行 GGUF 與 MLX 模型，提供 OpenAI 與 Anthropic 相容的 API，並記下每位使用者、每把 API key 的用量。</p>
+        <p class="actions"><a class="btn" href="#start">安裝 LLMeter</a> <a class="link" href="https://github.com/eddie221/LLMeter">在 GitHub 看原始碼</a></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap instrument" aria-label="本頁的 token 計量錶" hidden>
+    <div class="dial">
+      <p class="caption">這個錶正在計量你讀過的這一頁</p>
+      <div class="odo" role="img" aria-label="0 tokens"></div>
+      <dl class="readouts">
+        <div><dt>輸入</dt><dd class="in" data-in>0</dd></div>
+        <div><dt>輸出</dt><dd class="out" data-out>0</dd></div>
+      </dl>
+    </div>
+    <form class="try">
+      <label for="prompt">輸入一段話，看錶怎麼動</label>
+      <textarea id="prompt" rows="3" maxlength="2000">為什麼要在自己的電腦上跑模型？</textarea>
+      <div class="tryRow">
+        <button class="btn" type="submit">送出</button>
+        <span class="count"><b data-draft>0</b> tokens 尚未送出</span>
+      </div>
+      <p class="reply" aria-live="polite"></p>
+      <p class="fine">示範：回覆是預先寫好的，內容不會離開這一頁。計量方式是每 4 個字元算 1 個 token，與 LLMeter 在模型沒有回報數量時的估算相同。</p>
+    </form>
+  </section>
+
+  <section id="connect" class="wrap" data-meter="接上工具">
+    <div class="intro">
+      <h2>換一個網址，現有的工具就接上了</h2>
+      <p>Claude Code、OpenAI SDK 或任何相容的程式都連到同一個位址。LLMeter 依模型名稱把請求交給對的引擎，串流、工具呼叫與圖片都照常運作。</p>
+    </div>
+
+    <div class="flow">
+      <ul class="node clients" aria-label="用戶端">
+        <li>Claude Code <code>/v1/messages</code></li>
+        <li>OpenAI SDK <code>/v1/chat/completions</code></li>
+        <li>向量搜尋 <code>/v1/embeddings</code></li>
+        <li>瀏覽器與手機 <span>內建網頁介面</span></li>
+      </ul>
+      <div class="wire" aria-hidden="true"></div>
+      <div class="node hub">
+        <strong>LLMeter</strong>
+        <span>驗證 API key</span><span>檢查上限</span><span>排隊</span><span>計量</span>
+      </div>
+      <div class="wire" aria-hidden="true"></div>
+      <ul class="node engines" aria-label="模型引擎">
+        <li>llama-server <span>GGUF 模型</span></li>
+        <li>oMLX <span>MLX 模型，Apple Silicon</span></li>
+      </ul>
+    </div>
+
+    <div class="tabs">
+      <div role="tablist" aria-label="連線範例" hidden>
+        <button role="tab" id="t1" aria-controls="p1" aria-selected="true">Claude Code</button>
+        <button role="tab" id="t2" aria-controls="p2" aria-selected="false" tabindex="-1">Python</button>
+        <button role="tab" id="t3" aria-controls="p3" aria-selected="false" tabindex="-1">curl</button>
+      </div>
+<pre id="p1" role="tabpanel" aria-labelledby="t1" tabindex="0"><code>export ANTHROPIC_BASE_URL=http://localhost:1234
+export ANTHROPIC_AUTH_TOKEN=<i>你的 API key</i>
+export ANTHROPIC_MODEL=<i>已載入的模型名稱</i>
+export ANTHROPIC_DEFAULT_HAIKU_MODEL=<i>已載入的模型名稱</i>
+claude</code></pre>
+<pre id="p2" role="tabpanel" aria-labelledby="t2" tabindex="0"><code>from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:1234/v1", api_key="<i>你的 API key</i>")
+reply = client.chat.completions.create(
+    model="<i>已載入的模型名稱</i>",
+    messages=[{"role": "user", "content": "你好"}],
+)</code></pre>
+<pre id="p3" role="tabpanel" aria-labelledby="t3" tabindex="0"><code>curl http://localhost:1234/v1/chat/completions \
+  -H "Authorization: Bearer <i>你的 API key</i>" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "<i>已載入的模型名稱</i>", "messages": [{"role": "user", "content": "你好"}]}'</code></pre>
+    </div>
+  </section>
+
+  <section id="usage" data-meter="用量">
+    <div class="wrap">
+      <div class="intro">
+        <h2>誰、用哪個模型、用了多少</h2>
+        <p>Overview 把總量、輸入與輸出、各模型的占比放在同一頁。選一個人、一個模型或一段時間，整頁跟著換算。</p>
+      </div>
+    </div>
+    <figure class="wide">
+      <img src="img/overview.webp" srcset="img/overview-1360.webp 1360w, img/overview.webp 2720w" sizes="(min-width: 1360px) 1280px, 94vw" width="2720" height="1800" alt="Overview 頁面：七天的總 token 里程錶、已載入的模型，以及三個用量占比環圖">
+      <figcaption>畫面中的人名與數字都是示範資料。</figcaption>
+    </figure>
+    <div class="wrap notes">
+      <div><h3>換算成費用</h3><p>為每個模型填上每百萬 token 的輸入與輸出價格，同一頁就能從 token 切換成美元。沒有定價的模型會另外列出，不會當成 0 元。</p></div>
+      <div><h3>設定上限</h3><p>依費用或 token 限制每天與每月用量，也能限制每分鐘的請求數。可以套用到所有人、單一使用者或單一 API key。</p></div>
+      <div><h3>查到每一筆</h3><p>Logs 保留每次請求的提示、回覆、思考內容與工具呼叫，可以搜尋和篩選。用量明細能匯出成 CSV。</p></div>
+    </div>
+  </section>
+
+  <section id="share" class="wrap split" data-meter="多人共用">
+    <div class="intro">
+      <h2>一台電腦，大家一起用</h2>
+      <p>每個人有自己的帳號和 API key。開放其他電腦連線後，同事用瀏覽器就能聊天、看自己的用量，不必安裝 App。</p>
+      <ul class="plain">
+        <li><b>看得到順位。</b>模型忙的時候請求依序排隊，Queue 頁顯示自己排第幾個。一般使用者只看得到自己的請求。</li>
+        <li><b>連線有加密。</b>其他電腦只能用 HTTPS 連進來，憑證由 LLMeter 產生，附各系統的安裝步驟。</li>
+        <li><b>密碼忘了有救。</b>用一次性的救援碼，或請管理員發臨時密碼，都不需要電子郵件。</li>
+        <li><b>資料可以搬。</b>帳號、用量、紀錄、設定和聊天能備份成一個檔案，再還原到另一台電腦。</li>
+      </ul>
+    </div>
+    <div class="shots">
+      <img class="queue" loading="lazy" src="img/queue.webp" width="1760" height="1251" alt="Queue 頁面：執行中和等待中的請求，標出順位、模型與使用者">
+      <img class="phone" loading="lazy" src="img/phone.webp" width="780" height="1688" alt="手機瀏覽器上的 Overview 頁面">
+    </div>
+  </section>
+
+  <section id="models" class="wrap" data-meter="模型">
+    <div class="intro">
+      <h2>下載前就知道跑不跑得動</h2>
+      <p>在 App 裡瀏覽 Hugging Face，LLMeter 會比對模型結構和這台電腦的記憶體與頻寬，標出跑得順、勉強或跑不動，並建議合適的版本。</p>
+    </div>
+    <dl class="spec">
+      <div><dt>下載</dt><dd>一次加入多個模型，依序下載。分割檔與視覺投影檔會一起帶下來。</dd></div>
+      <div><dt>執行環境</dt><dd>啟動時檢查 llama-server 與 MLX 環境，缺少的自動安裝。</dd></div>
+      <div><dt>Context</dt><dd>載入時顯示記憶體放得下的長度。對話太長時，可以讓模型先摘要較舊的訊息再繼續。</dd></div>
+      <div><dt>思考程度</dt><dd>從模型的聊天範本讀出它真正支援的等級，只列出能選的。</dd></div>
+      <div><dt>速度</dt><dd>批次處理同時到達的請求，並支援 KV cache 重用、flash attention 與草稿模型。</dd></div>
+      <div><dt>省記憶體</dt><dd>壓縮 KV cache、閒置時自動卸載，或把部分 GGUF 權重留在系統記憶體。</dd></div>
+      <div><dt>看圖</dt><dd>帶有視覺投影檔的 GGUF，以及保留視覺權重的 MLX 模型都能讀圖片，聊天和 API 都適用。</dd></div>
+    </dl>
+  </section>
+
+  <section id="chat" class="wrap split flip" data-meter="聊天">
+    <div class="intro">
+      <h2>內建聊天，每則回覆都附讀數</h2>
+      <p>速度、token 數、總時間和第一個字出現的時間，都寫在回覆下方。</p>
+      <p>對話可以分資料夾，也能附上圖片和文字檔。把常用的指示寫成 <code>SKILL.md</code>，需要時在對話裡打開。</p>
+    </div>
+    <div class="shots">
+      <img loading="lazy" src="img/chat.webp" width="1660" height="1800" alt="聊天頁面：一則包含程式碼與表格的回覆，下方列出速度與 token 數">
+    </div>
+  </section>
+
+  <section id="start" class="wrap" data-meter="開始使用">
+    <div class="intro">
+      <h2>從原始碼開始</h2>
+      <p>支援 macOS（Apple Silicon）、Windows 與 Linux。需要先裝好 <a href="https://rustup.rs/">Rust</a>、<a href="https://nodejs.org/">Node.js</a> 20.19 以上，以及 <a href="https://tauri.app/start/prerequisites/">Tauri 的系統需求</a>。</p>
+    </div>
+    <ol class="steps">
+      <li><h3>取得並建置</h3>
+<pre tabindex="0"><code>git clone https://github.com/eddie221/LLMeter.git
+cd LLMeter
+npm install
+npm run tauri build</code></pre></li>
+      <li><h3>建立管理員，載入模型</h3><p>第一次開啟時設定管理員帳號。接著在 Server &amp; models 下載或匯入模型，按 Load model，再開啟伺服器讓其他程式連線。</p></li>
+      <li><h3>建立 API key，接上工具</h3><p>在 Users &amp; keys 建立 key。完整的 key 只顯示一次，複製後貼到<a href="#connect">上面的範例</a>。</p></li>
+    </ol>
+    <p class="after">沒有螢幕的主機也能用：<code>llmeter server start</code> 在背景啟動伺服器，帳號、API key、模型、上限和備份也都有對應的指令。</p>
+  </section>
+
+  <section id="receipt" class="wrap" hidden>
+    <div class="intro">
+      <h2>這一頁的用量</h2>
+      <p>LLMeter 對每次請求做的事，就像這張表對你剛才的閱讀做的事。</p>
+    </div>
+    <table>
+      <thead><tr><th scope="col">項目</th><th scope="col"><span class="sr">占比</span></th><th scope="col">Tokens</th></tr></thead>
+      <tbody></tbody>
+      <tfoot><tr><th scope="row" colspan="2">合計</th><td data-total>0</td></tr></tfoot>
+    </table>
+  </section>
+</main>
+
+<footer class="wrap">
+  <p>LLMeter 以 <a href="https://github.com/eddie221/LLMeter/blob/main/LICENSE">Apache License 2.0</a> 授權。它下載的第三方程式各有自己的授權，見 <a href="https://github.com/eddie221/LLMeter/blob/main/NOTICE">NOTICE</a>。</p>
+  <p><a href="https://github.com/eddie221/LLMeter">GitHub</a></p>
+</footer>
+</body>
+</html>
