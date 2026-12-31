@@ -1847,6 +1847,8 @@ mod tests {
     use super::*;
     use crate::types::SetupAdminRequest;
 
+    // Linux cuts process names to 15 characters, less than this test program's. Only Windows uses the check.
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn only_a_process_of_this_program_counts() {
         assert!(runs_this_program(std::process::id()));
