@@ -31,6 +31,7 @@
   <label for="version">LLMeter 版本</label>
   <!-- Newest first; the first one is the default. -->
   <select id="version" autocomplete="off">
+    <option>0.2.2</option>
     <option>0.2.1</option>
     <option>0.2.0</option>
   </select>
@@ -41,7 +42,7 @@
 
 <main class="doc" data-latest="最新" data-copy="複製" data-copied="已複製" data-found="找到 {n} 個段落" data-none="找不到。換個短一點的詞試試。">
   <h1>LLMeter 使用說明</h1>
-  <p>LLMeter 在你自己的電腦上執行語言模型，透過 API 提供使用，並記下誰用了多少。本頁說明的是 <span data-version>0.2.1</span> 版。0.2.0 之前的版本沒有說明文件，如果你還在用，請改裝<a href="https://github.com/eddie221/LLMeter/releases/latest">最新版本</a>。App 介面是英文，所以按鈕和頁面名稱保留原文。</p>
+  <p>LLMeter 在你自己的電腦上執行語言模型，透過 API 提供使用，並記下誰用了多少。本頁說明的是 <span data-version>0.2.2</span> 版。0.2.0 之前的版本沒有說明文件，如果你還在用，請改裝<a href="https://github.com/eddie221/LLMeter/releases/latest">最新版本</a>。App 介面是英文，所以按鈕和頁面名稱保留原文。</p>
 
   <section id="install" data-group="開始">
     <h2>安裝</h2>
@@ -260,7 +261,7 @@ print(reply.choices[0].message.content)</code></pre>
         <tr><td><code>401</code></td><td>沒有 API key，或 key 不對。</td></tr>
         <tr><td><code>403</code></td><td>其他電腦用了 <code>http://</code>。請改用 <code>https://</code>。</td></tr>
         <tr><td><code>429</code></td><td>達到用量上限，或等待這個模型的請求太多。</td></tr>
-        <tr><td><code>503</code></td><td>API 伺服器沒有開啟，或請求排隊太久。</td></tr>
+        <tr><td><code>503</code></td><td><span data-from="0.2.2">請求排隊太久。</span><span data-until="0.2.1">API 伺服器沒有開啟，或請求排隊太久。</span></td></tr>
       </tbody>
     </table>
   </section>
@@ -270,7 +271,7 @@ print(reply.choices[0].message.content)</code></pre>
     <p>一開始只有這台電腦能連到伺服器。要讓其他裝置連線：</p>
     <ol>
       <li>打開 <b>Server &amp; models → Server → Settings</b>，把 <b>Host</b> 設成 <code>0.0.0.0</code>，打開 <b>Allow non-localhost bind</b>，然後儲存。</li>
-      <li>重新啟動 LLMeter 並開啟 API 伺服器。如果防火牆詢問，請允許 LLMeter 使用私人網路。</li>
+      <li><span data-from="0.2.2">開啟 API 伺服器。如果原本已經開著，請先關閉再開啟。</span><span data-until="0.2.1">重新啟動 LLMeter 並開啟 API 伺服器。</span>如果防火牆詢問，請允許 LLMeter 使用私人網路。</li>
       <li>在另一台裝置打開 <code>https://&lt;這台電腦的 IP 位址&gt;:1234</code>。</li>
     </ol>
     <p>其他電腦一定要用 <code>https://</code>。這台電腦可以繼續用 <code>http://localhost:1234</code>。</p>
@@ -348,8 +349,8 @@ print(reply.choices[0].message.content)</code></pre>
     <table>
       <thead><tr><th scope="col">設定</th><th scope="col">預設值</th><th scope="col">何時生效</th></tr></thead>
       <tbody>
-        <tr><td>Host, Port</td><td><code>127.0.0.1</code>, <code>1234</code></td><td>重新啟動 LLMeter 後</td></tr>
-        <tr><td>Allow non-localhost bind</td><td>關閉</td><td>重新啟動 LLMeter 後</td></tr>
+        <tr><td>Host, Port</td><td><code>127.0.0.1</code>, <code>1234</code></td><td><span data-from="0.2.2">API 伺服器啟動時</span><span data-until="0.2.1">重新啟動 LLMeter 後</span></td></tr>
+        <tr><td>Allow non-localhost bind</td><td>關閉</td><td><span data-from="0.2.2">API 伺服器啟動時</span><span data-until="0.2.1">重新啟動 LLMeter 後</span></td></tr>
         <tr><td>Require API key</td><td>開啟</td><td>立即</td></tr>
         <tr><td>Concurrent requests per model</td><td>1</td><td>載入模型時</td></tr>
         <tr><td>Max waiting requests per model</td><td>32</td><td>立即</td></tr>
@@ -389,8 +390,16 @@ llmeter model list</code></pre>
 llmeter model load --name <i>model-name</i> --ctx 32768
 llmeter server status
 llmeter server stop</code></pre>
-    <p>伺服器會在背景執行，資料和 App 共用。兩者使用同一個連接埠，所以一次只開一個。執行第一個指令前，先在 App 或同一台電腦的瀏覽器建立管理員帳號。</p>
-    <p data-from="0.2.1">在 Windows，<code>server stop</code> 會立刻結束伺服器和模型，進行中的回覆會中斷。如果伺服器是由桌面 App 執行的，App 也會一起關閉。</p>
+    <p data-from="0.2.2">伺服器會在背景執行，資料和 App 共用，結束 App 後仍會繼續執行。執行第一個指令前，先在 App 建立管理員帳號。</p>
+    <p data-until="0.2.1">伺服器會在背景執行，資料和 App 共用。兩者使用同一個連接埠，所以一次只開一個。執行第一個指令前，先在 App 或同一台電腦的瀏覽器建立管理員帳號。</p>
+    <p data-from="0.2.2">伺服器執行時也可以打開 App。同時只會有一個伺服器，App 和命令列都能控制它：</p>
+    <ul data-from="0.2.2">
+      <li>用 <code>server start</code> 啟動的伺服器執行時，App 的載入模型、對話、佇列、執行紀錄和下載都會使用它。原本在 App 載入的模型，會在回覆結束後移到伺服器。</li>
+      <li>App 裡的開關和 <code>server stop</code> 都能停止它，模型也會一起結束。進行中的回覆會中斷；Chat 會保留已收到的文字，並標示 Interrupted。</li>
+      <li>在 App 開啟的伺服器，會在結束 App 時停止。<code>server stop</code> 也能關閉它，App 會繼續開著，模型也保持載入。如果要讓伺服器在結束 App 後繼續執行，請先在 App 關閉它，再執行 <code>server start</code>。</li>
+      <li>更新 LLMeter 後，請停止伺服器再重新啟動：版本不同時，App 只能停止它。</li>
+    </ul>
+    <p data-from="0.2.1" data-until="0.2.1">在 Windows，<code>server stop</code> 會立刻結束伺服器和模型，進行中的回覆會中斷。如果伺服器是由桌面 App 執行的，App 也會一起關閉。</p>
     <p data-until="0.2.0">在 Windows，這個版本的 <code>server stop</code> 和 <code>server status</code> 不能用。請在工作管理員結束 <code>llmeter.exe</code> 和 <code>llama-server.exe</code>。LLMeter 也不會發現已經有伺服器在執行，所以不要重複啟動，執行 <code>backup restore</code> 前也要先結束它。</p>
     <p>要讓其他電腦連線，用這個指令啟動：</p>
 <pre tabindex="0"><code>llmeter server start --host 0.0.0.0 --allow-remote</code></pre>
@@ -411,7 +420,7 @@ llmeter server stop</code></pre>
         <tr><td><code>queue list</code>, <code>usage show</code>, <code>log list</code></td><td>目前的請求、總計和最近的請求</td></tr>
         <tr><td><code>settings show | set</code></td><td>伺服器設定</td></tr>
         <tr><td><code>skill list | show | add | update | delete</code></td><td>Skills</td></tr>
-        <tr><td><code>backup create | list | restore</code></td><td>備份。還原前請先結束 LLMeter。</td></tr>
+        <tr><td><code>backup create | list | restore</code></td><td>備份。<span data-from="0.2.2">還原前請先結束 App 並停止伺服器。</span><span data-until="0.2.1">還原前請先結束 LLMeter。</span></td></tr>
       </tbody>
     </table>
     <p><code>llmeter --help</code> 會列出所有選項，詳細說明在<a href="https://github.com/eddie221/LLMeter/blob/main/docs/CLI_MANUAL.md">英文的 CLI 手冊</a>。</p>
