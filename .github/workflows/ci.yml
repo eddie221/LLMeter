@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [main, master]
+    # Not part of the app. A push here must not cancel a build that is running.
+    paths-ignore: ['website/**', 'docs/**']
   pull_request:
     branches: [main, master]
 
@@ -147,10 +149,21 @@ jobs:
           script: |
             const version = '${{ steps.version.outputs.version }}';
             const sha     = context.sha.slice(0, 7);
+            // A draft has no tag yet, so a tag means that this version is already published.
+            const { data: tags } = await github.rest.git.listMatchingRefs({
+              owner: context.repo.owner,
+              repo:  context.repo.repo,
+              ref:   `tags/v${version}-`,
+            });
+            if (tags.length) {
+              core.notice(`v${version} is already published. Raise the version to build a new release.`);
+              return;
+            }
             const { data } = await github.rest.repos.createRelease({
               owner: context.repo.owner,
               repo:  context.repo.repo,
               tag_name:   `v${version}-${sha}`,
+              target_commitish: context.sha,
               name:       `LLMeter v${version}`,
               body:       `Draft release built from ${context.sha}`,
               draft:      true,
@@ -162,7 +175,7 @@ jobs:
     name: Tauri release — ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     needs: create-release
-    if: github.event_name == 'push'
+    if: needs.create-release.outputs.release_id
     permissions:
       contents: write
     strategy:
