@@ -1107,21 +1107,30 @@
 .chatMarkdown {
   display: grid;
   gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
   white-space: normal;
 }
 
 .chatMarkdown p,
 .chatMarkdown ul,
+.chatMarkdown ol,
+.chatMarkdown blockquote,
 .chatMarkdown pre,
 .chatMarkdown h1,
 .chatMarkdown h2,
-.chatMarkdown h3 {
+.chatMarkdown h3,
+.chatMarkdown h4,
+.chatMarkdown h5,
+.chatMarkdown h6 {
   margin: 0;
 }
 
 .chatMarkdown h1,
 .chatMarkdown h2,
-.chatMarkdown h3 {
+.chatMarkdown h3,
+.chatMarkdown h4,
+.chatMarkdown h5,
+.chatMarkdown h6 {
   color: var(--text);
   font-weight: 900;
   line-height: 1.25;
@@ -1129,10 +1138,19 @@
 
 .chatMarkdown h1 { font-size: 19px; }
 .chatMarkdown h2 { font-size: 17px; }
-.chatMarkdown h3 { font-size: 15px; }
+.chatMarkdown h3,
+.chatMarkdown h4,
+.chatMarkdown h5,
+.chatMarkdown h6 { font-size: 15px; }
 
-.chatMarkdown ul {
-  padding-left: 18px;
+.chatMarkdown ul,
+.chatMarkdown ol {
+  padding-left: 24px;
+}
+
+.chatMarkdown .contains-task-list {
+  list-style: none;
+  padding-left: 4px;
 }
 
 .chatMarkdown li + li {
@@ -1166,6 +1184,52 @@
 
 .chatMarkdown a {
   color: var(--blue-soft);
+}
+
+.chatMarkdown blockquote {
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+  padding-left: 12px;
+}
+
+.chatMarkdown hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 4px 0;
+  width: 100%;
+}
+
+.chatMarkdownTable {
+  overflow-x: auto;
+}
+
+.chatMarkdown table {
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.chatMarkdown th,
+.chatMarkdown td {
+  border: 1px solid var(--line);
+  min-width: 80px;
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.chatMarkdown th {
+  background: var(--panel-2);
+  font-weight: 700;
+}
+
+/* The heading remark-gfm adds above footnotes, for screen readers only. */
+.chatMarkdown .sr-only {
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  width: 1px;
 }
 
 /* ── Narrow screens: list and conversation alternate ── */

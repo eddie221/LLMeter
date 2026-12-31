@@ -12,6 +12,7 @@
 
 ## Unreleased
 
+- **Chat replies show full Markdown**, also while they stream: tables, numbered and nested lists, task lists, quotes, all heading levels, strikethrough, footnotes, and code inside bold text. Bold next to Chinese punctuation works too. HTML in a reply is shown as text and never runs; only `<br>` makes a line break. Images in a reply are shown as links, so that opening a chat does not contact other servers. Skill instructions on the Skills page use the same display.
 - **Tool calls of Claude Code and other agents are more reliable.**
   - `POST /v1/messages`: a reply cut off at its token limit now reports `max_tokens`, and a tool call whose arguments were not finished is left out. It used to be sent with empty input, which the client could run. The model is now told when a tool failed (`is_error`). Images, from tools or attached by the user, reach GGUF models with a vision projector; other models get a note that an image was left out.
   - `POST /v1/chat/completions`: the `developer` role is accepted and joins the system message, `stop` may be a single string, and `parallel_tool_calls` is passed on to the model runtime.

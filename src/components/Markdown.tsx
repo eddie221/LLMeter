@@ -1,90 +1,67 @@
-import React from 'react';
+import React, { memo, useId } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
+import remarkCjkFriendly from 'remark-cjk-friendly';
+import remarkGfm from 'remark-gfm';
 
-export function parseInlineMarkdown(text: string): React.ReactNode[] {
-  const parts: React.ReactNode[] = [];
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g;
-  let lastIndex = 0;
-  for (const match of text.matchAll(pattern)) {
-    if (match.index > lastIndex) parts.push(text.slice(lastIndex, match.index));
-    const token = match[0];
-    if (token.startsWith('`')) parts.push(<code key={parts.length}>{token.slice(1, -1)}</code>);
-    else if (token.startsWith('**')) parts.push(<strong key={parts.length}>{token.slice(2, -2)}</strong>);
-    else if (token.startsWith('*')) parts.push(<em key={parts.length}>{token.slice(1, -1)}</em>);
-    else {
-      const link = token.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
-      parts.push(link ? <a key={parts.length} href={link[2]} target="_blank" rel="noreferrer">{link[1]}</a> : token);
-    }
-    lastIndex = match.index + token.length;
-  }
-  if (lastIndex < text.length) parts.push(text.slice(lastIndex));
-  return parts;
+type HastNode = {
+  type: string;
+  tagName?: string;
+  value?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+};
+
+const text = (value: string): HastNode => ({ type: 'text', value });
+
+// Replies are untrusted: raw HTML stays visible as text and only <br> works. Images become links,
+// because loading one would tell its server that this chat was opened.
+function rehypeUntrusted() {
+  const walk = (parent: HastNode, inLink: boolean) => {
+    parent.children = parent.children?.flatMap((node): HastNode[] => {
+      if (node.type === 'raw') {
+        const parts = (node.value ?? '').split(/<br\s*\/?>/i)
+          .flatMap((part, index) => index ? [{ type: 'element', tagName: 'br', properties: {}, children: [] }, text(part)] : [text(part)]);
+        return parent.type === 'root' ? [{ type: 'element', tagName: 'p', properties: {}, children: parts }] : parts;
+      }
+      if (node.tagName === 'img') {
+        const src = String(node.properties?.src ?? '');
+        const label = [text(String(node.properties?.alt || src))];
+        return inLink || !src ? label : [{ type: 'element', tagName: 'a', properties: { href: src }, children: label }];
+      }
+      walk(node, inLink || node.tagName === 'a');
+      return [node];
+    });
+  };
+  return (tree: unknown) => walk(tree as HastNode, false);
 }
+
+const components: Components = {
+  // react-markdown empties unsafe addresses (javascript:); footnote links stay on the page.
+  a: ({ node, ...props }) => {
+    if (!props.href) return <span>{props.children}</span>;
+    return props.href.startsWith('#') ? <a {...props} /> : <a {...props} target="_blank" rel="noreferrer" />;
+  },
+  table: ({ node, ...props }) => <div className="chatMarkdownTable"><table {...props} /></div>,
+};
 
 function displayChatContent(content: string) {
   return content.replace(/data:[^\s;]+\/[^\s;]+;base64,[A-Za-z0-9+/=]+/g, '[base64 attachment data hidden in chat view]');
 }
 
-export function MarkdownView({ content }: { content: string }) {
-  const clean = displayChatContent(content);
-  const lines = clean.split('\n');
-  const blocks: React.ReactNode[] = [];
-  let paragraph: string[] = [];
-  let list: string[] = [];
-  let code: string[] | undefined;
-  const flushParagraph = () => {
-    if (paragraph.length) {
-      blocks.push(<p key={blocks.length}>{parseInlineMarkdown(paragraph.join(' '))}</p>);
-      paragraph = [];
-    }
-  };
-  const flushList = () => {
-    if (list.length) {
-      blocks.push(<ul key={blocks.length}>{list.map((item, index) => <li key={index}>{parseInlineMarkdown(item)}</li>)}</ul>);
-      list = [];
-    }
-  };
-  lines.forEach(line => {
-    if (line.trim().startsWith('```')) {
-      if (code !== undefined) {
-        blocks.push(<pre key={blocks.length}><code>{code.join('\n')}</code></pre>);
-        code = undefined;
-      } else {
-        flushParagraph();
-        flushList();
-        code = [];
-      }
-      return;
-    }
-    if (code !== undefined) {
-      code.push(line);
-      return;
-    }
-    const heading = line.match(/^(#{1,3})\s+(.+)$/);
-    if (heading) {
-      flushParagraph();
-      flushList();
-      const level = heading[1].length;
-      if (level === 1) blocks.push(<h1 key={blocks.length}>{parseInlineMarkdown(heading[2])}</h1>);
-      else if (level === 2) blocks.push(<h2 key={blocks.length}>{parseInlineMarkdown(heading[2])}</h2>);
-      else blocks.push(<h3 key={blocks.length}>{parseInlineMarkdown(heading[2])}</h3>);
-      return;
-    }
-    const bullet = line.match(/^\s*[-*]\s+(.+)$/);
-    if (bullet) {
-      flushParagraph();
-      list.push(bullet[1]);
-      return;
-    }
-    if (!line.trim()) {
-      flushParagraph();
-      flushList();
-      return;
-    }
-    flushList();
-    paragraph.push(line.trim());
-  });
-  if (code !== undefined) blocks.push(<pre key={blocks.length}><code>{code.join('\n')}</code></pre>);
-  flushParagraph();
-  flushList();
-  return <div className="chatMarkdown">{blocks}</div>;
-}
+// memo: while a reply streams, the earlier messages are not parsed again.
+export const MarkdownView = memo(function MarkdownView({ content }: { content: string }) {
+  const id = useId();
+  return (
+    <div className="chatMarkdown">
+      <ReactMarkdown
+        // singleTilde off: "10~20" is a range, not strikethrough.
+        remarkPlugins={[[remarkGfm, { singleTilde: false }], remarkCjkFriendly]}
+        remarkRehypeOptions={{ clobberPrefix: `${id}-` }}
+        rehypePlugins={[rehypeUntrusted]}
+        components={components}
+      >
+        {displayChatContent(content)}
+      </ReactMarkdown>
+    </div>
+  );
+});
