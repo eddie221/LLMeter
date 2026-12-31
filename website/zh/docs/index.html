@@ -31,6 +31,7 @@
   <label for="version">LLMeter 版本</label>
   <!-- Newest first; the first one is the default. -->
   <select id="version" autocomplete="off">
+    <option>0.2.1</option>
     <option>0.2.0</option>
   </select>
   <label for="find">搜尋這一頁</label>
@@ -40,7 +41,7 @@
 
 <main class="doc" data-latest="最新" data-copy="複製" data-copied="已複製" data-found="找到 {n} 個段落" data-none="找不到。換個短一點的詞試試。">
   <h1>LLMeter 使用說明</h1>
-  <p>LLMeter 在你自己的電腦上執行語言模型，透過 API 提供使用，並記下誰用了多少。本頁說明的是 <span data-version>0.2.0</span> 版。0.2.0 之前的版本沒有說明文件，如果你還在用，請改裝<a href="https://github.com/eddie221/LLMeter/releases/latest">最新版本</a>。App 介面是英文，所以按鈕和頁面名稱保留原文。</p>
+  <p>LLMeter 在你自己的電腦上執行語言模型，透過 API 提供使用，並記下誰用了多少。本頁說明的是 <span data-version>0.2.1</span> 版。0.2.0 之前的版本沒有說明文件，如果你還在用，請改裝<a href="https://github.com/eddie221/LLMeter/releases/latest">最新版本</a>。App 介面是英文，所以按鈕和頁面名稱保留原文。</p>
 
   <section id="install" data-group="開始">
     <h2>安裝</h2>
@@ -389,7 +390,8 @@ llmeter model load --name <i>model-name</i> --ctx 32768
 llmeter server status
 llmeter server stop</code></pre>
     <p>伺服器會在背景執行，資料和 App 共用。兩者使用同一個連接埠，所以一次只開一個。執行第一個指令前，先在 App 或同一台電腦的瀏覽器建立管理員帳號。</p>
-    <p>在 Windows，這個版本的 <code>server stop</code> 和 <code>server status</code> 不能用。請在工作管理員結束 <code>llmeter.exe</code> 和 <code>llama-server.exe</code>。LLMeter 也不會發現已經有伺服器在執行，所以不要重複啟動，執行 <code>backup restore</code> 前也要先結束它。</p>
+    <p data-from="0.2.1">在 Windows，<code>server stop</code> 會立刻結束伺服器和模型，進行中的回覆會中斷。如果伺服器是由桌面 App 執行的，App 也會一起關閉。</p>
+    <p data-until="0.2.0">在 Windows，這個版本的 <code>server stop</code> 和 <code>server status</code> 不能用。請在工作管理員結束 <code>llmeter.exe</code> 和 <code>llama-server.exe</code>。LLMeter 也不會發現已經有伺服器在執行，所以不要重複啟動，執行 <code>backup restore</code> 前也要先結束它。</p>
     <p>要讓其他電腦連線，用這個指令啟動：</p>
 <pre tabindex="0"><code>llmeter server start --host 0.0.0.0 --allow-remote</code></pre>
 
