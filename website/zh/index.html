@@ -37,7 +37,7 @@
       <h1>本機模型用了多少 token，<br>看錶就知道。</h1>
       <div class="lede">
         <p>LLMeter 是一個桌面 App。它在你的電腦上執行 GGUF 與 MLX 模型，提供 OpenAI 與 Anthropic 相容的 API，並記下每位使用者、每把 API key 的用量。</p>
-        <p class="actions"><a class="btn" href="#start">安裝 LLMeter</a> <a class="link" href="https://github.com/eddie221/LLMeter">在 GitHub 看原始碼</a></p>
+        <p class="actions"><a class="btn" href="#start">下載 LLMeter</a> <a class="link" href="https://github.com/eddie221/LLMeter">在 GitHub 看原始碼</a></p>
       </div>
     </div>
   </section>
@@ -178,15 +178,26 @@ reply = client.chat.completions.create(
 
   <section id="start" class="wrap" data-meter="開始使用">
     <div class="intro">
-      <h2>從原始碼開始</h2>
-      <p>支援 macOS（Apple Silicon）、Windows 與 Linux。需要先裝好 <a href="https://rustup.rs/">Rust</a>、<a href="https://nodejs.org/">Node.js</a> 20.19 以上，以及 <a href="https://tauri.app/start/prerequisites/">Tauri 的系統需求</a>。</p>
+      <h2>下載 LLMeter</h2>
+      <p>Release 頁面有各系統的安裝檔，選擇符合你電腦的那一個。</p>
+      <p class="actions"><a class="btn" href="https://github.com/eddie221/LLMeter/releases/latest">前往最新版本</a></p>
     </div>
+    <dl class="spec">
+      <div><dt>macOS</dt><dd><code>.dmg</code>，適用 Apple Silicon。沒有 Intel Mac 的版本。</dd></div>
+      <div><dt>Windows</dt><dd><code>.exe</code> 或 <code>.msi</code>，64 位元。</dd></div>
+      <div><dt>Linux</dt><dd><code>.AppImage</code>、<code>.deb</code> 或 <code>.rpm</code>，64 位元 x86。</dd></div>
+    </dl>
     <ol class="steps">
-      <li><h3>取得並建置</h3>
+      <li><h3>安裝並開啟</h3>
+        <p>Mac 版沒有經過 Apple 公證，所以 macOS 可能會說它已損毀，不讓你打開。把它移到「應用程式」後，在終端機執行一次下面的指令，移除 macOS 加在下載檔案上的標記：</p>
+<pre tabindex="0"><code>xattr -cr /Applications/LLMeter.app</code></pre>
+        <p>Windows 安裝檔也沒有簽章，Windows 可能會先顯示警告。</p>
+        <details><summary>改從原始碼建置</summary>
+        <p>需要先裝好 <a href="https://rustup.rs/">Rust</a>、<a href="https://nodejs.org/">Node.js</a> 20.19 以上，以及 <a href="https://tauri.app/start/prerequisites/">Tauri 的系統需求</a>。</p>
 <pre tabindex="0"><code>git clone https://github.com/eddie221/LLMeter.git
 cd LLMeter
 npm install
-npm run tauri build</code></pre></li>
+npm run tauri build</code></pre></details></li>
       <li><h3>建立管理員，載入模型</h3><p>第一次開啟時設定管理員帳號。接著在 Server &amp; models 下載或匯入模型，按 Load model，再開啟伺服器讓其他程式連線。</p></li>
       <li><h3>建立 API key，接上工具</h3><p>在 Users &amp; keys 建立 key。完整的 key 只顯示一次，複製後貼到<a href="#connect">上面的範例</a>。</p></li>
     </ol>
