@@ -1,16 +1,6 @@
 # Changelog
 
-## 0.1.0
-
-- Added Tauri + React + TypeScript scaffold.
-- Added Mantine UI shell with Dashboard, Models, Server, Logs, Admin, Profile, and Settings pages.
-- Added SQLite persistence and first-run migrations.
-- Added user, role, API key, model, settings, and request log data flows.
-- Added OpenAI-compatible `GET /v1/models` and non-streaming `POST /v1/chat/completions` endpoints.
-- Added process-based `llama.cpp` adapter configuration.
-- Added commercial-use dependency license gates for Node and Rust.
-
-## Unreleased
+## 0.2.0 (2026-12-31)
 
 - **Chat replies show full Markdown**, also while they stream: tables, numbered and nested lists, task lists, quotes, all heading levels, strikethrough, footnotes, and code inside bold text. Bold next to Chinese punctuation works too. HTML in a reply is shown as text and never runs; only `<br>` makes a line break. Images in a reply are shown as links, so that opening a chat does not contact other servers. Skill instructions on the Skills page use the same display.
 - **The Logs page opens at once.** It used to load the newest 500 requests with their full prompts and replies, hundreds of megabytes with coding agents, and froze the app meanwhile. It now loads two pages of rows at a time, and a prompt and reply only when its Details are opened. Search, filters and Previous / Next now cover every request, not only the newest 500. New routes: `GET /web/logs/page` and `GET /web/logs/detail`.
@@ -111,3 +101,13 @@
 - Changed the UI to meet WCAG 2.2 AA and Apple HIG basics: text contrast of at least 4.5:1, no text smaller than 12px, a visible keyboard focus ring, the system Reduce Motion setting honored, accessible names on icon-only buttons and sidebar items, and 24px minimum click targets.
 - Changed password storage to Argon2id; existing SHA-256 password hashes are upgraded automatically at the next sign-in.
 - Added per-model queue limits (Settings → Runtime): a full queue answers 429 and a request that waits too long answers 503.
+
+## 0.1.0
+
+- Added Tauri + React + TypeScript scaffold.
+- Added Mantine UI shell with Dashboard, Models, Server, Logs, Admin, Profile, and Settings pages.
+- Added SQLite persistence and first-run migrations.
+- Added user, role, API key, model, settings, and request log data flows.
+- Added OpenAI-compatible `GET /v1/models` and non-streaming `POST /v1/chat/completions` endpoints.
+- Added process-based `llama.cpp` adapter configuration.
+- Added commercial-use dependency license gates for Node and Rust.
