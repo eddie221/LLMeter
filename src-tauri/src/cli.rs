@@ -1741,7 +1741,7 @@ fn print_help() {
     println!("    --no-mmproj                  Leave out the vision projector");
     println!("  model downloads              Show the download queue");
     println!("  model cancel-download --id <id>  Stop a download, or take it out of the queue");
-    println!("  model delete --id <id>       Remove a model record");
+    println!("  model delete --id <id>       Delete a model and the files LLMeter stored for it");
     println!("  model load                   Load a model into the running server");
     println!("    --name <n>                   Model name (use instead of --id)");
     println!("    --id   <id>                  Model ID");

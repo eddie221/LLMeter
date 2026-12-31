@@ -165,7 +165,7 @@ const CLI_GROUPS: CliGroup[] = [
       },
       {
         syntax: 'llmeter model delete',
-        description: 'Remove a model record (does not delete the file on disk).',
+        description: 'Delete a model and the files LLMeter downloaded or copied for it, including its cache. Files you imported from another folder stay. This cannot be undone.',
         options: [
           { flag: '--id <id>', description: 'ID of the model to delete', required: true },
         ],
