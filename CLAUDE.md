@@ -21,7 +21,7 @@ python3 -m unittest discover -s src-tauri/python -p 'test_*.py'   # MLX venv boo
 npm run license:check        # license allowlist: Node deps + cargo-deny (deny.toml)
 ```
 
-Rust unit tests live in `#[cfg(test)]` modules at the bottom of the file they test (most files in `src-tauri/src/` have one). CI (`.github/workflows/ci.yml`, Linux/macOS/Windows) runs `npx tsc --noEmit`, `npm run build`, `cargo build`, `cargo test`, and CLI smoke tests (`--help` and a bad-credentials rejection); pushes to main also build a draft Tauri release.
+Rust unit tests live in `#[cfg(test)]` modules at the bottom of the file they test (most files in `src-tauri/src/` have one). CI (`.github/workflows/ci.yml`, Linux/macOS/Windows) runs `npx tsc --noEmit`, `npm run build`, `cargo build`, `cargo test`, and CLI smoke tests (`--help` and a bad-credentials rejection); pushes to main also build a draft Tauri release, unless the version in `tauri.conf.json` is already published (has a `v<version>-*` tag). Pushes that only touch `website/` or `docs/` do not run CI.
 
 `docs/` holds ARCHITECTURE, PROJECT_STRUCTURE, SPEC, CLI, CLI_MANUAL, TEST_PLAN, TODO and CHANGELOG. Update them when you change what they describe.
 
