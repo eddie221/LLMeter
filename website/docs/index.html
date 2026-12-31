@@ -35,6 +35,7 @@
   <label for="version">LLMeter version</label>
   <!-- Newest first; the first one is the default. -->
   <select id="version" autocomplete="off">
+    <option>0.2.2</option>
     <option>0.2.1</option>
     <option>0.2.0</option>
   </select>
@@ -45,7 +46,7 @@
 
 <main class="doc" data-latest="latest" data-copy="Copy" data-copied="Copied" data-found="{n} sections found" data-none="Nothing found. Try a shorter word.">
   <h1>LLMeter documentation</h1>
-  <p>LLMeter runs language models on your own computer, serves them through an API, and records who uses how much. This page describes version <span data-version>0.2.1</span>. Versions before 0.2.0 have no manual; if you have one of those, install the <a href="https://github.com/eddie221/LLMeter/releases/latest">latest release</a>.</p>
+  <p>LLMeter runs language models on your own computer, serves them through an API, and records who uses how much. This page describes version <span data-version>0.2.2</span>. Versions before 0.2.0 have no manual; if you have one of those, install the <a href="https://github.com/eddie221/LLMeter/releases/latest">latest release</a>.</p>
 
   <section id="install" data-group="Start">
     <h2>Install</h2>
@@ -264,7 +265,7 @@ print(reply.choices[0].message.content)</code></pre>
         <tr><td><code>401</code></td><td>The API key is missing or wrong.</td></tr>
         <tr><td><code>403</code></td><td>Another computer used <code>http://</code>. Use <code>https://</code>.</td></tr>
         <tr><td><code>429</code></td><td>A usage limit is reached, or too many requests are waiting for the model.</td></tr>
-        <tr><td><code>503</code></td><td>The API server is off, or the request waited too long in the queue.</td></tr>
+        <tr><td><code>503</code></td><td><span data-from="0.2.2">The request waited too long in the queue.</span><span data-until="0.2.1">The API server is off, or the request waited too long in the queue.</span></td></tr>
       </tbody>
     </table>
   </section>
@@ -274,7 +275,7 @@ print(reply.choices[0].message.content)</code></pre>
     <p>At first only this computer can reach the server. To let others in:</p>
     <ol>
       <li>Open <b>Server &amp; models → Server → Settings</b>. Set <b>Host</b> to <code>0.0.0.0</code>, turn on <b>Allow non-localhost bind</b> and save.</li>
-      <li>Restart LLMeter and turn the API server on. If the firewall asks, allow LLMeter on your private network.</li>
+      <li><span data-from="0.2.2">Turn the API server on. If it was on already, turn it off first.</span><span data-until="0.2.1">Restart LLMeter and turn the API server on.</span> If the firewall asks, allow LLMeter on your private network.</li>
       <li>On the other device, open <code>https://&lt;this computer's IP address&gt;:1234</code>.</li>
     </ol>
     <p>Other computers have to use <code>https://</code>. This computer can keep using <code>http://localhost:1234</code>.</p>
@@ -352,8 +353,8 @@ print(reply.choices[0].message.content)</code></pre>
     <table>
       <thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">Takes effect</th></tr></thead>
       <tbody>
-        <tr><td>Host, Port</td><td><code>127.0.0.1</code>, <code>1234</code></td><td>After restarting LLMeter</td></tr>
-        <tr><td>Allow non-localhost bind</td><td>Off</td><td>After restarting LLMeter</td></tr>
+        <tr><td>Host, Port</td><td><code>127.0.0.1</code>, <code>1234</code></td><td><span data-from="0.2.2">When the API server starts</span><span data-until="0.2.1">After restarting LLMeter</span></td></tr>
+        <tr><td>Allow non-localhost bind</td><td>Off</td><td><span data-from="0.2.2">When the API server starts</span><span data-until="0.2.1">After restarting LLMeter</span></td></tr>
         <tr><td>Require API key</td><td>On</td><td>At once</td></tr>
         <tr><td>Concurrent requests per model</td><td>1</td><td>When a model loads</td></tr>
         <tr><td>Max waiting requests per model</td><td>32</td><td>At once</td></tr>
@@ -393,8 +394,16 @@ llmeter model list</code></pre>
 llmeter model load --name <i>model-name</i> --ctx 32768
 llmeter server status
 llmeter server stop</code></pre>
-    <p>The server runs in the background with the same data as the app. Use one or the other: both listen on the same port. Create the admin account in the app, or in a browser on the same computer, before the first command.</p>
-    <p data-from="0.2.1">On Windows, <code>server stop</code> ends the server and its models at once, so replies in progress are cut off. If the desktop app runs the server, the app closes too.</p>
+    <p data-from="0.2.2">The server runs in the background with the same data as the app, and keeps running when you quit the app. Create the admin account in the app before the first command.</p>
+    <p data-until="0.2.1">The server runs in the background with the same data as the app. Use one or the other: both listen on the same port. Create the admin account in the app, or in a browser on the same computer, before the first command.</p>
+    <p data-from="0.2.2">You can open the app meanwhile. Only one server runs at a time, and the app and the command line both control it:</p>
+    <ul data-from="0.2.2">
+      <li>While a server from <code>server start</code> runs, the app uses it for loading models, Chat, the queue, runtime logs and downloads. Models that were loaded in the app move to it once their replies are finished.</li>
+      <li>The switch in the app and <code>server stop</code> both stop it, along with its models. Replies in progress are cut off; Chat keeps the text that arrived and marks it Interrupted.</li>
+      <li>A server turned on in the app ends when you quit the app. <code>server stop</code> turns it off too, and leaves the app open with its models loaded. For a server that outlives the app, turn it off there and run <code>server start</code>.</li>
+      <li>After an update, stop the server and start it again: the app can only stop a server of another version.</li>
+    </ul>
+    <p data-from="0.2.1" data-until="0.2.1">On Windows, <code>server stop</code> ends the server and its models at once, so replies in progress are cut off. If the desktop app runs the server, the app closes too.</p>
     <p data-until="0.2.0">On Windows, <code>server stop</code> and <code>server status</code> do not work in this version. End <code>llmeter.exe</code> and <code>llama-server.exe</code> in Task Manager instead. LLMeter also does not notice a server that is already running: do not start a second one, and end the first one before <code>backup restore</code>.</p>
     <p>To let other computers in, start it with:</p>
 <pre tabindex="0"><code>llmeter server start --host 0.0.0.0 --allow-remote</code></pre>
@@ -415,7 +424,7 @@ llmeter server stop</code></pre>
         <tr><td><code>queue list</code>, <code>usage show</code>, <code>log list</code></td><td>Requests now, totals, and the latest requests</td></tr>
         <tr><td><code>settings show | set</code></td><td>Server settings</td></tr>
         <tr><td><code>skill list | show | add | update | delete</code></td><td>Skills</td></tr>
-        <tr><td><code>backup create | list | restore</code></td><td>Backups. Quit LLMeter before you restore.</td></tr>
+        <tr><td><code>backup create | list | restore</code></td><td>Backups. <span data-from="0.2.2">Quit the app and stop the server before you restore.</span><span data-until="0.2.1">Quit LLMeter before you restore.</span></td></tr>
       </tbody>
     </table>
     <p><code>llmeter --help</code> lists all options. The <a href="https://github.com/eddie221/LLMeter/blob/main/docs/CLI_MANUAL.md">CLI manual</a> explains them.</p>
