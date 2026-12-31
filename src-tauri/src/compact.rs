@@ -21,7 +21,7 @@ pub const MIN_PERCENT: u32 = 30;
 pub const MAX_PERCENT: u32 = 90;
 const MAX_SUMMARIES: usize = 32;
 /// Until a model has answered once, assume the estimate is a little low.
-const DEFAULT_SCALE: f64 = 1.1;
+const DEFAULT_RATES: Rates = Rates { scale: 1.1, image: 1000.0 };
 
 const INSTRUCTION: &str = "The conversation is about to exceed the context window, so its older part will be replaced by your summary. \
 Write that summary now, in the language of the conversation. Keep everything needed to continue: the user's goals and explicit instructions, \
@@ -60,14 +60,46 @@ struct Summary {
     text: String,
 }
 
+/// What a request holds: its unscaled text tokens and its images.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Estimate {
+    text: f64,
+    images: usize,
+}
+
+impl std::iter::Sum for Estimate {
+    fn sum<I: Iterator<Item = Self>>(parts: I) -> Self {
+        parts.fold(Self::default(), |a, b| Self { text: a.text + b.text, images: a.images + b.images })
+    }
+}
+
+/// Real prompt tokens per estimated text token and per image, learned from answered requests.
+/// Separate, because an image takes from a hundred to thousands of tokens.
+#[derive(Debug, Clone, Copy)]
+struct Rates {
+    scale: f64,
+    image: f64,
+}
+
+impl Default for Rates {
+    fn default() -> Self {
+        DEFAULT_RATES
+    }
+}
+
+impl Rates {
+    fn tokens(&self, estimate: Estimate) -> f64 {
+        estimate.text * self.scale + estimate.images as f64 * self.image
+    }
+}
+
 #[derive(Default)]
 struct ModelState {
-    /// Real prompt tokens per estimated token, learned from the last answered request.
-    scale: Option<f64>,
+    rates: Rates,
     summaries: VecDeque<Summary>,
 }
 
-/// Summaries and token scales of the loaded models, by runtime name.
+/// Summaries and token rates of the loaded models, by runtime name.
 #[derive(Clone, Default)]
 pub struct Compactor {
     models: Arc<Mutex<HashMap<String, ModelState>>>,
@@ -78,16 +110,23 @@ impl Compactor {
         self.models.lock().unwrap().remove(model);
     }
 
-    fn scale(&self, model: &str) -> Option<f64> {
-        self.models.lock().unwrap().get(model).and_then(|m| m.scale)
+    fn rates(&self, model: &str) -> Rates {
+        self.models.lock().unwrap().get(model).map_or(DEFAULT_RATES, |m| m.rates)
     }
 
-    /// Learn how many real tokens the estimate stands for from an answered request.
-    pub fn learn(&self, model: &str, estimate: f64, prompt_tokens: i64) {
-        // Short prompts are mostly chat template and would skew it.
-        if estimate >= 200.0 && prompt_tokens > 0 {
-            let scale = (prompt_tokens as f64 / estimate).clamp(0.25, 4.0);
-            self.models.lock().unwrap().entry(model.to_string()).or_default().scale = Some(scale);
+    /// Learn from an answered request how many real tokens the estimate stands for.
+    pub fn learn(&self, model: &str, estimate: Estimate, prompt_tokens: i64) {
+        if prompt_tokens <= 0 {
+            return;
+        }
+        let real = prompt_tokens as f64;
+        let mut models = self.models.lock().unwrap();
+        let rates = &mut models.entry(model.to_string()).or_default().rates;
+        if estimate.images > 0 {
+            rates.image = ((real - estimate.text * rates.scale) / estimate.images as f64).clamp(50.0, 10_000.0);
+        } else if estimate.text >= 200.0 {
+            // Short prompts are mostly chat template and would skew it.
+            rates.scale = (real / estimate.text).clamp(0.25, 4.0);
         }
     }
 
@@ -120,19 +159,19 @@ fn text_tokens(text: &str) -> f64 {
     ascii as f64 / 4.0 + other as f64 * 0.8
 }
 
-fn message_tokens(message: &ChatMessage) -> f64 {
+fn message_estimate(message: &ChatMessage) -> Estimate {
     let images = match &message.content {
         ChatMessageContent::Parts(parts) => parts.iter().filter(|p| p.kind == "image_url").count(),
         _ => 0,
     };
     let calls = message.tool_calls.as_ref().map_or(0.0, |c| text_tokens(&serde_json::to_string(c).unwrap_or_default()));
-    4.0 + text_tokens(&message.content.to_log_text()) + calls + images as f64 * 1000.0
+    Estimate { text: 4.0 + text_tokens(&message.content.to_log_text()) + calls, images }
 }
 
-/// Unscaled token estimate of a whole request, tools included.
-pub fn estimate(request: &ChatCompletionRequest) -> f64 {
+/// Estimate of a whole request, tools included.
+pub fn estimate(request: &ChatCompletionRequest) -> Estimate {
     let tools = request.tools.as_ref().map_or(0.0, |t| text_tokens(&serde_json::to_string(t).unwrap_or_default()));
-    tools + request.messages.iter().map(message_tokens).sum::<f64>()
+    request.messages.iter().map(message_estimate).chain([Estimate { text: tools, images: 0 }]).sum()
 }
 
 /// `result[n]` is the hash of the first `n` messages.
@@ -172,14 +211,14 @@ fn with_summary(system: &[ChatMessage], summary: &str, rest: &[ChatMessage]) -> 
     messages
 }
 
-/// Where the kept messages start: as many of the last ones as fit in `budget` estimated
+/// Where the kept messages start: as many of the last ones as fit in `budget`
 /// tokens, at least one, and never a tool result apart from the call it answers.
 /// 0 means there is nothing older to compact.
-fn split_point(messages: &[ChatMessage], budget: f64) -> usize {
+fn split_point(messages: &[ChatMessage], budget: f64, rates: Rates) -> usize {
     let mut start = messages.len();
     let mut used = 0.0;
     while start > 0 {
-        used += message_tokens(&messages[start - 1]);
+        used += rates.tokens(message_estimate(&messages[start - 1]));
         if used > budget {
             break;
         }
@@ -221,7 +260,7 @@ pub async fn fit_request(
 ) -> Result<ChatCompletionRequest, String> {
     let model = request.model.clone();
     let compactor = &runtime.compactor;
-    let scale = compactor.scale(&model).unwrap_or(DEFAULT_SCALE);
+    let rates = compactor.rates(&model);
     if let Some(threshold) = policy.threshold() {
         let original = std::mem::take(&mut request.messages);
         let head = original.iter().take_while(|m| m.role == "system").count();
@@ -233,18 +272,18 @@ pub async fn fit_request(
             Some((count, text)) => with_summary(system, text, &talk[*count..]),
             None => original.clone(),
         };
-        let before = estimate(&request) * scale;
+        let before = rates.tokens(estimate(&request));
         if before >= threshold {
             // Keep about a quarter of the window, less when compacting starts early.
-            let keep = (policy.window as f64 * 0.25).min(threshold / 2.0) / scale;
-            let cut = covered + split_point(&talk[covered..], keep);
+            let keep = (policy.window as f64 * 0.25).min(threshold / 2.0);
+            let cut = covered + split_point(&talk[covered..], keep, rates);
             if cut > covered {
                 runtime.push_log(format!("[{model}] Compacting: about {before:.0} of {} context tokens in use", policy.window)).await;
-                match summarize(db, runtime, endpoint, &request, system, known.as_ref().map(|(_, t)| t.as_str()), &talk[covered..cut], policy, scale, owner).await {
+                match summarize(db, runtime, endpoint, &request, system, known.as_ref().map(|(_, t)| t.as_str()), &talk[covered..cut], policy, rates, owner).await {
                     Ok(text) => {
                         request.messages = with_summary(system, &text, &talk[cut..]);
                         compactor.remember(&model, Summary { user_id: owner.user_id, count: cut, hash: hashes[cut], text });
-                        runtime.push_log(format!("[{model}] Compacted {cut} earlier messages; now about {:.0} tokens", estimate(&request) * scale)).await;
+                        runtime.push_log(format!("[{model}] Compacted {cut} earlier messages; now about {:.0} tokens", rates.tokens(estimate(&request)))).await;
                     }
                     Err(err) => runtime.push_log(format!("[{model}] Compacting failed, sending the conversation as it is: {err}")).await,
                 }
@@ -264,11 +303,11 @@ async fn summarize(
     previous: Option<&str>,
     older: &[ChatMessage],
     policy: ContextPolicy,
-    scale: f64,
+    rates: Rates,
     owner: &TaskOwner,
 ) -> Result<String, String> {
     let max_tokens = (policy.window / 16).clamp(256, 4096);
-    let room = (policy.window.saturating_sub(max_tokens) as f64) * 0.95 / scale;
+    let room = (policy.window.saturating_sub(max_tokens) as f64) * 0.95;
     let mut ask = current.clone();
     ask.max_tokens = Some(max_tokens);
     ask.stop = None;
@@ -278,7 +317,7 @@ async fn summarize(
     // The whole conversation as it is, tools too, continues what the engine has in its KV
     // cache, so only the new messages and the instruction have to be read.
     ask.messages = summary_messages(current.messages.clone());
-    if estimate(&ask) <= room {
+    if rates.tokens(estimate(&ask)) <= room {
         match ask_model(db, runtime, endpoint, &ask, older.len(), owner).await {
             Ok(text) => return Ok(text),
             Err(err) => runtime.push_log(format!("[{}] Summary attempt failed ({err}); trying with the older messages only", ask.model)).await,
@@ -295,7 +334,7 @@ async fn summarize(
             Some(text) => with_summary(system, text, part),
             None => system.iter().chain(part).cloned().collect(),
         });
-        if estimate(&ask) <= room {
+        if rates.tokens(estimate(&ask)) <= room {
             break;
         }
         from = (from + 1..older.len()).find(|&i| older[i].role != "tool").ok_or("a single message is larger than the context window")?;
@@ -351,6 +390,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const ONE: Rates = Rates { scale: 1.0, image: 1000.0 };
+
     fn message(role: &str, text: &str) -> ChatMessage {
         ChatMessage::new(role, ChatMessageContent::text(text))
     }
@@ -360,12 +401,12 @@ mod tests {
         let long = "x".repeat(400);
         let talk = [message("user", &long), message("assistant", &long), message("tool", &long), message("tool", &long), message("assistant", "ok"), message("user", "next")];
         // The budget would start at a tool result: move on to the next turn.
-        assert_eq!(split_point(&talk, 220.0), 4);
-        assert_eq!(split_point(&talk, 1.0), 5);
-        assert_eq!(split_point(&talk, 1e9), 0);
+        assert_eq!(split_point(&talk, 220.0, ONE), 4);
+        assert_eq!(split_point(&talk, 1.0, ONE), 5);
+        assert_eq!(split_point(&talk, 1e9, ONE), 0);
         // Ending in tool results: go back to the call.
-        assert_eq!(split_point(&talk[..4], 1.0), 1);
-        assert_eq!(split_point(&talk[..1], 1.0), 0);
+        assert_eq!(split_point(&talk[..4], 1.0, ONE), 1);
+        assert_eq!(split_point(&talk[..1], 1.0, ONE), 0);
     }
 
     #[test]
@@ -400,12 +441,12 @@ mod tests {
     #[test]
     fn estimate_learns_from_real_token_counts() {
         let c = Compactor::default();
-        c.learn("m", 1000.0, 1500);
-        assert_eq!(c.scale("m"), Some(1.5));
-        c.learn("m", 10.0, 500);
-        assert_eq!(c.scale("m"), Some(1.5));
+        c.learn("m", Estimate { text: 1000.0, images: 0 }, 1500);
+        assert_eq!(c.rates("m").scale, 1.5);
+        c.learn("m", Estimate { text: 10.0, images: 0 }, 500);
+        assert_eq!(c.rates("m").scale, 1.5);
         let image = serde_json::from_value::<ChatMessage>(json!({"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]})).unwrap();
-        assert!(message_tokens(&image) > 1000.0);
+        assert!(ONE.tokens(message_estimate(&image)) > 1000.0);
         assert!(text_tokens("中文字") > text_tokens("abc"));
     }
 
@@ -413,5 +454,14 @@ mod tests {
     fn percent_limits() {
         assert!(validate_percent(None).is_ok() && validate_percent(Some(80)).is_ok());
         assert!(validate_percent(Some(0)).is_err() && validate_percent(Some(100)).is_err());
+    }
+
+    #[test]
+    fn images_do_not_skew_the_estimate_of_text() {
+        let c = Compactor::default();
+        c.learn("m", Estimate { text: 1000.0, images: 0 }, 900);
+        // A small picture: 250 tokens, not the 1000 assumed before.
+        c.learn("m", Estimate { text: 100.0, images: 1 }, 340);
+        assert_eq!(c.rates("m").tokens(Estimate { text: 1000.0, images: 2 }).round(), 1400.0);
     }
 }

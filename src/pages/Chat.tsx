@@ -822,10 +822,11 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
     const requestHistory = normalizeChatRequestMessages([
       ...messages.map(msg => ({
         role: msg.role,
-        // Reconstruct attachment context for LLM history (no image data, just metadata)
-        content: msg.attachments?.length
-          ? [msg.content, attachmentContext(msg.attachments)].filter(Boolean).join('\n\n')
-          : msg.content,
+        // Earlier images go along every time, because models remember nothing between requests.
+        // A text-only model would refuse them, so it only gets their names.
+        content: !msg.attachments?.length ? msg.content
+          : visionCapable ? chatPromptContent(msg.content, msg.attachments)
+            : [msg.content, attachmentContext(msg.attachments)].filter(Boolean).join('\n\n'),
       })),
       { role: 'user', content: chatPromptContent(input, attachmentsAtSend) },
     ]);

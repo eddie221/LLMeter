@@ -465,6 +465,9 @@ pub struct ChatGroupRecord {
 pub struct ChatMessageRecord {
     pub role: String,
     pub content: String,
+    /// Files the user attached, as the Chat page wrote them (`ChatMsgAttachment`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<serde_json::Value>,
     pub timestamp: Option<i64>,
     /// Reply stats shown under an assistant message (model, tokens, speed, timing, stop
     /// reason). Kept as opaque JSON so the frontend can add fields without a Rust change.
@@ -745,4 +748,17 @@ pub struct SpeedSample {
     pub size_bytes: i64,
     pub median_tokens_per_second: f64,
     pub samples: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_chat_messages_keep_their_attachments() {
+        let sent = serde_json::json!({ "role": "user", "content": "hi", "timestamp": 1,
+            "attachments": [{ "name": "a.png", "mime": "image/png", "size": 4, "kind": "image", "content": "data:image/png;base64,AAAA" }] });
+        let saved: ChatMessageRecord = serde_json::from_value(sent.clone()).unwrap();
+        assert_eq!(serde_json::to_value(saved).unwrap(), sent);
+    }
 }
