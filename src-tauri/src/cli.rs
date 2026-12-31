@@ -1,6 +1,7 @@
 use crate::db::{Db, SOURCE_CLI};
 use crate::model_runtime::ModelRuntime;
 use crate::server::ServerManager;
+use crate::server_link;
 use crate::types::{
     CreateUserRequest, LimitValues, LoginRequest, ModelLoadSettings, ModelRecord, SaveSettingsRequest, SetModelPriceRequest,
     SetUsageLimitRequest, UpdateUserRequest, UserAccount, ANONYMOUS_USER, DEFAULT_MAX_QUEUE_LENGTH, DEFAULT_QUEUE_TIMEOUT_SECS, EVERY_USER,
@@ -27,13 +28,6 @@ fn default_db_path() -> PathBuf {
     return home.join("AppData/Roaming/com.local.llmeter/llmeter.sqlite");
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     return home.join(".local/share/com.local.llmeter/llmeter.sqlite");
-}
-
-fn pid_file_path(db_path: &Path) -> PathBuf {
-    db_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("llmeter-daemon.pid")
 }
 
 // ── arg parser ────────────────────────────────────────────────────────────────
@@ -176,21 +170,6 @@ fn authenticate(db: &Db, args: &Args) -> Result<UserAccount, String> {
 
 // ── process helpers (for server start/stop/status) ────────────────────────────
 
-fn read_pid(pid_path: &Path) -> Option<u32> {
-    std::fs::read_to_string(pid_path)
-        .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-}
-
-/// Removes the PID file only if it names this process: the app must not delete the file of a
-/// server that was started from the command line, or `server stop` can no longer find it.
-pub(crate) fn remove_own_pid_file(db_path: &Path) {
-    let pid_path = pid_file_path(db_path);
-    if read_pid(&pid_path) == Some(std::process::id()) {
-        let _ = std::fs::remove_file(&pid_path);
-    }
-}
-
 pub(crate) fn process_running(pid: u32) -> bool {
     if cfg!(windows) {
         return runs_this_program(pid);
@@ -233,14 +212,22 @@ where
     result
 }
 
+/// Where the running server listens. The settings may have changed since it started.
+fn server_url(db: &Db) -> Result<String, String> {
+    match server_link::running(db.data_dir()).and_then(|server| server.info) {
+        Some(info) => Ok(info.url),
+        None => Ok(format!("http://127.0.0.1:{}", db.get_settings()?.port)),
+    }
+}
+
 /// Calls the running server as `user`: a POST with a body, else a GET.
 fn call_server(db: &Db, user: &UserAccount, path: &str, body: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
-    let port = db.get_settings()?.port;
+    let server = server_url(db)?;
     let mut answer = serde_json::Value::Null;
     with_temp_key(db, user, |secret| {
         answer = make_runtime()?.block_on(async {
             let client = reqwest::Client::new();
-            let url = format!("http://127.0.0.1:{port}{path}");
+            let url = format!("{server}{path}");
             let request = match &body {
                 Some(body) => client.post(url).json(body),
                 None => client.get(url),
@@ -360,7 +347,7 @@ async fn daemon_main(db_path: PathBuf) -> Result<(), String> {
     // Lifetime auto-eject and cache TTL apply to the headless server too.
     runtime.start_auto_eject_loop();
 
-    server
+    let status = server
         .ensure_service(db.clone(), runtime.clone(), session_store_dir)
         .await
         .inspect_err(|err| tracing::error!("cannot start the server: {err}"))?;
@@ -368,16 +355,18 @@ async fn daemon_main(db_path: PathBuf) -> Result<(), String> {
     crate::start_environment_check(db, runtime.clone());
 
     // Tells `server start` that the server is up, and `server stop` where to find it.
-    let pid = std::process::id();
-    let pid_path = pid_file_path(&db_path);
-    let _ = std::fs::write(&pid_path, pid.to_string());
+    server_link::announce(parent, &status, false);
 
-    // Block until SIGTERM (what `server stop` sends) or Ctrl-C. Plain SIGTERM would kill this
+    // Block until SIGTERM (what `server stop` sends), Ctrl-C or `/web/admin/server/stop`. Plain SIGTERM would kill this
     // process outright and leave the llama-server / oMLX children running, holding their RAM.
-    wait_for_shutdown_signal().await?;
+    tokio::select! {
+        signal = wait_for_shutdown_signal() => signal?,
+        // Leaves a moment to send the answer to the request that stopped it.
+        () = server.stopped() => tokio::time::sleep(std::time::Duration::from_millis(500)).await,
+    }
     server.stop();
     runtime.shutdown_all().await;
-    remove_own_pid_file(&db_path);
+    server_link::withdraw(parent);
     Ok(())
 }
 
@@ -397,6 +386,30 @@ pub(crate) async fn wait_for_shutdown_signal() -> Result<(), String> {
     {
         tokio::signal::ctrl_c().await.map_err(|e| format!("signal error: {e}"))
     }
+}
+
+/// Ends a server process of this program and waits until it is gone.
+pub(crate) fn stop_process(pid: u32) -> Result<(), String> {
+    // Windows cannot ask a process without a window to quit, so /F ends it by force and
+    // /T ends its model processes too.
+    let (program, options): (_, &[&str]) =
+        if cfg!(windows) { ("taskkill", &["/F", "/T", "/PID"]) } else { ("kill", &[]) };
+    std::process::Command::new(program)
+        .args(options)
+        .arg(pid.to_string())
+        .stdout(Stdio::null())
+        .status()
+        .map_err(|e| format!("failed to run {program}: {e}"))?;
+
+    // The daemon stops its model processes before exiting, which can take a moment.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while process_running(pid) {
+        if std::time::Instant::now() > deadline {
+            return Err(format!("server (pid={pid}) did not exit within 15s; check it with `server status`"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(())
 }
 
 // ── command dispatch ──────────────────────────────────────────────────────────
@@ -423,18 +436,18 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let db = open_db(&a)?;
             authenticate(&db, &a)?;
             let db_path = resolve_db_path(&a);
-            let pid_path = pid_file_path(&db_path);
 
-            if let Some(pid) = read_pid(&pid_path) {
-                if process_running(pid) {
-                    let settings = db.get_settings()?;
-                    println!(
-                        "server already running (pid={pid}) → {}",
-                        crate::tls::base_url(&settings.host, settings.port)
-                    );
-                    println!("if it was started in the LLMeter app, it stops when the app quits");
-                    return Ok(());
+            if let Some(server) = server_link::running(db.data_dir()) {
+                let settings = db.get_settings()?;
+                println!(
+                    "server already running (pid={}) → {}",
+                    server.pid,
+                    crate::tls::base_url(&settings.host, settings.port)
+                );
+                if server.info.is_some_and(|info| info.app) {
+                    println!("it was started in the LLMeter app and stops when the app quits");
                 }
+                return Ok(());
             }
 
             // Apply --host / --port overrides before starting
@@ -491,7 +504,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let pid = child.id();
             // The daemon writes its PID once it accepts connections; after that it runs independently.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-            while read_pid(&pid_path) != Some(pid) {
+            while server_link::read_pid(db.data_dir()) != Some(pid) {
                 let exited = child.try_wait().map_err(|e| e.to_string())?.is_some();
                 if exited || std::time::Instant::now() > deadline {
                     let _ = child.kill();
@@ -515,37 +528,21 @@ fn dispatch(args: &[String]) -> Result<(), String> {
 
         ("server", "stop") => {
             let db = open_db(&a)?;
-            authenticate(&db, &a)?;
-            let pid_path = pid_file_path(&resolve_db_path(&a));
+            let user = authenticate(&db, &a)?;
 
-            let pid = read_pid(&pid_path).ok_or("server is not running (no PID file found)")?;
-            if !process_running(pid) {
-                let _ = std::fs::remove_file(&pid_path);
+            let pid = server_link::read_pid(db.data_dir()).ok_or("server is not running (no PID file found)")?;
+            let Some(server) = server_link::running(db.data_dir()) else {
+                let _ = std::fs::remove_file(server_link::pid_path(db.data_dir()));
                 return Err(format!("no process found with pid={pid}"));
+            };
+            // Ending the process would close the app with it.
+            if server.info.is_some_and(|info| info.app) {
+                call_server(&db, &user, "/web/admin/server/stop", Some(serde_json::json!({})))?;
+                println!("server stopped; the LLMeter app stays open");
+                return Ok(());
             }
-
-            // Windows cannot ask a process without a window to quit, so /F ends it by force and
-            // /T ends its model processes too.
-            let (program, options): (_, &[&str]) =
-                if cfg!(windows) { ("taskkill", &["/F", "/T", "/PID"]) } else { ("kill", &[]) };
-            std::process::Command::new(program)
-                .args(options)
-                .arg(pid.to_string())
-                .stdout(Stdio::null())
-                .status()
-                .map_err(|e| format!("failed to run {program}: {e}"))?;
-
-            // The daemon stops its model processes before exiting, which can take a moment.
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-            while process_running(pid) && std::time::Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            if process_running(pid) {
-                return Err(format!(
-                    "server (pid={pid}) did not exit within 15s; check it with `server status`"
-                ));
-            }
-            let _ = std::fs::remove_file(&pid_path);
+            stop_process(pid)?;
+            let _ = std::fs::remove_file(server_link::pid_path(db.data_dir()));
             println!("server stopped (pid={pid})");
             Ok(())
         }
@@ -553,10 +550,9 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         ("server", "status") => {
             let db = open_db(&a)?;
             authenticate(&db, &a)?;
-            let pid_path = pid_file_path(&resolve_db_path(&a));
             let settings = db.get_settings()?;
 
-            match read_pid(&pid_path) {
+            match server_link::read_pid(db.data_dir()) {
                 Some(pid) if process_running(pid) => {
                     println!(
                         "running  pid={pid}  {}",
@@ -564,7 +560,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                     );
                 }
                 Some(pid) => {
-                    let _ = std::fs::remove_file(&pid_path);
+                    let _ = std::fs::remove_file(server_link::pid_path(db.data_dir()));
                     println!(
                         "stopped  (stale pid={pid})  configured: {}:{}",
                         settings.host, settings.port
@@ -1007,8 +1003,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 None
             };
 
-            let settings = db.get_settings()?;
-            let port = settings.port;
+            let server = server_url(&db)?;
 
             with_temp_key(&db, &user, |secret| {
                 let body = serde_json::json!({
@@ -1021,7 +1016,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 make_runtime()?.block_on(async move {
                     let client = reqwest::Client::new();
                     let resp = client
-                        .post(format!("http://127.0.0.1:{port}/web/admin/models/load"))
+                        .post(format!("{server}/web/admin/models/load"))
                         .header("Authorization", format!("Bearer {secret}"))
                         .json(&body)
                         .send()
@@ -1062,8 +1057,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let user = authenticate(&db, &a)?;
             let model_name = a.get("name", "n").map(str::to_string);
 
-            let settings = db.get_settings()?;
-            let port = settings.port;
+            let server = server_url(&db)?;
 
             let display_name = model_name.clone().unwrap_or_else(|| "all models".into());
             with_temp_key(&db, &user, |secret| {
@@ -1072,7 +1066,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 make_runtime()?.block_on(async move {
                     let client = reqwest::Client::new();
                     let resp = client
-                        .post(format!("http://127.0.0.1:{port}/web/admin/models/eject"))
+                        .post(format!("{server}/web/admin/models/eject"))
                         .header("Authorization", format!("Bearer {secret}"))
                         .json(&body)
                         .send()
@@ -1095,15 +1089,14 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let user = authenticate(&db, &a)?;
             let detail = a.flags.contains_key("detail");
 
-            let settings = db.get_settings()?;
-            let port = settings.port;
+            let server = server_url(&db)?;
 
             with_temp_key(&db, &user, |secret| {
                 let secret = secret.to_string();
                 make_runtime()?.block_on(async move {
                     let client = reqwest::Client::new();
                     let resp = client
-                        .get(format!("http://127.0.0.1:{port}/web/server"))
+                        .get(format!("{server}/web/server"))
                         .header("Authorization", format!("Bearer {secret}"))
                         .send()
                         .await
@@ -1712,7 +1705,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             if !db.needs_setup()? {
                 authenticate(&db, &a)?;
             }
-            if read_pid(&pid_file_path(&resolve_db_path(&a))).is_some_and(process_running) {
+            if server_link::running(db.data_dir()).is_some() {
                 return Err("the server is running; stop it with `llmeter server stop` first".into());
             }
             let file = a.positional.get(2).ok_or("usage: llmeter backup restore <file>")?;

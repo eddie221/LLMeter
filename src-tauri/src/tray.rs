@@ -89,7 +89,7 @@ pub async fn tray_snapshot(state: State<'_, AppState>) -> Result<TraySnapshot, S
     let mut status = state.server.status();
     status.host = settings.host.clone();
     status.port = settings.port;
-    if status.state != "running" && crate::daemon_pid_running(&state.database_path) {
+    if status.state != "running" && crate::server_link::other(state.db.data_dir()).is_some() {
         status.state = "running".into();
         status.error = None;
     }

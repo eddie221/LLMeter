@@ -32,6 +32,7 @@ use tower_http::cors::CorsLayer;
 #[derive(Debug, Clone)]
 pub struct ServerManager {
     inner: Arc<Mutex<ServerInner>>,
+    stopped: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Debug)]
@@ -61,6 +62,7 @@ impl ServerManager {
                 },
                 shutdown: None,
             })),
+            stopped: Default::default(),
         }
     }
 
@@ -247,7 +249,13 @@ impl ServerManager {
         }
         inner.status.state = "stopped".into();
         inner.status.error = None;
+        self.stopped.notify_one();
         inner.status.clone()
+    }
+
+    /// Returns once `stop` was called. Only the command-line server waits for this: it ends then.
+    pub async fn stopped(&self) {
+        self.stopped.notified().await;
     }
 }
 
@@ -763,6 +771,7 @@ async fn web_admin_stop_server(State(state): State<ApiState>, headers: HeaderMap
         return response;
     }
     let status = state.server.stop();
+    crate::server_link::withdraw(state.db.data_dir());
     Json(json!({ "server": status })).into_response()
 }
 

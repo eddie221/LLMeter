@@ -84,10 +84,9 @@ server started (pid=12345) → http://127.0.0.1:1234
 If the server is already running the command reports it without starting a second instance:
 ```
 server already running (pid=12345) → http://127.0.0.1:1234
-if it was started in the LLMeter app, it stops when the app quits
 ```
 
-A server started with the app's Start button belongs to the app. For one that outlives the app, stop it there and run `server start`.
+A server started with the app's Start button stops when the app quits, and the command says so. For one that outlives the app, stop it there and run `server start`.
 
 The command fails when another program uses the port.
 
@@ -97,7 +96,7 @@ The server process runs silently with no terminal output. A PID file is written 
 
 ### `server stop`
 
-Stops the background server and its models, and removes the PID file. On macOS and Linux it sends SIGTERM; on Windows it ends the processes with `taskkill /F /T`. If the desktop app runs the server, the app quits.
+Stops the background server and its models, and removes the PID file. On macOS and Linux it sends SIGTERM; on Windows it ends the processes with `taskkill /F /T`. If the desktop app runs the server, only the server stops and the app stays open; models loaded in the app stay loaded.
 
 ```bash
 llmeter server stop -u <username> -p <password>

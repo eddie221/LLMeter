@@ -19,6 +19,7 @@ mod mlx_env;
 mod reasoning;
 mod runtime_backend;
 mod server;
+mod server_link;
 mod skills;
 mod tls;
 mod tray;
@@ -758,8 +759,8 @@ async fn create_backup(state: State<'_, AppState>, folder: Option<String>, reque
 #[tracing::instrument(skip_all, err)]
 async fn restore_backup(app: tauri::AppHandle, state: State<'_, AppState>, path: String, requester_role: String) -> Result<(), String> {
     require_admin(&requester_role)?;
-    if daemon_pid_running(&state.database_path) {
-        return Err("The background server is using this data. Run `llmeter server stop` first.".into());
+    if server_link::other(state.db.data_dir()).is_some() {
+        return Err("The server started from the command line is using this data. Stop it first.".into());
     }
     let db = state.db.clone();
     let saved = tokio::task::spawn_blocking(move || backup::restore(&db, Path::new(&path))).await.map_err(|err| err.to_string())??;
@@ -972,6 +973,9 @@ async fn start_server(
 ) -> Result<ServerStatus, String> {
     require_admin(&requester_role)?;
     tracing::info!("start_server called");
+    if server_link::other(state.db.data_dir()).is_some() {
+        return Err("The server is already running; it was started from the command line.".into());
+    }
     let status = state
         .server
         .start(
@@ -982,21 +986,23 @@ async fn start_server(
         .await?;
     tracing::info!(host = %status.host, port = status.port, "server started");
     // Write PID file so `llmeter server status` reflects the UI-started server
-    let pid_path = server_pid_path(&state.database_path);
-    let _ = std::fs::write(&pid_path, std::process::id().to_string());
+    server_link::announce(state.db.data_dir(), &status, true);
     Ok(status)
 }
 
 #[tauri::command]
-fn stop_server(state: State<'_, AppState>, requester_role: String) -> Result<ServerStatus, String> {
+async fn stop_server(state: State<'_, AppState>, requester_role: String) -> Result<ServerStatus, String> {
     require_admin(&requester_role)?;
     tracing::info!("stop_server called");
-    if state.server.status().state != "running" && daemon_pid_running(&state.database_path) {
-        return Err("This server was started from the command line. Stop it with `llmeter server stop`.".into());
+    // One started with `llmeter server start` is a process of its own.
+    if let Some(server) = server_link::other(state.db.data_dir()) {
+        tokio::task::spawn_blocking(move || cli::stop_process(server.pid)).await.map_err(|err| err.to_string())??;
+        // On Windows the process had no chance to remove it.
+        let _ = std::fs::remove_file(server_link::pid_path(state.db.data_dir()));
     }
     let status = state.server.stop();
     // Remove PID file so `llmeter server status` reflects the stopped state
-    cli::remove_own_pid_file(&state.database_path);
+    server_link::withdraw(state.db.data_dir());
     Ok(status)
 }
 
@@ -1010,28 +1016,6 @@ fn get_server_status(
     Ok(state.server.status())
 }
 
-fn server_pid_path(database_path: &std::path::Path) -> std::path::PathBuf {
-    database_path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join("llmeter-daemon.pid")
-}
-
-fn daemon_pid_running(database_path: &std::path::Path) -> bool {
-    let pid_path = server_pid_path(database_path);
-    let Some(pid) = std::fs::read_to_string(&pid_path)
-        .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-    else {
-        return false;
-    };
-    // The app writes its own id here while its API server runs.
-    if pid == std::process::id() {
-        return false;
-    }
-    cli::process_running(pid)
-}
-
 #[tauri::command]
 #[tracing::instrument(skip_all)]
 fn get_public_server_status(state: State<'_, AppState>) -> Result<ServerStatus, String> {
@@ -1042,7 +1026,7 @@ fn get_public_server_status(state: State<'_, AppState>) -> Result<ServerStatus, 
         status.port = settings.port;
     }
     // If the in-process server isn't running, check for a CLI-started daemon process
-    if status.state != "running" && daemon_pid_running(&state.database_path) {
+    if status.state != "running" && server_link::other(state.db.data_dir()).is_some() {
         status.state = "running".into();
         status.error = None;
     }
@@ -1585,7 +1569,7 @@ pub fn run() {
                     tauri::async_runtime::spawn(async move {
                         if let Some(state) = app_handle.try_state::<AppState>() {
                             state.runtime.shutdown_all().await;
-                            cli::remove_own_pid_file(&state.database_path);
+                            server_link::withdraw(state.db.data_dir());
                         }
                         app_handle.exit(0);
                     });
@@ -1595,33 +1579,10 @@ pub fn run() {
                 tauri::RunEvent::Exit => {
                     if let Some(state) = app_handle.try_state::<AppState>() {
                         tauri::async_runtime::block_on(state.runtime.shutdown_all());
-                        cli::remove_own_pid_file(&state.database_path);
+                        server_link::withdraw(state.db.data_dir());
                     }
                 }
                 _ => {}
             }
         });
-}
-
-#[cfg(all(test, unix))]
-mod daemon_pid_tests {
-    #[test]
-    fn daemon_pid_running_ignores_this_process() {
-        let dir = std::env::temp_dir().join(format!("llmeter-daemon-pid-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = dir.join("llmeter.sqlite");
-        let running = |pid: u32| {
-            std::fs::write(super::server_pid_path(&db), pid.to_string()).unwrap();
-            super::daemon_pid_running(&db)
-        };
-        assert!(!running(std::process::id()));
-        assert!(running(std::os::unix::process::parent_id()));
-        // Quitting the app must leave the file of a server started from the command line.
-        super::cli::remove_own_pid_file(&db);
-        assert!(super::daemon_pid_running(&db));
-        running(std::process::id());
-        super::cli::remove_own_pid_file(&db);
-        assert!(!super::server_pid_path(&db).exists());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
 }

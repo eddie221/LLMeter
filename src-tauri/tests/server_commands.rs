@@ -56,14 +56,21 @@ fn wait_for_port(port: u16, open: bool) {
     }
 }
 
-fn create_admin(port: u16) {
-    let body = r#"{"username":"admin","display_name":"Admin","password":"Str0ng!Passw0rd"}"#;
+fn post(port: u16, path: &str, body: &'static str, key: &str) -> (u16, serde_json::Value) {
     let request = reqwest::Client::new()
-        .post(format!("http://127.0.0.1:{port}/web/setup"))
+        .post(format!("http://127.0.0.1:{port}{path}"))
         .header("content-type", "application/json")
+        .bearer_auth(key)
         .body(body);
-    let response = tokio::runtime::Runtime::new().unwrap().block_on(request.send()).unwrap();
-    assert!(response.status().is_success(), "{}", response.status());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let response = request.send().await.unwrap();
+        (response.status().as_u16(), response.json().await.unwrap_or_default())
+    })
+}
+
+fn create_admin(port: u16) {
+    let (status, _) = post(port, "/web/setup", r#"{"username":"admin","display_name":"Admin","password":"Str0ng!Passw0rd"}"#, "");
+    assert_eq!(status, 200);
 }
 
 fn use_port(db: &Path, port: u16) {
@@ -115,6 +122,16 @@ fn server_starts_reports_and_stops() {
 
     let (ok, text) = cli.run("server stop");
     assert!(ok && text.contains("server stopped"), "{text}");
+    wait_for_port(port, false);
+    let (ok, text) = cli.run("server status");
+    assert!(ok && text.starts_with("stopped"), "{text}");
+
+    // Stopped over HTTP, the background process must end too. Only an admin key may do that.
+    assert!(cli.run("server start").0);
+    let stop = |key: &str| post(port, "/web/admin/server/stop", "{}", key).0;
+    assert_eq!((stop(""), stop("wrong")), (401, 401));
+    let login = post(port, "/web/login", r#"{"username":"admin","password":"Str0ng!Passw0rd"}"#, "").1;
+    assert_eq!(stop(login["api_key"].as_str().unwrap()), 200);
     wait_for_port(port, false);
     let (ok, text) = cli.run("server status");
     assert!(ok && text.starts_with("stopped"), "{text}");
