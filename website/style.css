@@ -176,6 +176,10 @@ footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8p
   th:first-child { width: 6.5em; }
   th:last-child, td:last-child { width: 4.5em; }
 }
+@media (max-width: 360px) {
+  .mini { display: none; }
+  .docsLink { margin-left: auto; }
+}
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   .strip { transition: none; }

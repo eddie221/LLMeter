@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLMeter 使用說明</title>
+<meta name="description" content="安裝 LLMeter、載入本機模型、接上 Claude Code 等工具、管理使用者與上限，以及使用命令列的方法。">
+<meta name="theme-color" content="#111316">
+<link rel="alternate" hreflang="en" href="https://eddie221.github.io/LLMeter/docs/">
+<link rel="alternate" hreflang="zh-Hant" href="https://eddie221.github.io/LLMeter/zh/docs/">
+<link rel="icon" href="../../img/icon.png">
+<link rel="stylesheet" href="../../style.css">
+<link rel="stylesheet" href="../../docs/docs.css">
+<script src="../../docs/docs.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#install">跳到主要內容</a>
+
+<header class="top">
+  <a class="brand" href="../index.html" aria-label="LLMeter 首頁">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 12l5-4"/></svg>
+    LLMeter
+  </a>
+  <button class="menuBtn" type="button" aria-expanded="false" aria-controls="toc" hidden>目錄</button>
+  <a class="lang here" href="https://github.com/eddie221/LLMeter/releases/latest">下載</a>
+  <a class="lang" href="../../docs/index.html" lang="en" hreflang="en" data-lang="en">English</a>
+</header>
+
+<div class="wrap docs">
+<aside class="toc" id="toc" hidden>
+  <label for="version">LLMeter 版本</label>
+  <!-- Newest first; the first one is the default. -->
+  <select id="version" autocomplete="off">
+    <option>0.2.0</option>
+  </select>
+  <label for="find">搜尋這一頁</label>
+  <input id="find" type="search" autocomplete="off">
+  <nav aria-label="目錄" aria-live="polite"></nav>
+</aside>
+
+<main class="doc" data-latest="最新" data-copy="複製" data-copied="已複製" data-found="找到 {n} 個段落" data-none="找不到。換個短一點的詞試試。">
+  <h1>LLMeter 使用說明</h1>
+  <p>LLMeter 在你自己的電腦上執行語言模型，透過 API 提供使用，並記下誰用了多少。本頁說明的是 <span data-version>0.2.0</span> 版。0.2.0 之前的版本沒有說明文件，如果你還在用，請改裝<a href="https://github.com/eddie221/LLMeter/releases/latest">最新版本</a>。App 介面是英文，所以按鈕和頁面名稱保留原文。</p>
+
+  <section id="install" data-group="開始">
+    <h2>安裝</h2>
+    <p>到<a href="https://github.com/eddie221/LLMeter/releases/latest">最新版本的下載頁</a>，下載符合你系統的檔案。</p>
+
+    <h3 id="macos">macOS</h3>
+    <p>需要 Apple Silicon 的 Mac，沒有 Intel Mac 的版本。</p>
+    <ol>
+      <li>打開 <code>.dmg</code>，把 LLMeter 移到「應用程式」。</li>
+      <li>在「終端機」執行一次下面的指令。App 沒有經過 Apple 公證，不執行的話 macOS 可能會說它已損毀。這個指令會移除 macOS 加在下載檔案上的標記。
+<pre tabindex="0"><code>xattr -cr /Applications/LLMeter.app</code></pre></li>
+      <li>打開 LLMeter。</li>
+    </ol>
+
+    <h3 id="windows">Windows</h3>
+    <p>執行 <code>.exe</code> 或 <code>.msi</code>（64 位元）。安裝程式沒有簽章，Windows 可能會先顯示警告。Windows 可以執行 GGUF 模型；MLX 模型需要 Mac。</p>
+
+    <h3 id="linux">Linux</h3>
+    <p>安裝檔適用於 64 位元 x86。Linux 可以執行 GGUF 模型。</p>
+<pre tabindex="0"><code># Debian, Ubuntu
+sudo apt install ./LLMeter_*_amd64.deb
+
+# Fedora
+sudo dnf install ./LLMeter-*.x86_64.rpm
+
+# Any distribution
+chmod +x LLMeter_*_amd64.AppImage
+./LLMeter_*_amd64.AppImage</code></pre>
+
+    <h3 id="runtimes">LLMeter 會自己安裝的程式</h3>
+    <p>模型由另外的程式執行。LLMeter 啟動時會在背景檢查，缺少的就下載，所以第一次啟動需要網路。</p>
+    <ul>
+      <li><b>llama-server</b> 執行 GGUF 模型。LLMeter 依序使用伺服器設定裡的路徑、電腦上已安裝的版本，最後才是自己下載的版本。</li>
+      <li><b>oMLX 和 mlx-vlm</b> 在 Apple Silicon 上執行 MLX 的對話模型和 embedding 模型。第一次安裝要幾分鐘，而且需要 Git：如果 macOS 詢問是否安裝 Command Line Tools，請同意，然後重新啟動 LLMeter。</li>
+    </ul>
+  </section>
+
+  <section id="first-run">
+    <h2>第一次使用</h2>
+    <ol>
+      <li><b>建立管理員帳號。</b>密碼至少 12 個字元，要有大寫、小寫、數字和符號。接著會顯示復原碼，請存好，忘記密碼時用它重設。</li>
+      <li><b>取得模型。</b>打開 <b>Server &amp; models → Models → Import model</b>，從 Hugging Face 下載，或匯入你已經有的檔案。</li>
+      <li><b>載入模型。</b>在 <b>Server</b> 分頁按 <b>Load model</b>，選擇模型並確認。出現 READY 就可以用了。</li>
+      <li>到 <b>Chat</b> <b>試用</b>。</li>
+      <li><b>開啟 API 伺服器。</b>如果其他程式要使用模型，打開 <b>Server</b> 分頁的開關。</li>
+    </ol>
+    <figure><img src="../../img/docs-server.webp" width="2560" height="1400" alt="Server 分頁：API 伺服器開關、位址、Load model 按鈕和兩個已載入的模型"></figure>
+    <p class="note">重新啟動 LLMeter 之後，要再開啟 API 伺服器並載入模型。</p>
+    <p>關閉視窗後，LLMeter 仍會繼續執行。要停止它和模型，請在選單列或系統匣的圖示選擇 Quit。</p>
+  </section>
+
+  <section id="models" data-group="使用">
+    <h2>模型</h2>
+    <p>LLMeter 可以執行兩種格式：所有系統都能用的 <b>GGUF</b>，以及 Apple Silicon 專用的 <b>MLX</b>。只要記憶體夠，可以同時載入多個模型。</p>
+
+    <h3 id="download">下載模型</h3>
+    <p>在 <b>Import model → Download from Hugging Face</b>，每個模型都會標示在這台電腦上是 Runs well（跑得順）、Tight fit（勉強）或 Won't run（跑不動）。從 Fastest 到 Smartest 的偏好會影響推薦哪個版本。</p>
+    <p>可以一次加入多個下載，它們會依序進行。結束 LLMeter 會清空下載佇列。Repo 裡的 Python 檔案一律不下載。</p>
+
+    <h3 id="import">匯入已有的模型</h3>
+    <p>在 <b>Import model → Import local model</b> 輸入 <code>.gguf</code> 檔案或 MLX 資料夾的完整路徑。GGUF 檔案會複製到 LLMeter 的模型資料夾；MLX 資料夾則直接在原處使用，所以不要移走。</p>
+
+    <h3 id="load">載入模型</h3>
+    <figure><img src="../../img/docs-load.webp" loading="lazy" width="1560" height="1384" alt="Load model 視窗：context 長度、壓縮、自動卸載和思考強度"></figure>
+    <p>視窗會記住每個模型的記憶體和速度選項。要更改已載入的模型，修改設定後重新載入即可。同一個模型載入兩次時，第二份的名稱是 <code>name:2</code>。</p>
+    <table>
+      <thead><tr><th scope="col">選項</th><th scope="col">作用</th></tr></thead>
+      <tbody>
+        <tr><td>Context Length</td><td>對話最長可以有多少 token。視窗會顯示記憶體放得下多少。Coding agent 需要長一點。</td></tr>
+        <tr><td>Compact long conversations</td><td>對話用到 context 的指定比例時，模型會摘要較早的訊息再繼續。預設關閉。細節可能會遺失。</td></tr>
+        <tr><td>Auto-eject after</td><td>閒置幾分鐘後自動卸載模型。</td></tr>
+        <tr><td>Reasoning effort</td><td>請求沒有指定時，會思考的模型要想多久。</td></tr>
+        <tr><td>Parallel requests</td><td>模型同時回答幾個請求，其餘的排隊。</td></tr>
+        <tr><td>KV cache 選項</td><td>壓縮對話占用的記憶體。位元數越少越省，但品質可能下降。</td></tr>
+        <tr><td>Draft model</td><td>GGUF：由同系列的小模型先草擬 token，可能加快回覆，但會多用記憶體。</td></tr>
+        <tr><td>GPU and system RAM</td><td>GGUF：顯示卡記憶體不夠時，把模型的一部分移到系統記憶體。在 Apple Silicon 上不會省記憶體。</td></tr>
+      </tbody>
+    </table>
+
+    <h3 id="images">圖片</h3>
+    <p>GGUF 模型要有 vision projector（mmproj）才能讀圖片，下載時預設會一起下載。MLX 模型要在轉檔時保留視覺權重才能讀圖片。模型清單會顯示每個模型接受的輸入。</p>
+
+    <h3 id="embeddings">Embedding 模型</h3>
+    <p>GGUF 模型要在載入設定的 Embeddings 區塊打開 <b>Enable Embeddings</b>；MLX embedding 模型會自動打開。之後就能使用 <a href="#api-embeddings">embeddings 端點</a>。</p>
+
+    <h3 id="delete-model">刪除模型</h3>
+    <p>先卸載，再到 <b>Models</b> 分頁按 Delete。LLMeter 為這個模型下載或複製的檔案和快取都會刪除。你從其他位置匯入的檔案和資料夾會留在原處。</p>
+  </section>
+
+  <section id="chat">
+    <h2>對話</h2>
+    <p>在上方選擇已載入的模型。每則回覆都會顯示速度、token 數、總時間和第一個 token 的時間。對話會自動儲存，可以分到資料夾、改名、複製，或匯出成 JSON 或 Markdown。</p>
+
+    <h3 id="attachments">檔案和圖片</h3>
+    <p>可以附加文字檔；模型能讀圖片時也可以附加圖片。每個檔案最大 2 MB。後續的提問會再次送出先前的圖片，所以每張圖每一輪都會占用 context。</p>
+
+    <h3 id="thinking">思考強度</h3>
+    <p>如果模型會思考，訊息框旁的選單會列出這個模型有的等級。</p>
+
+    <h3 id="skills">Skills</h3>
+    <p>Skill 是一組指示，在對話中用 <b>Skills</b> 按鈕開啟。管理員在桌面 App 的 <b>Skills</b> 頁新增，格式是 <code>SKILL.md</code>：</p>
+<pre tabindex="0"><code>---
+name: code-reviewer
+description: Review code for bugs and style issues.
+---
+Point out bugs first, then style. Quote the line you mean.</code></pre>
+  </section>
+
+  <section id="clients" data-group="連接">
+    <h2>接上你的工具</h2>
+    <p>先開啟 API 伺服器、載入模型，並在 <b>Profile</b> 建立 API key。完整的 key 只會顯示一次。範例中琥珀色的部分要換成你自己的值。<b>Server &amp; models → Server</b> 有按鈕可以複製模型名稱和範例請求。</p>
+
+    <h3 id="claude-code">Claude Code</h3>
+<pre tabindex="0"><code>export ANTHROPIC_BASE_URL=http://localhost:1234
+export ANTHROPIC_AUTH_TOKEN=<i>your-api-key</i>
+export ANTHROPIC_MODEL=<i>loaded-model-name</i>
+export ANTHROPIC_DEFAULT_HAIKU_MODEL=<i>loaded-model-name</i>
+export CLAUDE_CODE_MAX_CONTEXT_TOKENS=<i>65536</i>
+claude</code></pre>
+    <p>Haiku 那一行用於背景工作。最後一個變數請填載入模型時的 Context Length。Claude Code 送出的提示很長，所以載入模型時 context 要設大一點，並選擅長工具呼叫的模型。</p>
+    <p>想長期使用，可以把同樣的名稱放進 <code>~/.claude/settings.json</code> 的 <code>env</code> 區塊：</p>
+<pre tabindex="0"><code>{
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://localhost:1234",
+    "ANTHROPIC_AUTH_TOKEN": "<i>your-api-key</i>",
+    "ANTHROPIC_MODEL": "<i>loaded-model-name</i>",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "<i>loaded-model-name</i>",
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "<i>65536</i>"
+  }
+}</code></pre>
+
+    <h3 id="openai-sdk">OpenAI SDK</h3>
+<pre tabindex="0"><code>from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:1234/v1", api_key="<i>your-api-key</i>")
+reply = client.chat.completions.create(
+    model="<i>loaded-model-name</i>",
+    messages=[{"role": "user", "content": "Hello"}],
+)
+print(reply.choices[0].message.content)</code></pre>
+
+    <h3 id="other-clients">其他程式</h3>
+    <p>只要程式能設定 OpenAI 相容的位址，填入這些值就能用：</p>
+    <ul>
+      <li>Base URL：<code>http://localhost:1234/v1</code></li>
+      <li>API key：你的 LLMeter key</li>
+      <li>模型：已載入模型的名稱</li>
+    </ul>
+    <p>從其他電腦連線要用 HTTPS，請看<a href="#network">其他電腦和手機</a>。</p>
+  </section>
+
+  <section id="api">
+    <h2>API 參考</h2>
+    <p>伺服器預設在 <code>http://127.0.0.1:1234</code>。範例會從變數讀取你的 key：</p>
+<pre tabindex="0"><code>export LLMETER_API_KEY=<i>your-api-key</i></code></pre>
+    <table>
+      <thead><tr><th scope="col">端點</th><th scope="col">用途</th></tr></thead>
+      <tbody>
+        <tr><td><code>GET /v1/models</code></td><td>已載入的模型</td></tr>
+        <tr><td><code>POST /v1/chat/completions</code></td><td>對話，OpenAI 格式</td></tr>
+        <tr><td><code>POST /v1/messages</code></td><td>對話，Anthropic 格式</td></tr>
+        <tr><td><code>POST /v1/embeddings</code></td><td>Embeddings，OpenAI 格式</td></tr>
+        <tr><td><code>POST /api/v1/chat</code></td><td>只問一個問題的簡短格式</td></tr>
+        <tr><td><code>GET /web/usage</code></td><td>你今天和本月的用量，以及你的上限</td></tr>
+      </tbody>
+    </table>
+
+    <h3 id="api-auth">驗證</h3>
+    <p>用 <code>Authorization: Bearer &lt;key&gt;</code> 或 <code>x-api-key: &lt;key&gt;</code> 送出 key。管理員可以在伺服器設定關閉 <b>Require API key</b>，之後 <code>/v1</code> 的請求會算成匿名。</p>
+
+    <h3 id="api-models">列出模型</h3>
+<pre tabindex="0"><code>curl http://localhost:1234/v1/models \
+  -H "Authorization: Bearer $LLMETER_API_KEY"</code></pre>
+    <p>除了 OpenAI 的欄位，每個模型還有 <code>context_length</code>、<code>input_modalities</code>、<code>default_parameters</code> 和 <code>reasoning</code>（思考等級）。LLMeter 不知道的值是 <code>null</code>。</p>
+
+    <h3 id="api-chat">Chat completions</h3>
+<pre tabindex="0"><code>curl http://localhost:1234/v1/chat/completions \
+  -H "Authorization: Bearer $LLMETER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "<i>loaded-model-name</i>", "messages": [{"role": "user", "content": "Hello"}]}'</code></pre>
+    <ul>
+      <li><code>"stream": true</code> 會用串流送出回覆。</li>
+      <li><code>temperature</code>、<code>top_p</code>、<code>top_k</code>、<code>min_p</code>、<code>repeat_penalty</code>、<code>presence_penalty</code>、<code>max_tokens</code> 和 <code>stop</code> 會取代模型的預設值。</li>
+      <li><code>reasoning_effort</code> 可以是 <code>none</code>、<code>minimal</code>、<code>low</code>、<code>medium</code>、<code>high</code>、<code>xhigh</code> 或 <code>max</code>。模型沒有的等級會換成最接近的。</li>
+      <li><code>tools</code> 和 <code>tool_choice</code> 會交給模型。執行工具的是你的程式，不是 LLMeter。</li>
+      <li>圖片用 base64 資料放在 <code>image_url</code>。MLX 模型不能用網址。一個請求最大 32 MB。</li>
+    </ul>
+
+    <h3 id="api-messages">Messages</h3>
+<pre tabindex="0"><code>curl http://localhost:1234/v1/messages \
+  -H "x-api-key: $LLMETER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "<i>loaded-model-name</i>", "max_tokens": 200, "messages": [{"role": "user", "content": "Hello"}]}'</code></pre>
+    <p>支援串流、工具呼叫和圖片。使用的一定是本機模型：除非你載入了同名的模型，否則 <code>claude-*</code> 這類名稱會得到錯誤。</p>
+
+    <h3 id="api-embeddings">Embeddings</h3>
+<pre tabindex="0"><code>curl http://localhost:1234/v1/embeddings \
+  -H "Authorization: Bearer $LLMETER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "<i>loaded-embedding-model</i>", "input": ["first text", "second text"]}'</code></pre>
+    <p>如果模型需要 <code>search_query:</code> 這類前綴，請自己加在輸入裡。</p>
+
+    <h3 id="api-simple">簡短格式</h3>
+<pre tabindex="0"><code>curl http://localhost:1234/api/v1/chat \
+  -H "Authorization: Bearer $LLMETER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "<i>loaded-model-name</i>", "system_prompt": "Be brief.", "input": "Hello"}'</code></pre>
+    <p>回答在 <code>output</code>。</p>
+
+    <h3 id="api-errors">錯誤</h3>
+    <p>錯誤的格式是 <code>{"error": {"message": "…"}}</code>，訊息會說明原因。</p>
+    <table>
+      <thead><tr><th scope="col">狀態碼</th><th scope="col">意思</th></tr></thead>
+      <tbody>
+        <tr><td><code>400</code></td><td>請求格式不對、模型不存在或沒有載入，或提示比 context 長。</td></tr>
+        <tr><td><code>401</code></td><td>沒有 API key，或 key 不對。</td></tr>
+        <tr><td><code>403</code></td><td>其他電腦用了 <code>http://</code>。請改用 <code>https://</code>。</td></tr>
+        <tr><td><code>429</code></td><td>達到用量上限，或等待這個模型的請求太多。</td></tr>
+        <tr><td><code>503</code></td><td>API 伺服器沒有開啟，或請求排隊太久。</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="network">
+    <h2>其他電腦和手機</h2>
+    <p>一開始只有這台電腦能連到伺服器。要讓其他裝置連線：</p>
+    <ol>
+      <li>打開 <b>Server &amp; models → Server → Settings</b>，把 <b>Host</b> 設成 <code>0.0.0.0</code>，打開 <b>Allow non-localhost bind</b>，然後儲存。</li>
+      <li>重新啟動 LLMeter 並開啟 API 伺服器。如果防火牆詢問，請允許 LLMeter 使用私人網路。</li>
+      <li>在另一台裝置打開 <code>https://&lt;這台電腦的 IP 位址&gt;:1234</code>。</li>
+    </ol>
+    <p>其他電腦一定要用 <code>https://</code>。這台電腦可以繼續用 <code>http://localhost:1234</code>。</p>
+
+    <h3 id="certificate">信任憑證</h3>
+    <p>LLMeter 會自己產生憑證，其他裝置在信任它之前會顯示警告。把 <code>llmeter-ca.crt</code> 複製到每台裝置並安裝一次。<b>Settings → Connect other devices → Installation guide</b> 有 Windows、macOS、iPhone 和 iPad、Android、Linux 的步驟。</p>
+    <ul>
+      <li>Claude Code 使用系統的憑證，安裝後重新啟動即可。</li>
+      <li>其他 Node.js 程式：<code>NODE_EXTRA_CA_CERTS=/path/to/llmeter-ca.crt</code></li>
+      <li>curl：<code>--cacert /path/to/llmeter-ca.crt</code></li>
+    </ul>
+    <p class="note">絕對不要複製 <code>llmeter-ca-key.pem</code>。拿到它的人可以冒充你的伺服器。</p>
+
+    <h3 id="web">網頁介面</h3>
+    <p>用瀏覽器打開伺服器的位址，也能使用 LLMeter：Dashboard、Chat、Queue、Logs、Profile，以及唯讀的模型和 skill 清單。管理模型、使用者和設定要用桌面 App 或命令列。</p>
+    <p>要從網際網路連線，請使用 VPN，或有自己憑證的反向代理。LLMeter 會把同一台電腦上的代理當成這台電腦。</p>
+  </section>
+
+  <section id="users" data-group="管理">
+    <h2>使用者和 API key</h2>
+    <p>管理員在 <b>Users &amp; keys</b> 新增帳號。<b>admin</b> 管理模型、使用者和設定，看得到所有人的用量和紀錄。<b>user</b> 可以對話、建立自己的 API key，只看得到自己的用量。</p>
+    <figure><img src="../../img/docs-users.webp" loading="lazy" width="2720" height="1380" alt="Users &amp; keys：帳號的角色和上限，以及 API key 的標籤和前綴"><figcaption>示範資料</figcaption></figure>
+
+    <h3 id="keys">API key</h3>
+    <p>每個人都能在 <b>Profile</b> 建立 key，管理員也能替別人建立。建議每個程式用一把：用量和上限可以分開看，刪除一把也不會影響其他程式。完整的 key 只會顯示一次。</p>
+
+    <h3 id="forgot-password">忘記密碼</h3>
+    <ul>
+      <li><b>用復原碼：</b>在登入畫面選 <b>Forgot password?</b>。每組只能用一次，可以在 <b>Profile</b> 產生新的一批。</li>
+      <li><b>請管理員處理：</b>Users &amp; keys 的 <b>Reset password</b> 會產生 24 小時內有效的臨時密碼。</li>
+      <li><b>管理員本人，在執行 LLMeter 的電腦上：</b>選 <b>Forgot password? → This computer</b>，或執行：
+<pre tabindex="0"><code>llmeter user reset-password <i>username</i></code></pre></li>
+    </ul>
+    <p>15 分鐘內輸錯五次密碼，這個使用者名稱會鎖定 15 分鐘。管理員重設密碼就會解鎖。</p>
+
+    <h3 id="delete-user">刪除使用者</h3>
+    <p>帳號和它的 key 會刪除，用量和紀錄會留下，並標示「(deleted)」。</p>
+  </section>
+
+  <section id="usage">
+    <h2>用量、費用和上限</h2>
+    <p><b>Dashboard</b> 依模型、使用者和時間範圍顯示 token 和請求數，也顯示每位使用者今天和本月用了多少。<b>Export CSV</b> 可以匯出數字。</p>
+
+    <h3 id="prices">費用</h3>
+    <p>在 <b>Model pricing</b> 設定每百萬 token 的輸入和輸出價格，再把 Dashboard 從 Tokens 切換到 Cost。價格也會套用到先前的用量。沒有價格的模型會另外列出，不會算成 $0。思考的 token 算輸出。</p>
+
+    <h3 id="limits">上限</h3>
+    <p>可以限制每天和每月的費用與 token，以及每分鐘的請求數。所有人的預設值在 <b>Settings → Usage limits</b>；個別使用者或 key 的上限，用 Users &amp; keys 的 <b>Limits</b> 按鈕設定。</p>
+    <ul>
+      <li>每天從執行 LLMeter 的電腦的午夜起算，每月從 1 日起算。</li>
+      <li>費用上限擋不住沒有價格的模型。請設定價格，或加上 token 上限。</li>
+      <li>Token 在請求結束時才計入，所以已經在執行的請求可能會超過上限。</li>
+    </ul>
+
+    <h3 id="queue">佇列</h3>
+    <p>模型忙碌時，請求會依序等待。<b>Queue</b> 顯示正在執行和等待的請求。預設一個模型一次回答一個請求，最多 32 個排隊，每個最多等 10 分鐘。可以在伺服器設定更改。</p>
+
+    <h3 id="logs">紀錄</h3>
+    <p><b>Logs</b> 列出每個請求的提示、回覆、token 數和狀態。</p>
+    <p class="note">LLMeter 會把提示和回覆的全文存在資料庫，管理員看得到。請告訴使用你伺服器的人。</p>
+  </section>
+
+  <section id="backup">
+    <h2>備份和還原</h2>
+    <p><b>Settings → Backup → Back up now</b> 會把帳號、API key、用量、紀錄、價格、skill、設定和對話存成一個檔案，備份時可以繼續使用。模型和 HTTPS 憑證不包含在內。</p>
+    <p class="note">檔案沒有加密，裡面有密碼雜湊和對話，請放在只有管理員能打開的地方。</p>
+    <p>要還原時，在清單中的備份旁按 <b>Restore</b>。它會取代目前所有資料，取代前先把現有資料另存一份備份，然後重新啟動 App。還原到另一台電腦後，要重新匯入模型。</p>
+    <p>要定期備份，請用命令列：</p>
+<pre tabindex="0"><code>llmeter backup create <i>/path/to/folder</i></code></pre>
+  </section>
+
+  <section id="settings">
+    <h2>設定和檔案位置</h2>
+    <p>設定分成兩處。側邊欄的 <b>Settings</b> 有儲存位置、上限、備份和憑證安裝步驟。<b>Server &amp; models → Server</b> 的 <b>Settings</b> 按鈕則是伺服器設定：</p>
+    <table>
+      <thead><tr><th scope="col">設定</th><th scope="col">預設值</th><th scope="col">何時生效</th></tr></thead>
+      <tbody>
+        <tr><td>Host, Port</td><td><code>127.0.0.1</code>, <code>1234</code></td><td>重新啟動 LLMeter 後</td></tr>
+        <tr><td>Allow non-localhost bind</td><td>關閉</td><td>重新啟動 LLMeter 後</td></tr>
+        <tr><td>Require API key</td><td>開啟</td><td>立即</td></tr>
+        <tr><td>Concurrent requests per model</td><td>1</td><td>載入模型時</td></tr>
+        <tr><td>Max waiting requests per model</td><td>32</td><td>立即</td></tr>
+        <tr><td>Queue timeout</td><td>600 秒</td><td>立即</td></tr>
+        <tr><td>llama-server path, MLX Python path</td><td>空白：由 LLMeter 決定</td><td>載入模型時</td></tr>
+      </tbody>
+    </table>
+
+    <h3 id="folders">檔案在哪裡</h3>
+    <table>
+      <thead><tr><th scope="col">系統</th><th scope="col">資料夾</th></tr></thead>
+      <tbody>
+        <tr><td>macOS</td><td><code>~/Library/Application Support/com.local.llmeter</code></td></tr>
+        <tr><td>Windows</td><td><code>%APPDATA%\com.local.llmeter</code></td></tr>
+        <tr><td>Linux</td><td><code>~/.local/share/com.local.llmeter</code></td></tr>
+      </tbody>
+    </table>
+    <p>裡面有資料庫 <code>llmeter.sqlite</code>，以及 <code>models</code>、<code>sessions</code>（對話）、<code>backups</code>、<code>logs</code> 和 <code>tls</code>（憑證）資料夾。</p>
+  </section>
+
+  <section id="cli" data-group="參考">
+    <h2>命令列</h2>
+    <p>LLMeter 的程式也是命令列工具：加上指令就執行該指令，不加就打開 App。App 裡的 <b>CLI</b> 頁會顯示程式的位置並列出所有指令。</p>
+
+    <h3 id="cli-setup">準備</h3>
+    <p>在 macOS，把這一行加到 <code>~/.zshrc</code>：</p>
+<pre tabindex="0"><code>alias llmeter='/Applications/LLMeter.app/Contents/MacOS/llmeter'</code></pre>
+    <p>在 Linux，<code>.deb</code> 和 <code>.rpm</code> 會安裝 <code>llmeter</code>。在 Windows，請使用 CLI 頁顯示的 <code>llmeter.exe</code> 完整路徑。</p>
+    <p>除了 <code>user reset-password</code>，所有指令都需要管理員帳號。每個終端機設定一次，密碼就不必寫在每個指令裡：</p>
+<pre tabindex="0"><code>export LLMETER_USERNAME=<i>admin</i>
+read -rs LLMETER_PASSWORD &amp;&amp; export LLMETER_PASSWORD
+llmeter model list</code></pre>
+    <p>第二行會等你輸入密碼，而且不會顯示出來。</p>
+
+    <h3 id="cli-server">不開 App 也能執行</h3>
+<pre tabindex="0"><code>llmeter server start
+llmeter model load --name <i>model-name</i> --ctx 32768
+llmeter server status
+llmeter server stop</code></pre>
+    <p>伺服器會在背景執行，資料和 App 共用。兩者使用同一個連接埠，所以一次只開一個。執行第一個指令前，先在 App 或同一台電腦的瀏覽器建立管理員帳號。</p>
+    <p>在 Windows，這個版本的 <code>server stop</code> 和 <code>server status</code> 不能用。請在工作管理員結束 <code>llmeter.exe</code> 和 <code>llama-server.exe</code>。</p>
+    <p>要讓其他電腦連線，用這個指令啟動：</p>
+<pre tabindex="0"><code>llmeter server start --host 0.0.0.0 --allow-remote</code></pre>
+
+    <h3 id="cli-commands">指令</h3>
+    <table>
+      <thead><tr><th scope="col">指令</th><th scope="col">作用</th></tr></thead>
+      <tbody>
+        <tr><td><code>server start | stop | status</code></td><td>背景伺服器</td></tr>
+        <tr><td><code>model list | import | download | delete</code></td><td>這台電腦上的模型</td></tr>
+        <tr><td><code>model downloads | cancel-download</code></td><td>下載佇列</td></tr>
+        <tr><td><code>model load | unload | status | logs</code></td><td>已載入的模型</td></tr>
+        <tr><td><code>user list | create | update | delete</code></td><td>帳號</td></tr>
+        <tr><td><code>user usage | events | recovery-codes | reset-password</code></td><td>每位使用者的用量、密碼活動和重設</td></tr>
+        <tr><td><code>key list | create | delete</code></td><td>API key</td></tr>
+        <tr><td><code>limit list | set</code></td><td>用量上限</td></tr>
+        <tr><td><code>price list | set | clear</code></td><td>模型價格</td></tr>
+        <tr><td><code>queue list</code>, <code>usage show</code>, <code>log list</code></td><td>目前的請求、總計和最近的請求</td></tr>
+        <tr><td><code>settings show | set</code></td><td>伺服器設定</td></tr>
+        <tr><td><code>skill list | show | add | update | delete</code></td><td>Skills</td></tr>
+        <tr><td><code>backup create | list | restore</code></td><td>備份。還原前請先結束 LLMeter。</td></tr>
+      </tbody>
+    </table>
+    <p><code>llmeter --help</code> 會列出所有選項，詳細說明在<a href="https://github.com/eddie221/LLMeter/blob/main/docs/CLI_MANUAL.md">英文的 CLI 手冊</a>。</p>
+
+    <h3 id="cli-examples">範例</h3>
+<pre tabindex="0"><code># Download one version of a model, then watch the queue
+llmeter model download <i>owner/repo</i> --file Q4_K_M
+llmeter model downloads
+
+# Add a user and give them a key (the ID is in user list)
+llmeter user create --new-username <i>alex</i> --new-password '<i>a-strong-password</i>'
+llmeter user list
+llmeter key create --user-id <i>2</i> --label "Laptop"
+
+# Limit everyone, then one user
+llmeter limit set --every-user --tokens-per-day 100000
+llmeter limit set <i>alex</i> --tokens-per-day 500000
+
+# Set a price in US dollars per million tokens
+llmeter price set <i>model-name</i> --input 0.1 --output 0.4</code></pre>
+  </section>
+
+  <section id="troubleshooting">
+    <h2>疑難排解</h2>
+
+    <h3 id="t-damaged">macOS 說 LLMeter 已損毀</h3>
+    <p>執行 <a href="#macos">macOS 安裝步驟</a>裡的 <code>xattr</code> 指令。</p>
+
+    <h3 id="t-connect">程式連不上</h3>
+    <ul>
+      <li>確認 API 伺服器已開啟。LLMeter 剛啟動時它是關閉的。</li>
+      <li>確認位址。OpenAI 類的程式結尾要有 <code>/v1</code>，Claude Code 不用。</li>
+      <li>從其他電腦連線要用 <code>https://</code>，也要檢查防火牆。</li>
+      <li>如果 1234 已被其他程式占用，請在伺服器設定更改 <b>Port</b>。</li>
+    </ul>
+
+    <h3 id="t-unknown-model">出現「Unknown model」或「is not loaded」</h3>
+    <p>請求裡的 <code>model</code> 必須和已載入模型的名稱完全相同。可以從 Server 分頁複製，或查詢 <code>GET /v1/models</code>。</p>
+
+    <h3 id="t-context">出現「exceeds the available context size」或「Prompt is too long」</h3>
+    <p>用更長的 Context Length 重新載入模型，或打開 Compact long conversations。</p>
+
+    <h3 id="t-load">模型載入失敗</h3>
+    <p>看 Server 分頁的 Logs 區塊。如果是記憶體不足，請縮短 context、換小一點的版本，或卸載其他模型。如果剛裝好 LLMeter 就載入 MLX 模型失敗，可能是環境沒有裝好：檢查網路和 Git，再載入一次。錯誤也會存在 <code>logs</code> 資料夾。</p>
+
+    <h3 id="t-image">模型不接受圖片</h3>
+    <p>它沒有 vision projector 或視覺權重，請看<a href="#images">圖片</a>。</p>
+
+    <h3 id="t-429">狀態碼 429</h3>
+    <p>訊息會說明是哪個上限、何時重置，或是模型的佇列已滿。佇列已滿時請稍後再試，或在伺服器設定調高數字。</p>
+
+    <h3 id="t-help">其他問題</h3>
+    <p>先到 <a href="https://github.com/eddie221/LLMeter/issues">GitHub 的 issues</a> 找找看，或開一個新的，寫上你的系統、LLMeter 版本和錯誤訊息。貼上紀錄前，請先刪掉 API key 和私人內容。</p>
+  </section>
+</main>
+</div>
+
+<footer class="wrap">
+  <p>LLMeter 採用 <a href="https://github.com/eddie221/LLMeter/blob/main/LICENSE">Apache License 2.0</a> 授權。</p>
+  <p><a href="https://github.com/eddie221/LLMeter">GitHub</a></p>
+</footer>
+</body>
+</html>
