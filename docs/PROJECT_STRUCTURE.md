@@ -21,7 +21,7 @@ LLMeter/
 │   └── icon.png            # Source app icon
 ├── docs/                   # Project documentation
 ├── scripts/                # Node utility scripts
-├── website/                # Landing page (static, no build step; open index.html). Screenshots use demo data
+├── website/                # Landing page (static, no build step; open index.html). `pages.yml` publishes it to GitHub Pages. Screenshots use demo data
 └── src-tauri/              # Tauri / Rust backend
     src/                    # React / TypeScript frontend
 ```
