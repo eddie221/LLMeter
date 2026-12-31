@@ -1159,7 +1159,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                     <Stack gap="md">
                       <div className="loadSettingsIntro">
                         <Text component="h2" className="lbl cardTitle">Load settings</Text>
-                        {isMlxModel && <Text size="xs" c="dimmed">MLX manages GPU execution automatically. Embedding models serve /v1/embeddings; the others are text generation only.</Text>}
+                        {isMlxModel && <Text size="xs" c="dimmed">MLX manages GPU execution automatically. Embedding models serve /v1/embeddings; the others generate text, and vision models also read images.</Text>}
                         {selectedModel ? <Text size="xs" c="dimmed">{selectedIsLoaded ? 'Editing' : 'Ready to load'} <Text span c="teal" fw={700}>{selectedModel.name}</Text>. {selectedIsLoaded ? 'Applying changes ejects and reloads this model.' : 'Choose settings, then load via the Server tab or the button below.'}</Text> : <Text size="xs" c="dimmed">Select a model to configure it before loading.</Text>}
                       </div>
                       <LoadSettingsSection title="Settings" open={settingsSectionOpen} onToggle={() => setSettingsSectionOpen(!settingsSectionOpen)}>
