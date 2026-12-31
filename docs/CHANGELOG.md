@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 (2026-12-31)
 
 - **A server started with `llmeter server start` keeps running when the desktop app quits.** The open app held the server's port even while its own server was stopped, so the command reported a start that had failed. The app now takes the port only when its server is started. Quitting the app also no longer deletes the PID file of a server started from the command line, which made `server status` say "stopped" and `server stop` fail.
 - `llmeter server start` returns once the server answers, and reports an error when it cannot start, for example because another program uses the port. The app's Start button reports this too.
 - **The app and the command line work on the same server.** While a server started with `llmeter server start` runs, the desktop app loads and unloads models there, and Chat, the queue, runtime logs, downloads and the menu bar panel use it too. Before, the app kept models of its own that the API could not use. Models already loaded in the app move to the server when it starts, once their replies are finished; each leaves the app's memory first. A server started by another version of LLMeter can only be stopped in the app.
+  - After updating, stop a server that 0.2.1 or older started with `llmeter server start`, and start it again. Until then the app can only stop it, and refuses to load models or add downloads.
+- While the API server is off, the desktop app no longer holds its port, so the server's address does not open in a browser. Before, it showed a page that could not be used.
 - A chat reply that is cut off because the server ends keeps the text that arrived, marked "Interrupted". The server stops generating as soon as the app or browser tab is gone, also before the first word.
 - **The app and the command line stop the same server.** The app's Stop button now also stops a server started with `llmeter server start`; it used to hide the server and leave it running. `llmeter server stop` stops a server started in the app without closing the app.
 - A server stopped through `POST /web/admin/server/stop` ends its background process; it used to keep running without a port.
