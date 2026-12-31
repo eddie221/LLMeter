@@ -77,6 +77,7 @@ impl std::fmt::Display for ReasoningInfo {
 pub fn describe_files(model: &mut ModelRecord) {
     let kind = crate::model_runtime::model_domain(model);
     model.domain = Some(kind.into());
+    model.reads_images = crate::model_runtime::reads_images(model);
     if matches!(kind, "embedding" | "reranker") {
         model.reasoning = Some(reasoning_info(RuntimeBackend::LlamaCpp, None, None));
         return;
@@ -122,7 +123,7 @@ pub fn describe(
         RuntimeBackend::MlxEmbeddings => context_length,
     };
     let mut input_modalities = vec!["text"];
-    if backend == RuntimeBackend::LlamaCpp && model.mmproj_path.is_some() {
+    if crate::model_runtime::reads_images(model) {
         input_modalities.push("image");
     }
     ModelInfo {

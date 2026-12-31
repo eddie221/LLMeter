@@ -31,7 +31,8 @@ import { useIsCompact } from '../hooks/useIsCompact';
 import { formatBytes, downloadTextFile } from '../lib/format';
 import { REASONING_LABELS, reasoningOptions } from '../lib/reasoning';
 
-export type ChatMsgAttachment = { name: string; mime: string; size: number; kind: 'text' | 'image' | 'binary'; content: string };
+/** An attachment of a sent message; `file` is its name among the chat's stored files. */
+export type ChatMsgAttachment = { name: string; mime: string; size: number; kind: 'text' | 'image' | 'binary'; file: string };
 export type ChatMsgMeta = {
   model?: string;
   output_tokens?: number;
@@ -57,7 +58,6 @@ export type ChatRequestMessage = { role: ChatMsg['role']; content: string | Chat
 export type ChatSortBy = 'created' | 'updated' | 'tokens';
 export type ChatSortDirection = 'asc' | 'desc';
 
-const VISION_PIPELINE_TAGS = new Set(['image-text-to-text', 'visual-question-answering', 'image-to-text']);
 
 export function newChatSession(model = ''): ChatSession {
   const now = Date.now();
@@ -66,6 +66,38 @@ export function newChatSession(model = ''): ChatSession {
 
 export async function persistChatSession(userId: number, groupId: string, session: ChatSession) {
   await invoke('save_chat_session', { userId, groupId, session });
+}
+
+type ChatPlace = { userId: number; groupId: string; sessionId: string };
+
+/** Stores the files of a chat and returns what its messages keep of them. */
+function saveAttachments(place: ChatPlace, attachments: ChatAttachmentPayload[]): Promise<ChatMsgAttachment[]> {
+  return Promise.all(attachments.map(async ({ name, mime, size, kind, content }) => ({
+    name, mime, size, kind, file: await invoke<string>('save_chat_attachment', { ...place, attachment: { name, mime, size, kind, content } }),
+  })));
+}
+
+async function loadAttachment(place: ChatPlace, attachment: ChatMsgAttachment): Promise<ChatAttachmentPayload> {
+  const { name, mime, size, kind, file } = attachment;
+  return { name, mime, size, kind, content: await invoke<string>('load_chat_attachment', { ...place, file, mime: kind === 'text' ? undefined : mime }) };
+}
+
+/** An image of a sent message; its name while it loads or when its file is gone. */
+function ChatImage({ place, attachment }: { place: ChatPlace; attachment: ChatMsgAttachment }) {
+  const [src, setSrc] = useState('');
+  const { userId, groupId, sessionId } = place;
+  useEffect(() => {
+    let cancelled = false;
+    loadAttachment({ userId, groupId, sessionId }, attachment).then(loaded => { if (!cancelled) setSrc(loaded.content); }, () => {});
+    return () => { cancelled = true; };
+  }, [userId, groupId, sessionId, attachment.file]);
+  return src
+    ? <img src={src} alt={attachment.name} className="appChatThumb" title={attachment.name} />
+    : <ChatFile attachment={attachment} />;
+}
+
+function ChatFile({ attachment }: { attachment: ChatMsgAttachment }) {
+  return <div className="appChatFileThumb" title={`${attachment.name} · ${formatBytes(attachment.size)}`}><Bi name={attachmentIconClass(attachment)} /><span className="appChatFileName">{attachment.name}</span></div>;
 }
 
 export function chatTitleFromMessage(content: string) {
@@ -129,9 +161,7 @@ export function formatChatTime(timestamp?: number) {
 }
 
 export function modelSupportsImages(modelName: string, statuses: LoadedModelStatus[]): boolean {
-  const status = statuses.find(s => s.model_name === modelName);
-  if (!status) return false;
-  return Boolean(status.mmproj_path) || VISION_PIPELINE_TAGS.has(status.model_type ?? '');
+  return statuses.some(s => s.model_name === modelName && s.reads_images);
 }
 
 export function isTextLikeFile(file: File) {
@@ -159,7 +189,7 @@ export function pathsFromNativeDropPayload(payload: unknown): string[] {
   return [];
 }
 
-export function attachmentContext(attachments: ChatMsgAttachment[]) {
+export function attachmentContext(attachments: ChatAttachmentPayload[]) {
   if (attachments.length === 0) return '';
   return [
     'Attached files for this message:',
@@ -174,7 +204,7 @@ export function attachmentContext(attachments: ChatMsgAttachment[]) {
   ].join('\n');
 }
 
-export function chatPromptContent(input: string, attachments: ChatMsgAttachment[]): string | ChatContentPart[] {
+export function chatPromptContent(input: string, attachments: ChatAttachmentPayload[]): string | ChatContentPart[] {
   const imageAttachments = attachments.filter(attachment => attachment.kind === 'image' && attachment.content.startsWith('data:'));
   const textContent = [input.trim(), attachmentContext(attachments)].filter(Boolean).join('\n\n');
   if (imageAttachments.length === 0) return textContent;
@@ -390,8 +420,8 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
     return `${Math.max(1, Math.floor(diff / (day * 7)))}w`;
   };
   const sessionTokenEstimate = (session: ChatSession) => session.messages.reduce((sum, message) => {
-    const attachmentText = message.attachments?.map(attachment => attachment.kind === 'text' ? attachment.content : attachment.name).join(' ') ?? '';
-    return sum + Math.ceil(`${message.content} ${attachmentText}`.length / 4);
+    const attached = message.attachments?.reduce((length, attachment) => length + (attachment.kind === 'text' ? attachment.size : attachment.name.length), 0) ?? 0;
+    return sum + Math.ceil((message.content.length + attached) / 4);
   }, 0);
   const visibleSidebarSessions = (items: ChatSession[]) => {
     const needle = chatSearch.trim().toLowerCase();
@@ -463,19 +493,29 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
     setError(null);
   };
 
-  const duplicateSession = (session: ChatSession, groupId: string) => {
+  const duplicateSession = async (session: ChatSession, groupId: string) => {
     const now = Date.now();
+    const id = `chat_${now}_${Math.random().toString(16).slice(2)}`;
+    const from = { userId: currentUser.id, groupId, sessionId: session.id };
+    let messages: ChatMsg[];
+    try {
+      messages = await Promise.all(session.messages.map(async message => ({
+        ...message,
+        // Each chat has its own files, so that deleting one chat leaves the other whole.
+        attachments: message.attachments && await saveAttachments({ ...from, sessionId: id }, await Promise.all(message.attachments.map(attachment => loadAttachment(from, attachment)))),
+        meta: message.meta ? { ...message.meta } : undefined,
+      })));
+    } catch (err) {
+      setError(String(err));
+      return;
+    }
     const duplicate: ChatSession = {
       ...session,
-      id: `chat_${now}_${Math.random().toString(16).slice(2)}`,
+      id,
       title: `${session.title || 'New chat'} Copy`,
       createdAt: now,
       updatedAt: now,
-      messages: session.messages.map(message => ({
-        ...message,
-        attachments: message.attachments?.map(attachment => ({ ...attachment })),
-        meta: message.meta ? { ...message.meta } : undefined,
-      })),
+      messages,
     };
     setActiveGroupId(groupId);
     setSessions(prev => groupId === activeGroupId ? [duplicate, ...prev] : [duplicate, ...(sidebarSessionsByGroup[groupId] ?? [])]);
@@ -484,10 +524,20 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
     void persistChatSession(currentUser.id, groupId, duplicate).catch(err => setError(String(err)));
   };
 
-  const exportSession = (session: ChatSession, format: 'json' | 'markdown') => {
+  const exportSession = async (session: ChatSession, groupId: string, format: 'json' | 'markdown') => {
     const base = safeDownloadName(session.title || session.id, 'chat-session');
     if (format === 'json') {
-      downloadTextFile(`${base}.json`, JSON.stringify(session, null, 2), 'application/json');
+      try {
+        // The exported file stands alone, so it holds the attachments themselves.
+        const place = { userId: currentUser.id, groupId, sessionId: session.id };
+        const messages = await Promise.all(session.messages.map(async message => ({
+          ...message,
+          attachments: message.attachments && await Promise.all(message.attachments.map(attachment => loadAttachment(place, attachment))),
+        })));
+        downloadTextFile(`${base}.json`, JSON.stringify({ ...session, messages }, null, 2), 'application/json');
+      } catch (err) {
+        setError(String(err));
+      }
     } else {
       downloadTextFile(`${base}.md`, chatSessionMarkdown(session), 'text/markdown');
     }
@@ -797,12 +847,20 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
     setError(null);
     const sessionId = activeSession.id;
     const attachmentsAtSend = pendingAttachments;
+    const place = { userId: currentUser.id, groupId: activeGroupId, sessionId };
+    setLoading(true);
+    let stored: ChatMsgAttachment[];
+    try {
+      stored = await saveAttachments(place, attachmentsAtSend);
+    } catch (err) {
+      setError(String(err));
+      setLoading(false);
+      return;
+    }
     const userMsg: ChatMsg = {
       role: 'user',
       content: input.trim(),
-      attachments: attachmentsAtSend.length > 0
-        ? attachmentsAtSend.map(({ name, mime, size, kind, content }) => ({ name, mime, size, kind, content }))
-        : undefined,
+      attachments: stored.length > 0 ? stored : undefined,
       timestamp: Date.now(),
     };
     const history = [...messages, userMsg];
@@ -821,15 +879,17 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
     }));
     setInput('');
     setPendingAttachments([]);
-    setLoading(true);
+    // Earlier files go along every time, because models remember nothing between requests.
+    // A text-only model would refuse images, so it only gets their names.
+    const reload = (attachment: ChatMsgAttachment): Promise<ChatAttachmentPayload> =>
+      attachment.kind === 'text' || (attachment.kind === 'image' && visionCapable)
+        ? loadAttachment(place, attachment).catch(() => ({ ...attachment, kind: 'text' as const, content: '(This file is no longer available.)' }))
+        : Promise.resolve({ ...attachment, content: '' });
     const requestHistory = normalizeChatRequestMessages([
-      ...messages.map(msg => ({
+      ...await Promise.all(messages.map(async msg => ({
         role: msg.role,
-        // Reconstruct attachment context for LLM history (no image data, just metadata)
-        content: msg.attachments?.length
-          ? [msg.content, attachmentContext(msg.attachments)].filter(Boolean).join('\n\n')
-          : msg.content,
-      })),
+        content: msg.attachments?.length ? chatPromptContent(msg.content, await Promise.all(msg.attachments.map(reload))) : msg.content,
+      }))),
       { role: 'user', content: chatPromptContent(input, attachmentsAtSend) },
     ]);
     const skillsAtSend = activeSkills;
@@ -906,10 +966,10 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
           </Menu.Target>
           <Menu.Dropdown onClick={(event) => event.stopPropagation()}>
             <Menu.Item onClick={() => openRenameSession(session, groupId)}>Rename</Menu.Item>
-            <Menu.Item onClick={() => duplicateSession(session, groupId)}>Duplicate</Menu.Item>
+            <Menu.Item onClick={() => void duplicateSession(session, groupId)}>Duplicate</Menu.Item>
             <Menu.Label>Export</Menu.Label>
-            <Menu.Item leftSection={<Bi name="filetype-json" />} onClick={() => exportSession(session, 'json')}>JSON</Menu.Item>
-            <Menu.Item leftSection={<Bi name="markdown" />} onClick={() => exportSession(session, 'markdown')}>Markdown</Menu.Item>
+            <Menu.Item leftSection={<Bi name="filetype-json" />} onClick={() => void exportSession(session, groupId, 'json')}>JSON</Menu.Item>
+            <Menu.Item leftSection={<Bi name="markdown" />} onClick={() => void exportSession(session, groupId, 'markdown')}>Markdown</Menu.Item>
             <Menu.Item leftSection={<Bi name="folder-symlink" />} onClick={() => void revealSession(session, groupId)}>Reveal in Finder</Menu.Item>
             <Menu.Divider />
             <Menu.Item color="red" leftSection={<Bi name="trash3" />} onClick={() => deleteSession(session.id, groupId)}>Delete</Menu.Item>
@@ -1064,8 +1124,8 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                             <div className="appChatMsgAttachments">
                               {msg.attachments!.map((att, j) => (
                                 att.kind === 'image'
-                                  ? <img key={j} src={att.content} alt={att.name} className="appChatThumb" title={att.name} />
-                                  : <div key={j} className="appChatFileThumb" title={`${att.name} · ${formatBytes(att.size)}`}><Bi name={attachmentIconClass(att)} /><span className="appChatFileName">{att.name}</span></div>
+                                  ? <ChatImage key={j} place={{ userId: currentUser.id, groupId: activeGroupId, sessionId: activeSession!.id }} attachment={att} />
+                                  : <ChatFile key={j} attachment={att} />
                               ))}
                             </div>
                           )}

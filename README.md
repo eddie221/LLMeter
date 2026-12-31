@@ -111,8 +111,9 @@ fail to load and report runtime logs. Python and MLX weights are not bundled in 
 Finished prompts are cached on disk (20 GB per model by default), so a chat continues without
 being read again, even after a reload. The cache holds conversation data; deleting the model in LLMeter deletes it.
 
-This MLX integration supports text chat and text embeddings. Images and GGUF projectors
-are not supported. Embedding models run on [mlx-vlm](https://github.com/Blaizzy/mlx-vlm) in
+This MLX integration supports chat with text and images, and text embeddings. Images need a vision
+model whose conversion kept the vision weights. GGUF projectors are not supported.
+Embedding models run on [mlx-vlm](https://github.com/Blaizzy/mlx-vlm) in
 their own managed venv, installed at startup, and serve
 `/v1/embeddings` only. Add the model's own task prefixes to the input.
 

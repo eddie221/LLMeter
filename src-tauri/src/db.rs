@@ -2405,6 +2405,7 @@ fn model_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelRecord> {
         mmproj_path: row.get(10).unwrap_or(None),
         pooling_type: row.get(11).unwrap_or(None),
         domain: None,
+        reads_images: false,
         reasoning: None,
     })
 }

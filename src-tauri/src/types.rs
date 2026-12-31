@@ -205,6 +205,9 @@ pub struct ModelRecord {
     /// `None` = no chat template found, so unknown.
     #[serde(default)]
     pub reasoning: Option<crate::model_info::ReasoningInfo>,
+    /// Whether it reads images when LLMeter runs it (`model_runtime::reads_images`). Filled in with `domain`.
+    #[serde(default)]
+    pub reads_images: bool,
 }
 
 /// One request in a model's queue, as shown on the Queue page.
@@ -258,6 +261,7 @@ pub struct LoadedModelStatus {
     pub load_settings: Option<ModelLoadSettings>,
     /// Reasoning options of the model's chat template. `None` = not a thinking model.
     pub reasoning: Option<crate::reasoning::ReasoningSupport>,
+    pub reads_images: bool,
     pub error: Option<String>,
 }
 
@@ -461,11 +465,25 @@ pub struct ChatGroupRecord {
 pub struct ChatMessageRecord {
     pub role: String,
     pub content: String,
+    /// Files the user attached, as the Chat page describes them (`ChatMsgAttachment`). Their
+    /// contents are separate files, see `chat_files.rs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<serde_json::Value>,
     pub timestamp: Option<i64>,
     /// Reply stats shown under an assistant message (model, tokens, speed, timing, stop
     /// reason). Kept as opaque JSON so the frontend can add fields without a Rust change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<serde_json::Value>,
+}
+
+/// A file attached in Chat, with its content (`chat_files.rs`).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ChatAttachmentFile {
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    pub kind: String,
+    pub content: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -769,4 +787,17 @@ pub struct SpeedSample {
     pub size_bytes: i64,
     pub median_tokens_per_second: f64,
     pub samples: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_chat_messages_keep_their_attachments() {
+        let sent = serde_json::json!({ "role": "user", "content": "hi", "timestamp": 1,
+            "attachments": [{ "name": "a.png", "mime": "image/png", "size": 4, "kind": "image", "file": "abc.png" }] });
+        let saved: ChatMessageRecord = serde_json::from_value(sent.clone()).unwrap();
+        assert_eq!(serde_json::to_value(saved).unwrap(), sent);
+    }
 }
