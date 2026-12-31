@@ -182,6 +182,15 @@ fn read_pid(pid_path: &Path) -> Option<u32> {
         .and_then(|s| s.trim().parse::<u32>().ok())
 }
 
+/// Removes the PID file only if it names this process: the app must not delete the file of a
+/// server that was started from the command line, or `server stop` can no longer find it.
+pub(crate) fn remove_own_pid_file(db_path: &Path) {
+    let pid_path = pid_file_path(db_path);
+    if read_pid(&pid_path) == Some(std::process::id()) {
+        let _ = std::fs::remove_file(&pid_path);
+    }
+}
+
 pub(crate) fn process_running(pid: u32) -> bool {
     if cfg!(windows) {
         return runs_this_program(pid);
@@ -347,18 +356,18 @@ async fn daemon_main(db_path: PathBuf) -> Result<(), String> {
     db.init().inspect_err(|err| tracing::error!("cannot open the database: {err}"))?;
 
     let runtime = ModelRuntime::new();
-    crate::start_environment_check(db.clone(), runtime.clone());
     let server = ServerManager::new();
     // Lifetime auto-eject and cache TTL apply to the headless server too.
     runtime.start_auto_eject_loop();
 
     server
-        .ensure_service(db, runtime.clone(), session_store_dir)
+        .ensure_service(db.clone(), runtime.clone(), session_store_dir)
         .await
         .inspect_err(|err| tracing::error!("cannot start the server: {err}"))?;
     server.start_api();
+    crate::start_environment_check(db, runtime.clone());
 
-    // Write our own PID so 'server stop' can find us
+    // Tells `server start` that the server is up, and `server stop` where to find it.
     let pid = std::process::id();
     let pid_path = pid_file_path(&db_path);
     let _ = std::fs::write(&pid_path, pid.to_string());
@@ -368,7 +377,7 @@ async fn daemon_main(db_path: PathBuf) -> Result<(), String> {
     wait_for_shutdown_signal().await?;
     server.stop();
     runtime.shutdown_all().await;
-    let _ = std::fs::remove_file(&pid_path);
+    remove_own_pid_file(&db_path);
     Ok(())
 }
 
@@ -423,6 +432,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                         "server already running (pid={pid}) → {}",
                         crate::tls::base_url(&settings.host, settings.port)
                     );
+                    println!("if it was started in the LLMeter app, it stops when the app quits");
                     return Ok(());
                 }
             }
@@ -454,6 +464,12 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 })?;
             }
 
+            // The background process has no terminal to report a taken port to, so check here.
+            let settings = db.get_settings()?;
+            let addr = format!("{}:{}", settings.host, settings.port);
+            std::net::TcpListener::bind(&addr)
+                .map_err(|e| format!("cannot listen on {addr}: {e}; is another program using this port?"))?;
+
             let exe = std::env::current_exe()
                 .map_err(|e| format!("cannot locate current executable: {e}"))?;
 
@@ -468,18 +484,22 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             #[cfg(windows)]
             std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
 
-            let child = cmd
+            let mut child = cmd
                 .spawn()
                 .map_err(|e| format!("failed to spawn daemon: {e}"))?;
 
             let pid = child.id();
-            // Write PID immediately so 'server stop' can use it before the
-            // daemon overwrites it with its own pid (same value).
-            let _ = std::fs::write(&pid_path, pid.to_string());
-            // Do not wait — the child runs independently.
-            std::mem::forget(child);
+            // The daemon writes its PID once it accepts connections; after that it runs independently.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while read_pid(&pid_path) != Some(pid) {
+                let exited = child.try_wait().map_err(|e| e.to_string())?.is_some();
+                if exited || std::time::Instant::now() > deadline {
+                    let _ = child.kill();
+                    return Err(format!("the server did not start; see the log in {}", db_path.with_file_name("logs").display()));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
 
-            let settings = db.get_settings()?;
             println!(
                 "server started (pid={pid}) → {}",
                 crate::tls::base_url(&settings.host, settings.port)

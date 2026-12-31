@@ -41,7 +41,7 @@ export LLMETER_API_KEY="ais_..."
 llmeter status                    # API server state + loaded models
 llmeter server status             # same, explicit server namespace
 llmeter server start              # wake/open LLMeter and start the API server
-llmeter server stop               # stop API server; control service stays awake
+llmeter server stop               # stop API server
 
 llmeter ls                        # list imported local models; API server not required
 llmeter models                    # alias for ls

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A server started with `llmeter server start` keeps running when the desktop app quits.** The open app held the server's port even while its own server was stopped, so the command reported a start that had failed. The app now takes the port only when its server is started. Quitting the app also no longer deletes the PID file of a server started from the command line, which made `server status` say "stopped" and `server stop` fail.
+- `llmeter server start` returns once the server answers, and reports an error when it cannot start, for example because another program uses the port. The app's Start button reports this too.
+- The app's Stop button says how to stop a server that was started from the command line; it used to hide the server and leave it running.
+
 ## 0.2.1 (2026-12-31)
 
 - **Server commands work on Windows.** `llmeter server stop` was refused, `server status` always said "stopped", `server start` could start a second server, and `backup restore` did not notice a running server; the desktop app did not notice a server started from the command line either. `server stop` now also ends the models. A server started with `server start` keeps running when its terminal is closed.

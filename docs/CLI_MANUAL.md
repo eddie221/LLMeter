@@ -70,7 +70,7 @@ Start, stop, and inspect the background HTTP API server without opening the GUI.
 
 ### `server start`
 
-Spawns the HTTP API server as a background process and returns immediately.
+Spawns the HTTP API server as a background process and returns once it answers. The server keeps running when the desktop app is opened or quits.
 
 ```bash
 llmeter server start -u <username> -p <password>
@@ -84,7 +84,12 @@ server started (pid=12345) → http://127.0.0.1:1234
 If the server is already running the command reports it without starting a second instance:
 ```
 server already running (pid=12345) → http://127.0.0.1:1234
+if it was started in the LLMeter app, it stops when the app quits
 ```
+
+A server started with the app's Start button belongs to the app. For one that outlives the app, stop it there and run `server start`.
+
+The command fails when another program uses the port.
 
 The server process runs silently with no terminal output. A PID file is written to the same directory as the database (`llmeter-daemon.pid`).
 

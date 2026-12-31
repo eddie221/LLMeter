@@ -991,10 +991,12 @@ async fn start_server(
 fn stop_server(state: State<'_, AppState>, requester_role: String) -> Result<ServerStatus, String> {
     require_admin(&requester_role)?;
     tracing::info!("stop_server called");
+    if state.server.status().state != "running" && daemon_pid_running(&state.database_path) {
+        return Err("This server was started from the command line. Stop it with `llmeter server stop`.".into());
+    }
     let status = state.server.stop();
     // Remove PID file so `llmeter server status` reflects the stopped state
-    let pid_path = server_pid_path(&state.database_path);
-    let _ = std::fs::remove_file(&pid_path);
+    cli::remove_own_pid_file(&state.database_path);
     Ok(status)
 }
 
@@ -1436,10 +1438,6 @@ pub fn run() {
             let runtime = ModelRuntime::new();
             start_environment_check(db.clone(), runtime.clone());
             let server = ServerManager::new();
-            let auto_start_db = db.clone();
-            let auto_start_runtime = runtime.clone();
-            let auto_start_server = server.clone();
-            let auto_start_sessions = session_store_dir.clone();
             let auto_eject_runtime = runtime.clone();
             app.manage(AppState {
                 db,
@@ -1453,18 +1451,6 @@ pub fn run() {
             });
             tauri::async_runtime::spawn(async move {
                 auto_eject_runtime.start_auto_eject_loop();
-                match auto_start_server
-                    .ensure_service(auto_start_db, auto_start_runtime, auto_start_sessions)
-                    .await
-                {
-                    Ok(status) => tracing::info!(
-                        host = %status.host,
-                        port = status.port,
-                        state = %status.state,
-                        "local HTTP control service ready"
-                    ),
-                    Err(err) => tracing::warn!(error = %err, "local HTTP control service failed"),
-                }
             });
             // Ctrl-C in `tauri dev`, `kill`, logout: quit the same way as Cmd+Q.
             let signal_app = app.handle().clone();
@@ -1599,8 +1585,7 @@ pub fn run() {
                     tauri::async_runtime::spawn(async move {
                         if let Some(state) = app_handle.try_state::<AppState>() {
                             state.runtime.shutdown_all().await;
-                            let pid_path = server_pid_path(&state.database_path);
-                            let _ = std::fs::remove_file(&pid_path);
+                            cli::remove_own_pid_file(&state.database_path);
                         }
                         app_handle.exit(0);
                     });
@@ -1610,7 +1595,7 @@ pub fn run() {
                 tauri::RunEvent::Exit => {
                     if let Some(state) = app_handle.try_state::<AppState>() {
                         tauri::async_runtime::block_on(state.runtime.shutdown_all());
-                        let _ = std::fs::remove_file(server_pid_path(&state.database_path));
+                        cli::remove_own_pid_file(&state.database_path);
                     }
                 }
                 _ => {}
@@ -1631,6 +1616,12 @@ mod daemon_pid_tests {
         };
         assert!(!running(std::process::id()));
         assert!(running(std::os::unix::process::parent_id()));
+        // Quitting the app must leave the file of a server started from the command line.
+        super::cli::remove_own_pid_file(&db);
+        assert!(super::daemon_pid_running(&db));
+        running(std::process::id());
+        super::cli::remove_own_pid_file(&db);
+        assert!(!super::server_pid_path(&db).exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

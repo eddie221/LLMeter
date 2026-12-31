@@ -120,7 +120,7 @@ impl ServerManager {
                     port: settings.port,
                     error: Some(err.to_string()),
                 };
-                return Ok(inner.status.clone());
+                return Err(format!("cannot listen on {addr}: {err}"));
             }
         };
 
@@ -132,9 +132,10 @@ impl ServerManager {
                 Ok(tls) => Some(tls),
                 Err(err) => {
                     let mut inner = self.inner.lock().expect("server mutex poisoned");
+                    let message = format!("HTTPS setup failed: {err}");
                     inner.status.state = "error".into();
-                    inner.status.error = Some(format!("HTTPS setup failed: {err}"));
-                    return Ok(inner.status.clone());
+                    inner.status.error = Some(message.clone());
+                    return Err(message);
                 }
             }
         };
@@ -3468,6 +3469,8 @@ mod secure_connection_tests {
         let server = ServerManager::new();
         let status = server.start(db.clone(), ModelRuntime::new(), root.join("sessions")).await.unwrap();
         assert_eq!(status.state, "running", "{:?}", status.error);
+        // A second server cannot take the port, and must say so.
+        assert!(ServerManager::new().start(db.clone(), ModelRuntime::new(), root.join("sessions")).await.is_err());
 
         // A client that never says anything must not hold up the others.
         let _silent = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();

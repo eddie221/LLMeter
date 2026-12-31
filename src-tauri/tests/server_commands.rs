@@ -94,9 +94,18 @@ fn server_starts_reports_and_stops() {
     let (ok, text) = cli.run("server status");
     assert!(ok && text.starts_with("stopped"), "{text}");
 
+    // Another program has the port: say so, and leave no server behind.
+    let other = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let (ok, text) = cli.run("server start");
+    assert!(!ok && text.contains("cannot listen on"), "{text}");
+    drop(other);
+    let (ok, text) = cli.run("server status");
+    assert!(ok && text.starts_with("stopped"), "{text}");
+
+    // Once `server start` returns, the server answers.
     let (ok, text) = cli.run("server start");
     assert!(ok && text.starts_with("server started"), "{text}");
-    wait_for_port(port, true);
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
     let (ok, text) = cli.run("server status");
     assert!(ok && text.starts_with("running"), "{text}");
     let (ok, text) = cli.run("server start");
