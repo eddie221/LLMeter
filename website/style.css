@@ -137,6 +137,9 @@ figcaption { margin-top: 12px; color: var(--muted); font-size: 14px; }
 .steps li::before { content: counter(step); position: absolute; left: 0; top: -2px; font: 500 30px/1.2 var(--mono); color: var(--amber); }
 .steps pre { margin-top: 14px; }
 .steps p { margin-top: 6px; color: var(--soft); }
+details { margin-top: 18px; }
+summary { padding: 6px 0; color: var(--amber); cursor: pointer; }
+.steps pre + p { margin-top: 14px; }
 .after { max-width: 44em; margin-top: 40px; color: var(--soft); }
 
 table { width: 100%; max-width: 860px; margin-top: 36px; border-collapse: collapse; }

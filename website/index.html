@@ -41,7 +41,7 @@
       <h1>Put your local models on the meter.</h1>
       <div class="lede">
         <p>LLMeter is a desktop app that runs GGUF and MLX models on your computer. It serves them through OpenAI- and Anthropic-compatible APIs and records what each user and API key uses.</p>
-        <p class="actions"><a class="btn" href="#start">Install LLMeter</a> <a class="link" href="https://github.com/eddie221/LLMeter">View the source on GitHub</a></p>
+        <p class="actions"><a class="btn" href="#start">Download LLMeter</a> <a class="link" href="https://github.com/eddie221/LLMeter">View the source on GitHub</a></p>
       </div>
     </div>
   </section>
@@ -182,15 +182,26 @@ reply = client.chat.completions.create(
 
   <section id="start" class="wrap" data-meter="Get started">
     <div class="intro">
-      <h2>Build it from source</h2>
-      <p>LLMeter runs on macOS (Apple Silicon), Windows and Linux. You need <a href="https://rustup.rs/">Rust</a>, <a href="https://nodejs.org/">Node.js</a> 20.19 or later, and the <a href="https://tauri.app/start/prerequisites/">Tauri prerequisites</a>.</p>
+      <h2>Download LLMeter</h2>
+      <p>The release page has an installer for each system. Pick the file that matches yours.</p>
+      <p class="actions"><a class="btn" href="https://github.com/eddie221/LLMeter/releases/latest">Go to the latest release</a></p>
     </div>
+    <dl class="spec">
+      <div><dt>macOS</dt><dd><code>.dmg</code> for Apple Silicon. There is no build for Intel Macs.</dd></div>
+      <div><dt>Windows</dt><dd><code>.exe</code> or <code>.msi</code>, 64-bit.</dd></div>
+      <div><dt>Linux</dt><dd><code>.AppImage</code>, <code>.deb</code> or <code>.rpm</code>, 64-bit x86.</dd></div>
+    </dl>
     <ol class="steps">
-      <li><h3>Get the code and build</h3>
+      <li><h3>Install and open it</h3>
+        <p>The Mac app is not notarized by Apple, so macOS may say that it is damaged and refuse to open it. After you move it to Applications, run this once in Terminal. It removes the mark that macOS puts on downloaded files:</p>
+<pre tabindex="0"><code>xattr -cr /Applications/LLMeter.app</code></pre>
+        <p>The Windows installers are not signed either, so Windows may show a warning first.</p>
+        <details><summary>Build it from source instead</summary>
+        <p>You need <a href="https://rustup.rs/">Rust</a>, <a href="https://nodejs.org/">Node.js</a> 20.19 or later, and the <a href="https://tauri.app/start/prerequisites/">Tauri prerequisites</a>.</p>
 <pre tabindex="0"><code>git clone https://github.com/eddie221/LLMeter.git
 cd LLMeter
 npm install
-npm run tauri build</code></pre></li>
+npm run tauri build</code></pre></details></li>
       <li><h3>Create the admin and load a model</h3><p>Set up the admin account the first time you open the app. Then download or import a model in Server &amp; models, press Load model, and turn the server on so that other programs can connect.</p></li>
       <li><h3>Create an API key and connect your tools</h3><p>Create a key in Users &amp; keys. The full key is shown only once, so copy it into <a href="#connect">one of the examples above</a>.</p></li>
     </ol>
