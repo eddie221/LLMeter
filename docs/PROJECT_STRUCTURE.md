@@ -175,5 +175,5 @@ External Client (curl / OpenAI SDK)
 
 - **Single binary, three modes** — the Tauri binary acts as a GUI app, a CLI tool (`user`/`model`/`key`/`server` subcommands), or a headless daemon (`--daemon-worker`), selected before Tauri initialises.
 - **llama-server as a subprocess** — inference is delegated to a `llama-server` process managed by `model_runtime.rs`. The Tauri process proxies/streams responses.
-- **SQLite for all state** — users, API keys, loaded-model config, usage logs, and chat sessions are stored in a single SQLite file under the OS data directory.
+- **SQLite for all state** — users, API keys, loaded-model config, and usage logs are stored in a single SQLite file under the OS data directory. Chats are JSON files in the `sessions` folder next to it; `chat_files.rs` keeps their attachments in `<chat>.files/`.
 - **mmproj auto-download** — when downloading a GGUF from HuggingFace, `fetch_hf_repo_meta` checks the repo for an mmproj file and downloads it automatically after the main model; the file is excluded from the manual download list in the UI.

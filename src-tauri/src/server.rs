@@ -183,6 +183,7 @@ impl ServerManager {
                 get(web_chat_sessions).post(web_save_chat_session).layer(with_images()),
             )
             .route("/web/chat/sessions/delete", post(web_delete_chat_session))
+            .route("/web/chat/attachments", get(web_load_chat_attachment).post(web_save_chat_attachment).layer(with_images()))
             .route("/web/chat", post(web_chat).layer(with_images()))
             .route("/web/chat/cancel", post(web_chat_cancel))
             .route("/web/skills", get(web_skills))
@@ -345,6 +346,22 @@ struct WebDeleteChatGroupRequest {
 struct WebSaveChatSessionRequest {
     group_id: String,
     session: ChatSessionRecord,
+}
+
+#[derive(Debug, Deserialize)]
+struct WebSaveChatAttachmentRequest {
+    group_id: String,
+    session_id: String,
+    attachment: crate::types::ChatAttachmentFile,
+}
+
+#[derive(Debug, Deserialize)]
+struct WebChatAttachmentQuery {
+    #[serde(default)]
+    group_id: String,
+    session_id: String,
+    file: String,
+    mime: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1070,8 +1087,41 @@ async fn web_delete_chat_session(
         "{}.json",
         sanitize_storage_id(&payload.session_id, "session")
     );
-    let _ = fs::remove_file(dir.join(file_name));
+    let path = dir.join(file_name);
+    let _ = fs::remove_file(&path);
+    let _ = crate::chat_files::delete(&path);
     Json(json!({ "ok": true })).into_response()
+}
+
+/// The JSON file of one of the signed-in user's chats.
+fn web_chat_file(state: &ApiState, headers: &HeaderMap, group_id: &str, session_id: &str) -> Result<PathBuf, Response> {
+    let auth = authorize(&state.db, headers)
+        .map_err(|err| api_error(StatusCode::INTERNAL_SERVER_ERROR, &err))?
+        .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Enter a valid API key to use chat attachments."))?;
+    let dir = web_group_dir(state, auth.user_id, group_id).map_err(|err| api_error(StatusCode::INTERNAL_SERVER_ERROR, &err))?;
+    Ok(dir.join(format!("{}.json", sanitize_storage_id(session_id, "session"))))
+}
+
+async fn web_save_chat_attachment(State(state): State<ApiState>, headers: HeaderMap, Json(payload): Json<WebSaveChatAttachmentRequest>) -> Response {
+    let chat = match web_chat_file(&state, &headers, &payload.group_id, &payload.session_id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    match crate::chat_files::save(&chat, &payload.attachment) {
+        Ok(file) => Json(file).into_response(),
+        Err(err) => api_error(StatusCode::BAD_REQUEST, &err),
+    }
+}
+
+async fn web_load_chat_attachment(State(state): State<ApiState>, headers: HeaderMap, Query(query): Query<WebChatAttachmentQuery>) -> Response {
+    let chat = match web_chat_file(&state, &headers, &query.group_id, &query.session_id) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    match crate::chat_files::load(&chat, &query.file, query.mime.as_deref()) {
+        Ok(content) => Json(content).into_response(),
+        Err(err) => api_error(StatusCode::NOT_FOUND, &err),
+    }
 }
 
 async fn web_update_profile(

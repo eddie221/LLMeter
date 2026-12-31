@@ -1,5 +1,6 @@
 mod auth;
 mod backup;
+mod chat_files;
 mod chat_service;
 mod child_guard;
 mod compact;
@@ -47,15 +48,6 @@ pub struct AppState {
 }
 
 const MAX_CHAT_ATTACHMENT_BYTES: u64 = 2 * 1024 * 1024;
-
-#[derive(serde::Serialize)]
-struct ChatAttachmentFile {
-    name: String,
-    mime: String,
-    size: u64,
-    kind: String,
-    content: String,
-}
 
 fn truncate_log(s: &str, max: usize) -> String {
     let s = s.trim();
@@ -592,6 +584,16 @@ fn read_chat_attachment(path: String) -> Result<ChatAttachmentFile, String> {
 }
 
 #[tauri::command]
+fn save_chat_attachment(state: State<'_, AppState>, user_id: i64, group_id: String, session_id: String, attachment: ChatAttachmentFile) -> Result<String, String> {
+    chat_files::save(&chat_session_file_path(&state, user_id, &group_id, &session_id)?, &attachment)
+}
+
+#[tauri::command]
+fn load_chat_attachment(state: State<'_, AppState>, user_id: i64, group_id: String, session_id: String, file: String, mime: Option<String>) -> Result<String, String> {
+    chat_files::load(&chat_session_file_path(&state, user_id, &group_id, &session_id)?, &file, mime.as_deref())
+}
+
+#[tauri::command]
 fn scan_model_store(state: State<'_, AppState>) -> Result<(), String> {
     state.db.scan_model_store()
 }
@@ -899,15 +901,11 @@ fn delete_chat_session(
     session_id: String,
 ) -> Result<(), String> {
     tracing::info!("delete_chat_session called");
-    let dir = group_dir(&state, user_id, &group_id)?;
-    let path = dir.join(format!(
-        "{}.json",
-        sanitize_storage_id(&session_id, "session")
-    ));
+    let path = chat_session_file_path(&state, user_id, &group_id, &session_id)?;
     if path.exists() {
-        fs::remove_file(path).map_err(|err| err.to_string())?;
+        fs::remove_file(&path).map_err(|err| err.to_string())?;
     }
-    Ok(())
+    chat_files::delete(&path)
 }
 
 #[tauri::command]
@@ -1508,6 +1506,8 @@ pub fn run() {
             recovery_code_status,
             list_auth_events,
             read_chat_attachment,
+            save_chat_attachment,
+            load_chat_attachment,
             open_external_url,
             scan_model_store,
             list_models,

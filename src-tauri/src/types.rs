@@ -465,7 +465,8 @@ pub struct ChatGroupRecord {
 pub struct ChatMessageRecord {
     pub role: String,
     pub content: String,
-    /// Files the user attached, as the Chat page wrote them (`ChatMsgAttachment`).
+    /// Files the user attached, as the Chat page describes them (`ChatMsgAttachment`). Their
+    /// contents are separate files, see `chat_files.rs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<serde_json::Value>,
     pub timestamp: Option<i64>,
@@ -473,6 +474,16 @@ pub struct ChatMessageRecord {
     /// reason). Kept as opaque JSON so the frontend can add fields without a Rust change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<serde_json::Value>,
+}
+
+/// A file attached in Chat, with its content (`chat_files.rs`).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ChatAttachmentFile {
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    pub kind: String,
+    pub content: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -757,7 +768,7 @@ mod tests {
     #[test]
     fn saved_chat_messages_keep_their_attachments() {
         let sent = serde_json::json!({ "role": "user", "content": "hi", "timestamp": 1,
-            "attachments": [{ "name": "a.png", "mime": "image/png", "size": 4, "kind": "image", "content": "data:image/png;base64,AAAA" }] });
+            "attachments": [{ "name": "a.png", "mime": "image/png", "size": 4, "kind": "image", "file": "abc.png" }] });
         let saved: ChatMessageRecord = serde_json::from_value(sent.clone()).unwrap();
         assert_eq!(serde_json::to_value(saved).unwrap(), sent);
     }
