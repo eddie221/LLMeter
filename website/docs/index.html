@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#111316">
 <script>
   // English is the default; a visitor who chose Chinese before goes back to it.
-  try { if (localStorage.getItem('llmeter.site.lang') === 'zh') location.replace('../zh/docs/index.html' + location.hash); } catch { /* storage unavailable */ }
+  try { if (localStorage.getItem('llmeter.site.lang') === 'zh') location.replace('../zh/docs/index.html' + location.search + location.hash); } catch { /* storage unavailable */ }
 </script>
 <link rel="alternate" hreflang="en" href="https://eddie221.github.io/LLMeter/docs/">
 <link rel="alternate" hreflang="zh-Hant" href="https://eddie221.github.io/LLMeter/zh/docs/">
@@ -32,14 +32,19 @@
 
 <div class="wrap docs">
 <aside class="toc" id="toc" hidden>
+  <label for="version">LLMeter version</label>
+  <!-- Newest first; the first one is the default. -->
+  <select id="version" autocomplete="off">
+    <option>0.2.0</option>
+  </select>
   <label for="find">Search this page</label>
   <input id="find" type="search" autocomplete="off">
   <nav aria-label="Contents" aria-live="polite"></nav>
 </aside>
 
-<main class="doc" data-copy="Copy" data-copied="Copied" data-found="{n} sections found" data-none="Nothing found. Try a shorter word.">
+<main class="doc" data-latest="latest" data-copy="Copy" data-copied="Copied" data-found="{n} sections found" data-none="Nothing found. Try a shorter word.">
   <h1>LLMeter documentation</h1>
-  <p>LLMeter runs language models on your own computer, serves them through an API, and records who uses how much. This page describes version 0.2.0.</p>
+  <p>LLMeter runs language models on your own computer, serves them through an API, and records who uses how much. This page describes version <span data-version>0.2.0</span>. Versions before 0.2.0 have no manual; if you have one of those, install the <a href="https://github.com/eddie221/LLMeter/releases/latest">latest release</a>.</p>
 
   <section id="install" data-group="Start">
     <h2>Install</h2>

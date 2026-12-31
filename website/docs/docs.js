@@ -9,6 +9,31 @@ const words = doc.dataset; // in the page's language
 document.documentElement.classList.add('js');
 toc.hidden = menu.hidden = false;
 
+// ?v=0.2.0 shows the manual for that version, no ?v the newest. data-from and data-until name the first and last
+// version that an element is true for; the others are removed before the contents list and the search are built.
+const picker = document.querySelector('#version');
+const versions = [...picker.options].map(option => option.value); // newest first
+picker.options[0].value = versions[0]; // keeps the value when the label changes
+picker.options[0].text += ` (${words.latest})`;
+const asked = new URLSearchParams(location.search).get('v');
+const version = versions.includes(asked) ? asked : versions[0];
+picker.value = version;
+doc.querySelector('[data-version]').textContent = version;
+const age = v => versions.indexOf(v);
+for (const el of doc.querySelectorAll('[data-from], [data-until]')) {
+  const { from, until } = el.dataset;
+  if ((from && age(version) > age(from)) || (until && age(version) < age(until))) el.remove();
+  else el.removeAttribute('data-until'); // docs.css hides these for readers without JavaScript
+}
+picker.addEventListener('change', () => {
+  const url = new URL(location);
+  if (picker.value === versions[0]) url.searchParams.delete('v');
+  else url.searchParams.set('v', picker.value);
+  url.hash = current.id;
+  picker.value = version; // the Back button can bring this page back as it was left
+  location.assign(url);
+});
+
 // One entry per h2 and h3, with the text up to the next heading.
 const entries = [...doc.querySelectorAll('section')].flatMap(section => {
   const list = [];
@@ -70,9 +95,9 @@ input.addEventListener('keydown', event => {
   if (event.key === 'Enter' && input.value.trim()) nav.querySelector('a')?.click();
 });
 
-// The current entry is the last heading above the upper part of the window.
+// The current entry is the last heading above the upper part of the window. A jump puts an h2 at 152px.
 function follow() {
-  const next = entries.findLast(e => e.el.getBoundingClientRect().top < 140) ?? entries[0];
+  const next = entries.findLast(e => e.el.getBoundingClientRect().top < 160) ?? entries[0];
   if (next === current) return;
   current = next;
   if (!input.value.trim()) render();
@@ -98,8 +123,9 @@ for (const pre of doc.querySelectorAll('pre')) {
 // The copy buttons and late fonts can move the section that the address points to.
 if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
 
-// Keep the place when the language changes; the ids are the same in both. Only a click is remembered.
+// Keep the version and the place when the language changes; the ids are the same in both. Only a click is remembered.
 document.querySelector('.lang[data-lang]').addEventListener('click', event => {
+  event.currentTarget.search = location.search;
   event.currentTarget.hash = current.id;
   try { localStorage.setItem('llmeter.site.lang', event.currentTarget.dataset.lang); } catch { /* storage unavailable */ }
 });

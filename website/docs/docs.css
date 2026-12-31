@@ -6,7 +6,8 @@ html { scroll-behavior: auto; } /* The page is long: jump to a section at once. 
 
 .toc { position: sticky; top: 64px; align-self: start; max-height: calc(100vh - 64px); overflow-y: auto; padding: 32px 12px 48px 4px; }
 .toc label { display: block; margin-bottom: 8px; color: var(--muted); font-size: 14px; }
-.toc input { width: 100%; min-height: 44px; padding: 0 14px; background: var(--panel); border: 1px solid #6b7480; border-radius: 8px; color: var(--text); font: 16px var(--sans); }
+.toc select { margin-bottom: 18px; }
+.toc input, .toc select { width: 100%; min-height: 44px; padding: 0 14px; background: var(--panel); border: 1px solid #6b7480; border-radius: 8px; color: var(--text); font: 16px var(--sans); }
 .toc nav { margin-top: 20px; }
 .toc p { margin: 18px 0 4px; color: var(--muted); font-size: 14px; }
 .toc a { display: block; padding: 5px 12px; border-left: 2px solid var(--line); color: var(--soft); font-size: 15px; line-height: 1.5; text-decoration: none; }
@@ -15,6 +16,7 @@ html { scroll-behavior: auto; } /* The page is long: jump to a section at once. 
 .toc a[aria-current] { border-color: var(--amber); color: var(--amber); }
 .toc small { display: block; color: var(--muted); font-size: 13px; }
 
+.doc [data-until] { display: none; } /* Old versions only; docs.js shows the ones it needs. */
 .doc { max-width: 780px; padding: 40px 0; }
 .doc h1 { font-size: clamp(32px, 4vw, 46px); }
 .doc > section { padding-top: 64px !important; }
