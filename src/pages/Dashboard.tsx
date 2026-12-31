@@ -778,7 +778,6 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
       <MeterCard view={view} onViewChange={setView} cost={cost} activeDays={activeDays} rangeText={rangeText} total={totalTokens} readouts={readouts} inputShare={totalTokens > 0 ? (data?.input_tokens ?? 0) / totalTokens : null} peak={peakDay && peakDay.total_tokens > 0 ? `${shortDate(peakDay.day)} · ${formatCompact(peakDay.total_tokens)} tokens` : null} />
       <LoadedModelsCard models={queue.data?.models ?? null} />
     </div>
-    <CurrentUsageCard usage={filterUserId ? usage.data?.filter((row) => row.target_id === Number(filterUserId)) : usage.data} error={usage.error} table={scope === 'all' && !filterUserId} />
     <div className="meterHeader">
       <Text component="h2" className="lbl cardTitle">{isCost ? 'Cost share' : 'Usage share'}</Text>
       <ViewSwitch view={view} onChange={setView} />
@@ -841,5 +840,6 @@ export function DashboardPage({ currentUser }: { currentUser: UserAccount }) {
         <Table.ScrollContainer minWidth={isPhone ? 0 : 760}><Table mt="md" className="stackTable"><Table.Thead><Table.Tr><Table.Th>Model</Table.Th><Table.Th>Provider</Table.Th><Table.Th>Requests</Table.Th><Table.Th>Input</Table.Th><Table.Th>Output</Table.Th><Table.Th>Total</Table.Th></Table.Tr></Table.Thead><Table.Tbody>{modelBreakdownTable.rows.map((item) => <Table.Tr key={item.model}><Table.Td data-label="Model">{item.model}</Table.Td><Table.Td data-label="Provider"><Badge color="green" variant="light">Local</Badge></Table.Td><Table.Td data-label="Requests">{item.requests.toLocaleString()}</Table.Td><Table.Td data-label="Input">{item.input_tokens.toLocaleString()}</Table.Td><Table.Td data-label="Output">{item.output_tokens.toLocaleString()}</Table.Td><Table.Td data-label="Total">{(item.input_tokens + item.output_tokens).toLocaleString()}</Table.Td></Table.Tr>)}</Table.Tbody></Table></Table.ScrollContainer>{modelBreakdownTable.noMatches ? <NoMatches search={modelBreakdownTable.search} filtered={modelBreakdownTable.filtersActive} /> : null}
       </>}
     </Card>
+    <CurrentUsageCard usage={filterUserId ? usage.data?.filter((row) => row.target_id === Number(filterUserId)) : usage.data} error={usage.error} table={scope === 'all' && !filterUserId} />
   </Stack>;
 }
