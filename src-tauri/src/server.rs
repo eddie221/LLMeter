@@ -1,5 +1,5 @@
 use crate::auth::{now_ts, token_estimate};
-use crate::db::{AuthContext, Db, SOURCE_WEB, WEB_SESSION_LABEL};
+use crate::db::{APP_SESSION_LABEL, AuthContext, Db, SOURCE_WEB, WEB_SESSION_LABEL};
 use crate::inference::{
     PartialReply,
     run_chat, run_chat_with, ChatCompletionRequest, ChatCompletionResponse, ChatMessage,
@@ -177,6 +177,7 @@ impl ServerManager {
             .route("/web/admin/models/eject", post(web_admin_eject_model))
             .route("/web/admin/models/delete", post(web_admin_delete_model))
             .route("/web/admin/downloads", get(web_admin_downloads).post(web_admin_queue_download))
+            .route("/web/admin/downloads/clear", post(web_admin_clear_downloads))
             .route("/web/admin/downloads/cancel", post(web_admin_cancel_download))
             .route(
                 "/web/chat/groups",
@@ -882,6 +883,14 @@ async fn web_admin_cancel_download(State(state): State<ApiState>, headers: Heade
     }
 }
 
+async fn web_admin_clear_downloads(State(state): State<ApiState>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_web_admin(&state.db, &headers) {
+        return response;
+    }
+    state.runtime.downloads.clear();
+    Json(json!({ "ok": true })).into_response()
+}
+
 async fn web_admin_delete_model(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -1238,7 +1247,7 @@ async fn web_api_keys(State(state): State<ApiState>, headers: HeaderMap) -> Resp
             // Admins can see all keys via the admin panel.
             let visible: Vec<_> = keys
                 .into_iter()
-                .filter(|k| k.label != WEB_SESSION_LABEL)
+                .filter(|k| k.label != WEB_SESSION_LABEL && k.label != APP_SESSION_LABEL)
                 .collect();
             Json(visible).into_response()
         }
@@ -2918,6 +2927,9 @@ struct WebChatRequest {
     messages: Vec<ChatMessage>,
     params: Option<crate::types::InferenceParams>,
     request_id: Option<String>,
+    /// The desktop app on this computer sent it. Only names the source in the request log.
+    #[serde(default)]
+    desktop: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2954,13 +2966,14 @@ async fn web_chat(
         let delta_tx = tx.clone();
         let cancel_runtime = runtime.clone();
         let cancel_id = chat_id.clone();
+        let stop_id = chat_id.clone();
         let on_delta = move |delta: &str| {
             // The browser went away (tab closed, connection dropped): stop generating.
             if delta_tx.send(sse_event(json!({ "type": "delta", "delta": delta }))).is_err() {
                 cancel_runtime.cancel_chat(&cancel_id);
             }
         };
-        let result = crate::chat_service::run_app_chat(
+        let reply = crate::chat_service::run_app_chat(
             &db,
             &runtime,
             crate::chat_service::AppChatRequest {
@@ -2969,11 +2982,19 @@ async fn web_chat(
                 messages: payload.messages,
                 params: payload.params,
                 request_id: Some(chat_id),
-                source: "web",
+                source: if payload.desktop { "desktop" } else { "web" },
             },
             &on_delta,
-        )
-        .await;
+        );
+        tokio::pin!(reply);
+        let result = tokio::select! {
+            result = &mut reply => result,
+            // Also before the first word, while the model is still reading or thinking.
+            () = tx.closed() => {
+                runtime.cancel_chat(&stop_id);
+                reply.await
+            }
+        };
         let _ = tx.send(sse_event(match result {
             Ok(result) => json!({ "type": "done", "result": result }),
             Err(message) => json!({ "type": "error", "message": message }),

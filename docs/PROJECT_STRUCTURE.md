@@ -92,6 +92,8 @@ src-tauri/src/
 ├── tls.rs              # HTTPS for other computers: certificates and the listener that takes TLS and HTTP
 ├── skills.rs           # SKILL.md parsing for skills (instruction packs added to the system prompt)
 ├── model_runtime.rs    # llama-server process lifecycle (start/stop/health) (~396 lines)
+├── server_link.rs      # Finds the server the app or `llmeter server start` runs on this computer
+├── shared_server.rs    # Lets the desktop app work on the command-line server
 ├── server.rs           # Axum HTTP server — OpenAI-compatible /v1/ routes (~1 733 lines)
 └── types.rs            # Shared Rust types and Serde structs (~265 lines)
 ```

@@ -86,6 +86,8 @@ If the server is already running the command reports it without starting a secon
 server already running (pid=12345) → http://127.0.0.1:1234
 ```
 
+While this server runs, the desktop app works on it: loading models, Chat, the queue, runtime logs and downloads. Models that were loaded in the app move to the server. The app and the server must be the same version; otherwise the app can only stop it.
+
 A server started with the app's Start button stops when the app quits, and the command says so. For one that outlives the app, stop it there and run `server start`.
 
 The command fails when another program uses the port.

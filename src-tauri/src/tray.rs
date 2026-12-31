@@ -5,7 +5,7 @@
 //! their load settings, and the request queue. The panel hides itself when it loses focus,
 //! so it behaves like a menu bar popover. The right-click menu opens the main window or quits.
 
-use crate::types::{LoadedModelStatus, ModelLoadSettings, QueueModelSummary, ServerStatus};
+use crate::types::{LoadedModelStatus, ModelLoadSettings, QueueModelSummary, QueueSnapshot, ServerStatus};
 use crate::AppState;
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -91,7 +91,7 @@ pub async fn tray_snapshot(state: State<'_, AppState>) -> Result<TraySnapshot, S
     status.port = settings.port;
     if status.state != "running" && crate::server_link::other(state.db.data_dir()).is_some() {
         status.state = "running".into();
-        status.error = None;
+        status.error = state.follower.shared_for_new_work().err();
     }
     let server = TrayServer {
         status,
@@ -101,15 +101,24 @@ pub async fn tray_snapshot(state: State<'_, AppState>) -> Result<TraySnapshot, S
         max_queue_length: Some(settings.max_queue_length.unwrap_or(crate::types::DEFAULT_MAX_QUEUE_LENGTH)).filter(|n| *n > 0),
         queue_timeout_secs: Some(settings.queue_timeout_secs.unwrap_or(crate::types::DEFAULT_QUEUE_TIMEOUT_SECS)).filter(|n| *n > 0),
     };
-    let models = state
-        .runtime
-        .statuses()
-        .await
+    let shared = state.follower.shared();
+    // A server that just ended counts as one without models.
+    let statuses = match &shared {
+        Some(server) => server.statuses().await.unwrap_or_default(),
+        None => state.runtime.statuses().await,
+    };
+    let models = statuses
         .into_iter()
         .filter_map(|s| tray_model(&state.db, s))
         .collect();
     // Per-model counts only; whose requests they are stays on the Queue page.
-    let queue = state.runtime.queue_snapshot(0, false).await.models;
+    let queue = match &shared {
+        Some(server) => match server.admin() {
+            Ok(admin) => server.get::<QueueSnapshot>(admin, "/web/queue").await.map(|queue| queue.models).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        },
+        None => state.runtime.queue_snapshot(0, false).await.models,
+    };
     Ok(TraySnapshot { server, models, queue })
 }
 

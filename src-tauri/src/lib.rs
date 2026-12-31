@@ -20,17 +20,19 @@ mod reasoning;
 mod runtime_backend;
 mod server;
 mod server_link;
+mod shared_server;
 mod skills;
 mod tls;
 mod tray;
 mod types;
 
-use crate::db::{Db, SOURCE_DESKTOP};
-use crate::model_downloads::{DownloadJob, DownloadRequest};
+use crate::db::{Db, APP_SESSION_LABEL, SOURCE_DESKTOP};
 use crate::model_runtime::ModelRuntime;
 use crate::server::ServerManager;
+use crate::shared_server::ServerFollower;
 use crate::types::*;
 use base64::{engine::general_purpose, Engine as _};
+use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -40,6 +42,8 @@ pub struct AppState {
     db: Db,
     runtime: ModelRuntime,
     server: ServerManager,
+    /// The server started from the command line, which replaces `runtime` while it runs.
+    follower: ServerFollower,
     app_data_dir: PathBuf,
     database_path: PathBuf,
     session_store_dir: PathBuf,
@@ -601,7 +605,10 @@ fn scan_model_store(state: State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command]
 async fn list_models(state: State<'_, AppState>) -> Result<Vec<ModelRecord>, String> {
-    let loaded_ids = state.runtime.loaded_model_ids().await;
+    let loaded_ids: Vec<i64> = match state.follower.shared() {
+        Some(server) => server.statuses().await.unwrap_or_default().iter().filter(|model| model.loaded).filter_map(|model| model.model_id).collect(),
+        None => state.runtime.loaded_model_ids().await,
+    };
     let mut models = state.db.list_models()?;
     for model in &mut models {
         if loaded_ids.contains(&model.id) {
@@ -628,7 +635,11 @@ async fn delete_model(
 ) -> Result<(), String> {
     require_admin(&requester_role)?;
     tracing::info!("delete_model called");
+    let server = state.follower.shared_for_new_work()?;
     state.runtime.eject_model_id(model_id).await?;
+    if let Some(server) = server {
+        return server.post(server.admin()?, "/web/admin/models/delete", json!({ "model_id": model_id })).await.map(|_| ());
+    }
     state.db.delete_model(model_id)
 }
 
@@ -681,29 +692,47 @@ async fn refresh_model_type(
 }
 
 #[tauri::command]
-#[tracing::instrument(skip_all, fields(repo = %input.repo), err)]
-async fn queue_download(state: State<'_, AppState>, input: DownloadRequest, requester_role: String) -> Result<DownloadJob, String> {
+#[tracing::instrument(skip_all, err)]
+async fn queue_download(state: State<'_, AppState>, input: Value, requester_role: String) -> Result<Value, String> {
     require_admin(&requester_role)?;
-    state.runtime.downloads.add(&state.db, input).await
+    if let Some(server) = state.follower.shared_for_new_work()? {
+        return server.post(server.admin()?, "/web/admin/downloads", input).await;
+    }
+    let input = serde_json::from_value(input).map_err(|err| err.to_string())?;
+    Ok(json!(state.runtime.downloads.add(&state.db, input).await?))
 }
 
 #[tauri::command]
-fn list_downloads(state: State<'_, AppState>, requester_role: String) -> Result<Vec<DownloadJob>, String> {
+async fn list_downloads(state: State<'_, AppState>, requester_role: String) -> Result<Vec<Value>, String> {
     require_admin(&requester_role)?;
-    Ok(state.runtime.downloads.list())
+    let mut own = state.runtime.downloads.list();
+    let Some(server) = state.follower.shared() else {
+        return Ok(own.iter().map(|job| json!(job)).collect());
+    };
+    // Downloads the app began before the server started end in the app. Their ids are negative
+    // here, because the server counts from 1 too.
+    own.iter_mut().for_each(|job| job.id = -job.id);
+    let jobs: Vec<Value> = server.get(server.admin()?, "/web/admin/downloads").await?;
+    Ok(own.iter().map(|job| json!(job)).chain(jobs).collect())
 }
 
 #[tauri::command]
-fn cancel_download(state: State<'_, AppState>, id: i64, requester_role: String) -> Result<(), String> {
+async fn cancel_download(state: State<'_, AppState>, id: i64, requester_role: String) -> Result<(), String> {
     require_admin(&requester_role)?;
-    state.runtime.downloads.cancel(id)
+    match state.follower.shared() {
+        Some(server) if id > 0 => server.post(server.admin()?, "/web/admin/downloads/cancel", json!({ "id": id })).await.map(|_| ()),
+        _ => state.runtime.downloads.cancel(id.abs()),
+    }
 }
 
 /// Removes the downloads that have ended from the list.
 #[tauri::command]
-fn clear_downloads(state: State<'_, AppState>, requester_role: String) -> Result<(), String> {
+async fn clear_downloads(state: State<'_, AppState>, requester_role: String) -> Result<(), String> {
     require_admin(&requester_role)?;
     state.runtime.downloads.clear();
+    if let Some(server) = state.follower.shared() {
+        server.post(server.admin()?, "/web/admin/downloads/clear", json!({})).await?;
+    }
     Ok(())
 }
 
@@ -999,6 +1028,7 @@ async fn stop_server(state: State<'_, AppState>, requester_role: String) -> Resu
         tokio::task::spawn_blocking(move || cli::stop_process(server.pid)).await.map_err(|err| err.to_string())??;
         // On Windows the process had no chance to remove it.
         let _ = std::fs::remove_file(server_link::pid_path(state.db.data_dir()));
+        state.follower.leave();
     }
     let status = state.server.stop();
     // Remove PID file so `llmeter server status` reflects the stopped state
@@ -1028,7 +1058,7 @@ fn get_public_server_status(state: State<'_, AppState>) -> Result<ServerStatus, 
     // If the in-process server isn't running, check for a CLI-started daemon process
     if status.state != "running" && server_link::other(state.db.data_dir()).is_some() {
         status.state = "running".into();
-        status.error = None;
+        status.error = state.follower.shared_for_new_work().err();
     }
     Ok(status)
 }
@@ -1045,6 +1075,11 @@ async fn load_model(
 ) -> Result<Vec<LoadedModelStatus>, String> {
     require_admin(&requester_role)?;
     tracing::info!("load_model started");
+    if let Some(server) = state.follower.shared_for_new_work()? {
+        return server
+            .load_model(json!({ "model_id": model_id, "context_length": context_length, "n_threads": n_threads, "load_settings": load_settings }))
+            .await;
+    }
     let statuses = state
         .runtime
         .load_model(
@@ -1068,13 +1103,19 @@ async fn eject_model(
 ) -> Result<Vec<LoadedModelStatus>, String> {
     require_admin(&requester_role)?;
     tracing::info!("eject_model called");
-    state.runtime.eject_model(model_name).await
+    match state.follower.shared() {
+        Some(server) => server.eject_model(model_name).await,
+        None => state.runtime.eject_model(model_name).await,
+    }
 }
 
 #[tauri::command]
 #[tracing::instrument(skip_all)]
 async fn loaded_model_status(state: State<'_, AppState>) -> Result<Vec<LoadedModelStatus>, String> {
-    Ok(state.runtime.statuses().await)
+    match state.follower.shared() {
+        Some(server) => server.statuses().await,
+        None => Ok(state.runtime.statuses().await),
+    }
 }
 
 #[tauri::command]
@@ -1084,7 +1125,13 @@ async fn get_model_logs(
     requester_role: String,
 ) -> Result<Vec<String>, String> {
     require_admin(&requester_role)?;
-    Ok(state.runtime.logs().await)
+    match state.follower.shared() {
+        Some(server) => {
+            let mut answer: Value = server.get(server.admin()?, "/web/admin/models/logs").await?;
+            serde_json::from_value(answer["lines"].take()).map_err(|err| err.to_string())
+        }
+        None => Ok(state.runtime.logs().await),
+    }
 }
 
 #[tauri::command]
@@ -1095,7 +1142,10 @@ async fn clear_model_logs(
 ) -> Result<(), String> {
     require_admin(&requester_role)?;
     tracing::info!("model logs cleared");
-    state.runtime.clear_logs().await;
+    match state.follower.shared() {
+        Some(server) => drop(server.post(server.admin()?, "/web/admin/models/logs/clear", json!({})).await?),
+        None => state.runtime.clear_logs().await,
+    }
     Ok(())
 }
 
@@ -1144,7 +1194,9 @@ fn list_api_keys(
     state: State<'_, AppState>,
     user_id: Option<i64>,
 ) -> Result<Vec<ApiKeyRecord>, String> {
-    state.db.list_api_keys(user_id)
+    let mut keys = state.db.list_api_keys(user_id)?;
+    keys.retain(|key| key.label != APP_SESSION_LABEL);
+    Ok(keys)
 }
 
 #[tauri::command]
@@ -1205,6 +1257,10 @@ async fn queue_status(
     requester_role: String,
     scope: Option<String>,
 ) -> Result<crate::types::QueueSnapshot, String> {
+    if let Some(server) = state.follower.shared() {
+        let scope = if scope.as_deref() == Some("all") { "all" } else { "mine" };
+        return server.get(requester_user_id, &format!("/web/queue?scope={scope}")).await;
+    }
     Ok(crate::model_runtime::queue_status(
         &state.db,
         &state.runtime,
@@ -1231,6 +1287,10 @@ async fn chat(
             let _ = app.emit("chat-delta", serde_json::json!({ "request_id": id, "delta": delta }));
         }
     };
+    if let Some(server) = state.follower.shared() {
+        let body = json!({ "model": model, "messages": messages, "params": params, "request_id": request_id, "desktop": true });
+        return server.chat(user_id, body, &on_delta).await;
+    }
     crate::chat_service::run_app_chat(
         &state.db,
         &state.runtime,
@@ -1341,8 +1401,13 @@ fn get_speed_calibration(state: State<'_, AppState>) -> Result<Vec<SpeedSample>,
 }
 
 #[tauri::command]
-fn cancel_chat(state: State<'_, AppState>, request_id: String) {
+async fn cancel_chat(state: State<'_, AppState>, user_id: i64, request_id: String) -> Result<(), String> {
+    // A reply that began before the server started is still the app's own.
     state.runtime.cancel_chat(&request_id);
+    if let Some(server) = state.follower.shared() {
+        server.post(user_id, "/web/chat/cancel", json!({ "request_id": request_id })).await?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1423,10 +1488,18 @@ pub fn run() {
             start_environment_check(db.clone(), runtime.clone());
             let server = ServerManager::new();
             let auto_eject_runtime = runtime.clone();
+            // Left behind if the app crashed.
+            for user in db.list_users().unwrap_or_default() {
+                let _ = db.delete_labeled_api_keys(user.id, APP_SESSION_LABEL);
+            }
+            let follower = ServerFollower::default();
+            let (follow, follow_db, follow_runtime) = (follower.clone(), db.clone(), runtime.clone());
+            tauri::async_runtime::block_on(follow.follow(&follow_db, &follow_runtime));
             app.manage(AppState {
                 db,
                 runtime,
                 server,
+                follower: follower.clone(),
                 app_data_dir,
                 database_path: db_path,
                 session_store_dir,
@@ -1435,6 +1508,10 @@ pub fn run() {
             });
             tauri::async_runtime::spawn(async move {
                 auto_eject_runtime.start_auto_eject_loop();
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    follow.follow(&follow_db, &follow_runtime).await;
+                }
             });
             // Ctrl-C in `tauri dev`, `kill`, logout: quit the same way as Cmd+Q.
             let signal_app = app.handle().clone();
@@ -1569,6 +1646,7 @@ pub fn run() {
                     tauri::async_runtime::spawn(async move {
                         if let Some(state) = app_handle.try_state::<AppState>() {
                             state.runtime.shutdown_all().await;
+                            state.follower.leave();
                             server_link::withdraw(state.db.data_dir());
                         }
                         app_handle.exit(0);
@@ -1579,6 +1657,7 @@ pub fn run() {
                 tauri::RunEvent::Exit => {
                     if let Some(state) = app_handle.try_state::<AppState>() {
                         tauri::async_runtime::block_on(state.runtime.shutdown_all());
+                        state.follower.leave();
                         server_link::withdraw(state.db.data_dir());
                     }
                 }

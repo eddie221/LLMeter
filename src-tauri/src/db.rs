@@ -683,8 +683,8 @@ impl Db {
                  FROM api_keys
                  JOIN users ON users.id = api_keys.user_id
                  WHERE api_keys.secret_hash = ?1 AND api_keys.enabled = 1 AND users.enabled = 1
-                 AND (api_keys.label != ?2 OR api_keys.created_at > ?3)",
-                params![secret_hash, WEB_SESSION_LABEL, now_ts() - WEB_SESSION_TTL_SECS],
+                 AND (api_keys.label NOT IN (?2, ?4) OR api_keys.created_at > ?3)",
+                params![secret_hash, WEB_SESSION_LABEL, now_ts() - WEB_SESSION_TTL_SECS, APP_SESSION_LABEL],
                 |row| {
                     Ok(AuthContext {
                         user_id: row.get(0)?,
@@ -1780,6 +1780,9 @@ pub const LOCKOUT_SECS: i64 = 15 * 60;
 pub const TEMP_PASSWORD_TTL_SECS: i64 = 24 * 60 * 60;
 /// Label of the API key a browser sign-in creates (one per user).
 pub const WEB_SESSION_LABEL: &str = "Web session";
+/// Label of the API key the desktop app uses with a server started from the command line. The
+/// app deletes it when it quits, and at its next start after a crash.
+pub const APP_SESSION_LABEL: &str = "Desktop app session";
 /// A browser has to sign in again after this long.
 pub const WEB_SESSION_TTL_SECS: i64 = 30 * 24 * 60 * 60;
 
