@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLMeter documentation</title>
+<meta name="description" content="How to install LLMeter, load local models, connect Claude Code and other clients, manage users and limits, and use the command line.">
+<meta name="theme-color" content="#111316">
+<script>
+  // English is the default; a visitor who chose Chinese before goes back to it.
+  try { if (localStorage.getItem('llmeter.site.lang') === 'zh') location.replace('../zh/docs/index.html' + location.hash); } catch { /* storage unavailable */ }
+</script>
+<link rel="alternate" hreflang="en" href="https://eddie221.github.io/LLMeter/docs/">
+<link rel="alternate" hreflang="zh-Hant" href="https://eddie221.github.io/LLMeter/zh/docs/">
+<link rel="icon" href="../img/icon.png">
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="docs.css">
+<script src="docs.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#install">Skip to main content</a>
+
+<header class="top">
+  <a class="brand" href="../index.html" aria-label="LLMeter home page">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 12l5-4"/></svg>
+    LLMeter
+  </a>
+  <button class="menuBtn" type="button" aria-expanded="false" aria-controls="toc" hidden>Contents</button>
+  <a class="lang here" href="https://github.com/eddie221/LLMeter/releases/latest">Download</a>
+  <a class="lang" href="../zh/docs/index.html" lang="zh-Hant" hreflang="zh-Hant" data-lang="zh">中文</a>
+</header>
+
+<div class="wrap docs">
+<aside class="toc" id="toc" hidden>
+  <label for="find">Search this page</label>
+  <input id="find" type="search" autocomplete="off">
+  <nav aria-label="Contents" aria-live="polite"></nav>
+</aside>
+
+<main class="doc" data-copy="Copy" data-copied="Copied" data-found="{n} sections found" data-none="Nothing found. Try a shorter word.">
+  <h1>LLMeter documentation</h1>
+  <p>LLMeter runs language models on your own computer, serves them through an API, and records who uses how much. This page describes version 0.2.0.</p>
+
+  <section id="install" data-group="Start">
+    <h2>Install</h2>
+    <p>Get the file for your system from the <a href="https://github.com/eddie221/LLMeter/releases/latest">latest release</a>.</p>
+
+    <h3 id="macos">macOS</h3>
+    <p>You need a Mac with Apple Silicon. There is no build for Intel Macs.</p>
+    <ol>
+      <li>Open the <code>.dmg</code> and move LLMeter to Applications.</li>
+      <li>Run this once in Terminal. The app is not notarized by Apple, so macOS may otherwise say that it is damaged. The command removes the mark that macOS puts on downloaded files.
+<pre tabindex="0"><code>xattr -cr /Applications/LLMeter.app</code></pre></li>
+      <li>Open LLMeter.</li>
+    </ol>
+
+    <h3 id="windows">Windows</h3>
+    <p>Run the <code>.exe</code> or the <code>.msi</code> (64-bit). The installers are not signed, so Windows may show a warning first. Windows runs GGUF models; MLX models need a Mac.</p>
+
+    <h3 id="linux">Linux</h3>
+    <p>The packages are for 64-bit x86. Linux runs GGUF models.</p>
+<pre tabindex="0"><code># Debian, Ubuntu
+sudo apt install ./LLMeter_*_amd64.deb
+
+# Fedora
+sudo dnf install ./LLMeter-*.x86_64.rpm
+
+# Any distribution
+chmod +x LLMeter_*_amd64.AppImage
+./LLMeter_*_amd64.AppImage</code></pre>
+
+    <h3 id="runtimes">What LLMeter installs itself</h3>
+    <p>Models run in separate programs. At startup LLMeter checks for them in the background and downloads what is missing, so the first start needs a network connection.</p>
+    <ul>
+      <li><b>llama-server</b> runs GGUF models. LLMeter uses the path in the server settings, then one installed on the computer, then its own download.</li>
+      <li><b>oMLX and mlx-vlm</b> run MLX chat and embedding models on Apple Silicon. The first install takes several minutes. It needs Git: if macOS offers to install the Command Line Tools, accept, then restart LLMeter.</li>
+    </ul>
+  </section>
+
+  <section id="first-run">
+    <h2>First run</h2>
+    <ol>
+      <li><b>Create the admin account.</b> The password needs at least 12 characters with uppercase, lowercase, a number and a symbol. Save the recovery codes that appear next: they reset a forgotten password.</li>
+      <li><b>Get a model.</b> Open <b>Server &amp; models → Models → Import model</b> and download one from Hugging Face, or import a file you have.</li>
+      <li><b>Load it.</b> In the <b>Server</b> tab, choose <b>Load model</b>, pick the model and confirm. It is ready when it shows READY.</li>
+      <li><b>Try it</b> in <b>Chat</b>.</li>
+      <li><b>Turn on the API server</b> with the switch in the <b>Server</b> tab if other programs should use the model.</li>
+    </ol>
+    <figure><img src="../img/docs-server.webp" width="2560" height="1400" alt="The Server tab: the API server switch, its address, the Load model button and two loaded models"></figure>
+    <p class="note">After you restart LLMeter, turn the API server on and load your models again.</p>
+    <p>Closing the window leaves LLMeter running. To stop it and its models, choose Quit in the menu bar or system tray icon.</p>
+  </section>
+
+  <section id="models" data-group="Use">
+    <h2>Models</h2>
+    <p>LLMeter runs two formats: <b>GGUF</b> on every system, and <b>MLX</b> on Apple Silicon. You can load several models at once if they fit in memory.</p>
+
+    <h3 id="download">Download a model</h3>
+    <p>In <b>Import model → Download from Hugging Face</b>, each model is marked Runs well, Tight fit or Won't run on this computer. The preference from Fastest to Smartest changes which version is recommended.</p>
+    <p>You can add several downloads; they run one after another. Quitting LLMeter clears the queue. Python files in a repo are never downloaded.</p>
+
+    <h3 id="import">Import a model you have</h3>
+    <p>In <b>Import model → Import local model</b>, enter the full path of a <code>.gguf</code> file or an MLX folder. A GGUF file is copied into LLMeter's model folder. An MLX folder is used where it is, so keep it there.</p>
+
+    <h3 id="load">Load a model</h3>
+    <figure><img src="../img/docs-load.webp" loading="lazy" width="1560" height="1384" alt="The Load model dialog with context length, compacting, auto-eject and reasoning effort"></figure>
+    <p>The dialog remembers memory and speed options for each model. To change a loaded model, edit its settings and reload it. If you load the same model twice, the second copy is named <code>name:2</code>.</p>
+    <table>
+      <thead><tr><th scope="col">Option</th><th scope="col">What it does</th></tr></thead>
+      <tbody>
+        <tr><td>Context Length</td><td>The longest conversation in tokens. The dialog shows how much fits in memory. Coding agents need a long one.</td></tr>
+        <tr><td>Compact long conversations</td><td>When a chat fills the chosen share of the context, the model summarizes the older messages and continues. Off by default. Details can be lost.</td></tr>
+        <tr><td>Auto-eject after</td><td>Unloads the model after this many idle minutes.</td></tr>
+        <tr><td>Reasoning effort</td><td>How much a thinking model thinks when a request does not say.</td></tr>
+        <tr><td>Parallel requests</td><td>How many requests the model answers at once. The rest wait in the queue.</td></tr>
+        <tr><td>KV cache options</td><td>Compress the memory that a conversation takes. Fewer bits save more and can lower quality.</td></tr>
+        <tr><td>Draft model</td><td>GGUF: a small model of the same family drafts tokens, which can speed up replies and uses more memory.</td></tr>
+        <tr><td>GPU and system RAM</td><td>GGUF: move parts of the model to system RAM when the graphics card is too small. Saves nothing on Apple Silicon.</td></tr>
+      </tbody>
+    </table>
+
+    <h3 id="images">Images</h3>
+    <p>A GGUF model reads images when it has a vision projector (mmproj). Downloads include it by default. An MLX model reads images when its conversion kept the vision weights. The model list shows which inputs each model accepts.</p>
+
+    <h3 id="embeddings">Embedding models</h3>
+    <p>For a GGUF model, turn on <b>Enable Embeddings</b> under Embeddings in the load settings. MLX embedding models turn it on themselves. They then answer <a href="#api-embeddings">the embeddings endpoint</a>.</p>
+
+    <h3 id="delete-model">Delete a model</h3>
+    <p>Unload it, then choose Delete in the <b>Models</b> tab. This removes everything LLMeter downloaded or copied for the model, including its cache. Files and folders you imported from elsewhere stay.</p>
+  </section>
+
+  <section id="chat">
+    <h2>Chat</h2>
+    <p>Choose a loaded model at the top. Each reply shows its speed, tokens, total time and time to first token. Chats are saved and can be sorted into folders, renamed, duplicated, and exported as JSON or Markdown.</p>
+
+    <h3 id="attachments">Files and images</h3>
+    <p>Attach text files, and images if the model reads them, up to 2 MB each. Follow-up questions send earlier images again, so every image takes context on each turn.</p>
+
+    <h3 id="thinking">Thinking effort</h3>
+    <p>For models that can think, a menu next to the message box offers the levels that the model has.</p>
+
+    <h3 id="skills">Skills</h3>
+    <p>A skill is a set of instructions that you turn on for a chat with the <b>Skills</b> button. Admins add them on the <b>Skills</b> page of the desktop app, in the <code>SKILL.md</code> format:</p>
+<pre tabindex="0"><code>---
+name: code-reviewer
+description: Review code for bugs and style issues.
+---
+Point out bugs first, then style. Quote the line you mean.</code></pre>
+  </section>
+
+  <section id="clients" data-group="Connect">
+    <h2>Connect your tools</h2>
+    <p>Turn on the API server, load a model, and create an API key in <b>Profile</b>. The full key is shown only once. In the examples, replace the parts in amber. <b>Server &amp; models → Server</b> has buttons that copy the model's name and an example request.</p>
+
+    <h3 id="claude-code">Claude Code</h3>
+<pre tabindex="0"><code>export ANTHROPIC_BASE_URL=http://localhost:1234
+export ANTHROPIC_AUTH_TOKEN=<i>your-api-key</i>
+export ANTHROPIC_MODEL=<i>loaded-model-name</i>
+export ANTHROPIC_DEFAULT_HAIKU_MODEL=<i>loaded-model-name</i>
+export CLAUDE_CODE_MAX_CONTEXT_TOKENS=<i>65536</i>
+claude</code></pre>
+    <p>The Haiku variable is for background tasks. Set the last one to the Context Length you loaded the model with. Claude Code sends long prompts, so load the model with a large context and pick one that is good at tool calls.</p>
+    <p>To keep the settings, put the same names in the <code>env</code> block of <code>~/.claude/settings.json</code>:</p>
+<pre tabindex="0"><code>{
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://localhost:1234",
+    "ANTHROPIC_AUTH_TOKEN": "<i>your-api-key</i>",
+    "ANTHROPIC_MODEL": "<i>loaded-model-name</i>",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "<i>loaded-model-name</i>",
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "<i>65536</i>"
+  }
+}</code></pre>
+
+    <h3 id="openai-sdk">OpenAI SDK</h3>
+<pre tabindex="0"><code>from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:1234/v1", api_key="<i>your-api-key</i>")
+reply = client.chat.completions.create(
+    model="<i>loaded-model-name</i>",
+    messages=[{"role": "user", "content": "Hello"}],
+)
+print(reply.choices[0].message.content)</code></pre>
+
+    <h3 id="other-clients">Other programs</h3>
+    <p>Any program that lets you set an OpenAI-compatible address works with these values:</p>
+    <ul>
+      <li>Base URL: <code>http://localhost:1234/v1</code></li>
+      <li>API key: your LLMeter key</li>
+      <li>Model: the name of a loaded model</li>
+    </ul>
+    <p>From another computer, use HTTPS. See <a href="#network">Other computers and phones</a>.</p>
+  </section>
+
+  <section id="api">
+    <h2>API reference</h2>
+    <p>The server listens on <code>http://127.0.0.1:1234</code> by default. The examples read your key from a variable:</p>
+<pre tabindex="0"><code>export LLMETER_API_KEY=<i>your-api-key</i></code></pre>
+    <table>
+      <thead><tr><th scope="col">Endpoint</th><th scope="col">Use</th></tr></thead>
+      <tbody>
+        <tr><td><code>GET /v1/models</code></td><td>Loaded models</td></tr>
+        <tr><td><code>POST /v1/chat/completions</code></td><td>Chat, OpenAI format</td></tr>
+        <tr><td><code>POST /v1/messages</code></td><td>Chat, Anthropic format</td></tr>
+        <tr><td><code>POST /v1/embeddings</code></td><td>Embeddings, OpenAI format</td></tr>
+        <tr><td><code>POST /api/v1/chat</code></td><td>Short form for one question</td></tr>
+        <tr><td><code>GET /web/usage</code></td><td>Your usage today and this month, with your limits</td></tr>
+      </tbody>
+    </table>
+
+    <h3 id="api-auth">Authentication</h3>
+    <p>Send the key as <code>Authorization: Bearer &lt;key&gt;</code> or <code>x-api-key: &lt;key&gt;</code>. An admin can turn off <b>Require API key</b> in the server settings; <code>/v1</code> requests then count as anonymous.</p>
+
+    <h3 id="api-models">List models</h3>
+<pre tabindex="0"><code>curl http://localhost:1234/v1/models \
+  -H "Authorization: Bearer $LLMETER_API_KEY"</code></pre>
+    <p>Besides the OpenAI fields, each model has <code>context_length</code>, <code>input_modalities</code>, <code>default_parameters</code> and <code>reasoning</code> (its thinking levels). A value that LLMeter does not know is <code>null</code>.</p>
+
+    <h3 id="api-chat">Chat completions</h3>
+<pre tabindex="0"><code>curl http://localhost:1234/v1/chat/completions \
+  -H "Authorization: Bearer $LLMETER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "<i>loaded-model-name</i>", "messages": [{"role": "user", "content": "Hello"}]}'</code></pre>
+    <ul>
+      <li><code>"stream": true</code> streams the reply.</li>
+      <li><code>temperature</code>, <code>top_p</code>, <code>top_k</code>, <code>min_p</code>, <code>repeat_penalty</code>, <code>presence_penalty</code>, <code>max_tokens</code> and <code>stop</code> override the model's defaults.</li>
+      <li><code>reasoning_effort</code> can be <code>none</code>, <code>minimal</code>, <code>low</code>, <code>medium</code>, <code>high</code>, <code>xhigh</code> or <code>max</code>. A level the model lacks becomes its nearest one.</li>
+      <li><code>tools</code> and <code>tool_choice</code> go to the model. Your program runs the tools, not LLMeter.</li>
+      <li>Send images as base64 data in <code>image_url</code>. Web addresses do not work with MLX models. A request can be up to 32 MB.</li>
+    </ul>
+
+    <h3 id="api-messages">Messages</h3>
+<pre tabindex="0"><code>curl http://localhost:1234/v1/messages \
+  -H "x-api-key: $LLMETER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "<i>loaded-model-name</i>", "max_tokens": 200, "messages": [{"role": "user", "content": "Hello"}]}'</code></pre>
+    <p>Supports streaming, tool use and images. The model is always a local one: a <code>claude-*</code> name gives an error unless you loaded a model with that name.</p>
+
+    <h3 id="api-embeddings">Embeddings</h3>
+<pre tabindex="0"><code>curl http://localhost:1234/v1/embeddings \
+  -H "Authorization: Bearer $LLMETER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "<i>loaded-embedding-model</i>", "input": ["first text", "second text"]}'</code></pre>
+    <p>If the model expects a prefix such as <code>search_query:</code>, add it to the input yourself.</p>
+
+    <h3 id="api-simple">Short form</h3>
+<pre tabindex="0"><code>curl http://localhost:1234/api/v1/chat \
+  -H "Authorization: Bearer $LLMETER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "<i>loaded-model-name</i>", "system_prompt": "Be brief.", "input": "Hello"}'</code></pre>
+    <p>The answer is in <code>output</code>.</p>
+
+    <h3 id="api-errors">Errors</h3>
+    <p>Errors come as <code>{"error": {"message": "…"}}</code>. The message says what went wrong.</p>
+    <table>
+      <thead><tr><th scope="col">Status</th><th scope="col">Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>400</code></td><td>The request is not valid, the model is unknown or not loaded, or the prompt is longer than the context.</td></tr>
+        <tr><td><code>401</code></td><td>The API key is missing or wrong.</td></tr>
+        <tr><td><code>403</code></td><td>Another computer used <code>http://</code>. Use <code>https://</code>.</td></tr>
+        <tr><td><code>429</code></td><td>A usage limit is reached, or too many requests are waiting for the model.</td></tr>
+        <tr><td><code>503</code></td><td>The API server is off, or the request waited too long in the queue.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="network">
+    <h2>Other computers and phones</h2>
+    <p>At first only this computer can reach the server. To let others in:</p>
+    <ol>
+      <li>Open <b>Server &amp; models → Server → Settings</b>. Set <b>Host</b> to <code>0.0.0.0</code>, turn on <b>Allow non-localhost bind</b> and save.</li>
+      <li>Restart LLMeter and turn the API server on. If the firewall asks, allow LLMeter on your private network.</li>
+      <li>On the other device, open <code>https://&lt;this computer's IP address&gt;:1234</code>.</li>
+    </ol>
+    <p>Other computers have to use <code>https://</code>. This computer can keep using <code>http://localhost:1234</code>.</p>
+
+    <h3 id="certificate">Trust the certificate</h3>
+    <p>LLMeter makes its own certificate, so other devices show a warning until they trust it. Copy <code>llmeter-ca.crt</code> to each device and install it once. <b>Settings → Connect other devices → Installation guide</b> has the steps for Windows, macOS, iPhone and iPad, Android and Linux.</p>
+    <ul>
+      <li>Claude Code uses the system's certificates. Restart it afterwards.</li>
+      <li>Other Node.js programs: <code>NODE_EXTRA_CA_CERTS=/path/to/llmeter-ca.crt</code></li>
+      <li>curl: <code>--cacert /path/to/llmeter-ca.crt</code></li>
+    </ul>
+    <p class="note">Never copy <code>llmeter-ca-key.pem</code>. Whoever has it can pose as your server.</p>
+
+    <h3 id="web">Web interface</h3>
+    <p>The server's address also opens LLMeter in a browser: Dashboard, Chat, Queue, Logs, Profile, and a read-only list of models and skills. Managing models, users and settings needs the desktop app or the command line.</p>
+    <p>To reach LLMeter over the internet, use a VPN, or a reverse proxy with its own certificate. LLMeter treats a proxy on the same computer as this computer.</p>
+  </section>
+
+  <section id="users" data-group="Manage">
+    <h2>Users and API keys</h2>
+    <p>Admins add accounts in <b>Users &amp; keys</b>. An <b>admin</b> manages models, users and settings and sees everyone's usage and logs. A <b>user</b> chats, creates personal API keys and sees only their own usage.</p>
+    <figure><img src="../img/docs-users.webp" loading="lazy" width="2720" height="1380" alt="Users &amp; keys: accounts with role and limits, and API keys with label and prefix"><figcaption>Demo data</figcaption></figure>
+
+    <h3 id="keys">API keys</h3>
+    <p>Everyone can create keys in <b>Profile</b>; admins can create them for others. Use one key per program: usage and limits can then be told apart, and you can delete one without breaking the rest. The full key is shown only once.</p>
+
+    <h3 id="forgot-password">Forgotten password</h3>
+    <ul>
+      <li><b>With a recovery code:</b> choose <b>Forgot password?</b> on the sign-in screen. Each code works once. Make a new set in <b>Profile</b>.</li>
+      <li><b>Through an admin:</b> <b>Reset password</b> in Users &amp; keys gives a temporary password that works for 24 hours.</li>
+      <li><b>As the admin, on the LLMeter computer:</b> choose <b>Forgot password? → This computer</b>, or run:
+<pre tabindex="0"><code>llmeter user reset-password <i>username</i></code></pre></li>
+    </ul>
+    <p>After five wrong passwords in 15 minutes, the username is locked for 15 minutes. An admin's reset unlocks it.</p>
+
+    <h3 id="delete-user">Delete a user</h3>
+    <p>This removes the account and its keys. Its usage and logs stay, marked "(deleted)".</p>
+  </section>
+
+  <section id="usage">
+    <h2>Usage, costs and limits</h2>
+    <p><b>Dashboard</b> shows tokens and requests by model, user and time range, and what each user has used today and this month. <b>Export CSV</b> saves the numbers.</p>
+
+    <h3 id="prices">Costs</h3>
+    <p>Set an input and output price per million tokens in <b>Model pricing</b>, then switch the Dashboard from Tokens to Cost. A price also applies to earlier usage. Models without a price are listed separately, not counted as $0. Thinking tokens count as output.</p>
+
+    <h3 id="limits">Limits</h3>
+    <p>You can limit cost and tokens per day and month, and requests per minute. Set the default for everyone in <b>Settings → Usage limits</b>, and different limits for one user or key with the <b>Limits</b> button in Users &amp; keys.</p>
+    <ul>
+      <li>Days start at midnight on the LLMeter computer, months on the 1st.</li>
+      <li>A cost limit does not stop models without a price. Add a price or a token limit.</li>
+      <li>Tokens count when a request ends, so requests that are already running can go over the limit.</li>
+    </ul>
+
+    <h3 id="queue">Queue</h3>
+    <p>When a model is busy, requests wait in order. <b>Queue</b> shows what runs and waits. By default a model answers one request at a time, up to 32 wait, and each waits at most 10 minutes. Change this in the server settings.</p>
+
+    <h3 id="logs">Logs</h3>
+    <p><b>Logs</b> lists every request with its prompt, reply, tokens and status.</p>
+    <p class="note">LLMeter keeps the full text of prompts and replies in its database, and admins can read them. Tell the people who use your server.</p>
+  </section>
+
+  <section id="backup">
+    <h2>Backup and restore</h2>
+    <p><b>Settings → Backup → Back up now</b> saves accounts, API keys, usage, logs, prices, skills, settings and chats in one file. You can keep working meanwhile. Models and the HTTPS certificate are not included.</p>
+    <p class="note">The file is not encrypted. It holds password hashes and chats, so keep it where only admins can open it.</p>
+    <p>To restore, choose <b>Restore</b> next to a backup in the list. It replaces all current data, saves that data as a backup first, and restarts the app. On another computer, import the models again afterwards.</p>
+    <p>For scheduled backups, use the command line:</p>
+<pre tabindex="0"><code>llmeter backup create <i>/path/to/folder</i></code></pre>
+  </section>
+
+  <section id="settings">
+    <h2>Settings and files</h2>
+    <p>Settings are in two places. <b>Settings</b> in the sidebar has storage locations, limits, backups and the certificate guide. The <b>Settings</b> button in <b>Server &amp; models → Server</b> has the server settings:</p>
+    <table>
+      <thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">Takes effect</th></tr></thead>
+      <tbody>
+        <tr><td>Host, Port</td><td><code>127.0.0.1</code>, <code>1234</code></td><td>After restarting LLMeter</td></tr>
+        <tr><td>Allow non-localhost bind</td><td>Off</td><td>After restarting LLMeter</td></tr>
+        <tr><td>Require API key</td><td>On</td><td>At once</td></tr>
+        <tr><td>Concurrent requests per model</td><td>1</td><td>When a model loads</td></tr>
+        <tr><td>Max waiting requests per model</td><td>32</td><td>At once</td></tr>
+        <tr><td>Queue timeout</td><td>600 seconds</td><td>At once</td></tr>
+        <tr><td>llama-server path, MLX Python path</td><td>Empty: LLMeter chooses</td><td>When a model loads</td></tr>
+      </tbody>
+    </table>
+
+    <h3 id="folders">Where the files are</h3>
+    <table>
+      <thead><tr><th scope="col">System</th><th scope="col">Folder</th></tr></thead>
+      <tbody>
+        <tr><td>macOS</td><td><code>~/Library/Application Support/com.local.llmeter</code></td></tr>
+        <tr><td>Windows</td><td><code>%APPDATA%\com.local.llmeter</code></td></tr>
+        <tr><td>Linux</td><td><code>~/.local/share/com.local.llmeter</code></td></tr>
+      </tbody>
+    </table>
+    <p>In it are <code>llmeter.sqlite</code> (the database) and the folders <code>models</code>, <code>sessions</code> (chats), <code>backups</code>, <code>logs</code> and <code>tls</code> (the certificate).</p>
+  </section>
+
+  <section id="cli" data-group="Reference">
+    <h2>Command line</h2>
+    <p>The LLMeter program is also a command line tool. With a command it runs that command; without one it opens the app. The <b>CLI</b> page in the app shows where the program is and lists every command.</p>
+
+    <h3 id="cli-setup">Set it up</h3>
+    <p>On macOS, add this to <code>~/.zshrc</code>:</p>
+<pre tabindex="0"><code>alias llmeter='/Applications/LLMeter.app/Contents/MacOS/llmeter'</code></pre>
+    <p>On Linux, the <code>.deb</code> and <code>.rpm</code> packages install <code>llmeter</code>. On Windows, use the full path of <code>llmeter.exe</code> from the CLI page.</p>
+    <p>Commands need an admin account, except <code>user reset-password</code>. Set it once per terminal, so the password is not in every command:</p>
+<pre tabindex="0"><code>export LLMETER_USERNAME=<i>admin</i>
+read -rs LLMETER_PASSWORD &amp;&amp; export LLMETER_PASSWORD
+llmeter model list</code></pre>
+    <p>The second line waits for you to type the password and does not show it.</p>
+
+    <h3 id="cli-server">Run without the app</h3>
+<pre tabindex="0"><code>llmeter server start
+llmeter model load --name <i>model-name</i> --ctx 32768
+llmeter server status
+llmeter server stop</code></pre>
+    <p>The server runs in the background with the same data as the app. Use one or the other: both listen on the same port. Create the admin account in the app, or in a browser on the same computer, before the first command.</p>
+    <p>On Windows, <code>server stop</code> and <code>server status</code> do not work in this version. End <code>llmeter.exe</code> and <code>llama-server.exe</code> in Task Manager instead.</p>
+    <p>To let other computers in, start it with:</p>
+<pre tabindex="0"><code>llmeter server start --host 0.0.0.0 --allow-remote</code></pre>
+
+    <h3 id="cli-commands">Commands</h3>
+    <table>
+      <thead><tr><th scope="col">Command</th><th scope="col">What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>server start | stop | status</code></td><td>The background server</td></tr>
+        <tr><td><code>model list | import | download | delete</code></td><td>Models on this computer</td></tr>
+        <tr><td><code>model downloads | cancel-download</code></td><td>The download queue</td></tr>
+        <tr><td><code>model load | unload | status | logs</code></td><td>Loaded models</td></tr>
+        <tr><td><code>user list | create | update | delete</code></td><td>Accounts</td></tr>
+        <tr><td><code>user usage | events | recovery-codes | reset-password</code></td><td>Usage per user, password activity and resets</td></tr>
+        <tr><td><code>key list | create | delete</code></td><td>API keys</td></tr>
+        <tr><td><code>limit list | set</code></td><td>Usage limits</td></tr>
+        <tr><td><code>price list | set | clear</code></td><td>Model prices</td></tr>
+        <tr><td><code>queue list</code>, <code>usage show</code>, <code>log list</code></td><td>Requests now, totals, and the latest requests</td></tr>
+        <tr><td><code>settings show | set</code></td><td>Server settings</td></tr>
+        <tr><td><code>skill list | show | add | update | delete</code></td><td>Skills</td></tr>
+        <tr><td><code>backup create | list | restore</code></td><td>Backups. Quit LLMeter before you restore.</td></tr>
+      </tbody>
+    </table>
+    <p><code>llmeter --help</code> lists all options. The <a href="https://github.com/eddie221/LLMeter/blob/main/docs/CLI_MANUAL.md">CLI manual</a> explains them.</p>
+
+    <h3 id="cli-examples">Examples</h3>
+<pre tabindex="0"><code># Download one version of a model, then watch the queue
+llmeter model download <i>owner/repo</i> --file Q4_K_M
+llmeter model downloads
+
+# Add a user and give them a key (the ID is in user list)
+llmeter user create --new-username <i>alex</i> --new-password '<i>a-strong-password</i>'
+llmeter user list
+llmeter key create --user-id <i>2</i> --label "Laptop"
+
+# Limit everyone, then one user
+llmeter limit set --every-user --tokens-per-day 100000
+llmeter limit set <i>alex</i> --tokens-per-day 500000
+
+# Set a price in US dollars per million tokens
+llmeter price set <i>model-name</i> --input 0.1 --output 0.4</code></pre>
+  </section>
+
+  <section id="troubleshooting">
+    <h2>Troubleshooting</h2>
+
+    <h3 id="t-damaged">macOS says that LLMeter is damaged</h3>
+    <p>Run the <code>xattr</code> command from <a href="#macos">the macOS steps</a>.</p>
+
+    <h3 id="t-connect">A program cannot connect</h3>
+    <ul>
+      <li>Check that the API server is on. It is off after LLMeter starts.</li>
+      <li>Check the address. OpenAI programs need <code>/v1</code> at the end; Claude Code does not.</li>
+      <li>From another computer, use <code>https://</code> and check the firewall.</li>
+      <li>If port 1234 is taken by another program, change <b>Port</b> in the server settings.</li>
+    </ul>
+
+    <h3 id="t-unknown-model">"Unknown model" or "is not loaded"</h3>
+    <p>The <code>model</code> in the request has to be the exact name of a loaded model. Copy it from the Server tab, or ask <code>GET /v1/models</code>.</p>
+
+    <h3 id="t-context">"exceeds the available context size" or "Prompt is too long"</h3>
+    <p>Reload the model with a longer Context Length, or turn on Compact long conversations.</p>
+
+    <h3 id="t-load">A model does not load</h3>
+    <p>Read the Logs box in the Server tab. If memory ran out, choose a shorter context, a smaller version, or unload other models. If an MLX model fails right after installing LLMeter, the setup may have failed: check the network and Git, then load it again. Errors are also saved in the <code>logs</code> folder.</p>
+
+    <h3 id="t-image">The model does not accept images</h3>
+    <p>It has no vision projector or no vision weights. See <a href="#images">Images</a>.</p>
+
+    <h3 id="t-429">Status 429</h3>
+    <p>The message says which limit was reached and when it resets, or that the model's queue is full. For a full queue, try again later or raise the numbers in the server settings.</p>
+
+    <h3 id="t-help">Something else</h3>
+    <p>Look for it in the <a href="https://github.com/eddie221/LLMeter/issues">issues on GitHub</a>, or open a new one with your system, the LLMeter version and the error message. Remove API keys and private text from logs first.</p>
+  </section>
+</main>
+</div>
+
+<footer class="wrap">
+  <p>LLMeter is licensed under the <a href="https://github.com/eddie221/LLMeter/blob/main/LICENSE">Apache License 2.0</a>.</p>
+  <p><a href="https://github.com/eddie221/LLMeter">GitHub</a></p>
+</footer>
+</body>
+</html>

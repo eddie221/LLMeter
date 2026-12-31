@@ -21,7 +21,7 @@ LLMeter/
 │   └── icon.png            # Source app icon
 ├── docs/                   # Project documentation
 ├── scripts/                # Node utility scripts
-├── website/                # Landing page (static, no build step; open index.html). English in `index.html`, Traditional Chinese in `zh/index.html`: change both. `pages.yml` publishes it to GitHub Pages. Screenshots use demo data
+├── website/                # Landing page (static, no build step; open index.html). English in `index.html`, Traditional Chinese in `zh/index.html`: change both. The user manual is `docs/index.html` and `zh/docs/index.html`; its contents list and search are built from the headings. After editing it, run `node scripts/check-docs.mjs`, which compares the two languages and checks links. `pages.yml` publishes it to GitHub Pages. Screenshots use demo data
 └── src-tauri/              # Tauri / Rust backend
     src/                    # React / TypeScript frontend
 ```

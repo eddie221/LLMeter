@@ -129,6 +129,6 @@ tabs.forEach((tab, i) => {
 pick(tabs[0]);
 
 // Only a click is remembered; index.html reads it on the next visit.
-$('.lang').addEventListener('click', event => {
+$('.lang[data-lang]').addEventListener('click', event => {
   try { localStorage.setItem('llmeter.site.lang', event.currentTarget.dataset.lang); } catch { /* storage unavailable */ }
 });
