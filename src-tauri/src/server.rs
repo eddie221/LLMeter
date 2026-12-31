@@ -9,7 +9,7 @@ use crate::model_runtime::{ModelRuntime, TaskOwner};
 use crate::tls::{is_loopback_host, ConnInfo, SecureListener, Tls};
 use crate::types::{
     ChangePasswordRequest, ChatGroupRecord, ChatSessionRecord, CreateUserRequest, LoginRequest,
-    ModelLoadSettings, RecoveryResetRequest, RequestLogRecord, ServerStatus, SetupAdminRequest,
+    LogFilter, ModelLoadSettings, RecoveryResetRequest, RequestLogRecord, ServerStatus, SetupAdminRequest,
     UpdateUserRequest,
 };
 use axum::extract::rejection::JsonRejection;
@@ -157,6 +157,8 @@ impl ServerManager {
             .route("/web/recovery-codes", get(web_recovery_code_status).post(web_generate_recovery_codes))
             .route("/web/dashboard", get(web_dashboard_data))
             .route("/web/logs", get(web_logs))
+            .route("/web/logs/page", get(web_log_page))
+            .route("/web/logs/detail", get(web_log_detail))
             .route("/web/usage-detail", get(web_usage_detail))
             .route("/web/queue", get(web_queue))
             .route("/web/usage", get(web_usage))
@@ -639,6 +641,36 @@ async fn web_logs(
     match state.db.list_logs(query.search, auth.user_id, auth.role) {
         Ok(logs) => Json(logs).into_response(),
         Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    }
+}
+
+/// One part of the logs without prompts and replies, for the Logs page.
+async fn web_log_page(State(state): State<ApiState>, headers: HeaderMap, Query(filter): Query<LogFilter>) -> Response {
+    let auth = match authorize(&state.db, &headers) {
+        Ok(Some(auth)) => auth,
+        Ok(None) => return api_error(StatusCode::UNAUTHORIZED, "Enter a valid API key to view request logs."),
+        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    };
+    match state.db.log_page(filter, auth.user_id, &auth.role) {
+        Ok(page) => Json(page).into_response(),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    }
+}
+
+#[derive(Deserialize)]
+struct LogDetailQuery {
+    id: i64,
+}
+
+async fn web_log_detail(State(state): State<ApiState>, headers: HeaderMap, Query(query): Query<LogDetailQuery>) -> Response {
+    let auth = match authorize(&state.db, &headers) {
+        Ok(Some(auth)) => auth,
+        Ok(None) => return api_error(StatusCode::UNAUTHORIZED, "Enter a valid API key to view request logs."),
+        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    };
+    match state.db.get_log(query.id, auth.user_id, &auth.role) {
+        Ok(log) => Json(log).into_response(),
+        Err(err) => api_error(StatusCode::NOT_FOUND, &err),
     }
 }
 

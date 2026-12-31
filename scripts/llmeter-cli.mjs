@@ -509,10 +509,10 @@ async function main() {
   }
 
   if (command === 'logs') {
-    const search = args.search ? `?search=${encodeURIComponent(String(args.search))}` : '';
-    const data = await request(baseUrl, `/web/logs${search}`, args);
-    if (args.json) printJson(data);
-    else printTable((data ?? []).slice(0, 25).map(log => ({
+    const search = args.search ? `&search=${encodeURIComponent(String(args.search))}` : '';
+    // --json also prints the prompts and replies, which the page route leaves out.
+    if (args.json) printJson(await request(baseUrl, `/web/logs?${search}`, args));
+    else printTable((await request(baseUrl, `/web/logs/page?limit=25${search}`, args)).logs.map(log => ({
       time: new Date((log.created_at ?? 0) * 1000).toLocaleString(),
       user: log.display_name ?? log.username ?? '-',
       endpoint: log.endpoint,

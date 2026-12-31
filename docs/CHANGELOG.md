@@ -12,6 +12,7 @@
 
 ## Unreleased
 
+- **The Logs page opens at once.** It used to load the newest 500 requests with their full prompts and replies, hundreds of megabytes with coding agents, and froze the app meanwhile. It now loads two pages of rows at a time, and a prompt and reply only when its Details are opened. Search, filters and Previous / Next now cover every request, not only the newest 500. New routes: `GET /web/logs/page` and `GET /web/logs/detail`.
 - **Tool calls of Claude Code and other agents are more reliable.**
   - `POST /v1/messages`: a reply cut off at its token limit now reports `max_tokens`, and a tool call whose arguments were not finished is left out. It used to be sent with empty input, which the client could run. The model is now told when a tool failed (`is_error`). Images, from tools or attached by the user, reach GGUF models with a vision projector; other models get a note that an image was left out.
   - `POST /v1/chat/completions`: the `developer` role is accepted and joins the system message, `stop` may be a single string, and `parallel_tool_calls` is passed on to the model runtime.

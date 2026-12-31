@@ -83,7 +83,9 @@ Admins can limit cost (US dollars) and tokens a day and a month, and requests a 
 - `POST /web/setup`
 - `POST /web/login`
 - `GET /web/dashboard` (`cost` in the reply prices the same usage with `model_prices`; see `summarize_cost` in `db.rs`)
-- `GET /web/logs`
+- `GET /web/logs` (the newest 500 logs with their full prompts and replies, for the CLI's `--json`; can be hundreds of megabytes)
+- `GET /web/logs/page` (Logs page: `limit`, `offset`, `search`, `user`, `model`, `endpoint`, `status` (`ok` or `error`); search and filters cover every log. Returns `logs` without prompts and replies, `total`, `matched`, and the `users` / `models` / `endpoints` choices)
+- `GET /web/logs/detail?id=` (one log with its prompt and reply; users who are not admins only get their own)
 - `GET /web/usage-detail` (Overview "Usage detail" view: `scope`, `start_ts`, `end_ts`, `filter_user_id` (admins), `models` (newline-separated), `search`, plus Requests-table-only `request_model`, `request_user_id`, `request_endpoint`, `request_status` (`ok` = below 400, `error` = 400 and up); returns totals, per-model and daily usage, the newest 500 requests that also pass the table filters (without prompt text), `request_match_count`, and the `request_users` / `request_endpoints` choices for those filters)
 - `GET /web/queue` (the caller's queued and running model requests; admins may pass `scope=all`)
 

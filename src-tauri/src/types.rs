@@ -504,6 +504,34 @@ pub struct RequestLogRecord {
     pub tokens_per_second: Option<f64>,
 }
 
+/// Which part of the request logs to list. Every filter covers all records, not only the listed ones.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LogFilter {
+    pub search: Option<String>,
+    /// Username, or the display name when there is none.
+    pub user: Option<String>,
+    pub model: Option<String>,
+    pub endpoint: Option<String>,
+    /// `ok` (below 400) or `error`.
+    pub status: Option<String>,
+    #[serde(default)]
+    pub offset: usize,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogPage {
+    /// Newest first. `input_text` and `output_text` are empty: one record can hold over a
+    /// megabyte, so they are read one at a time with `Db::get_log`.
+    pub logs: Vec<RequestLogRecord>,
+    /// Records the requester may see, and how many of them pass the search and filters.
+    pub total: i64,
+    pub matched: i64,
+    pub users: Vec<String>,
+    pub models: Vec<String>,
+    pub endpoints: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerStatus {
     pub state: String,
