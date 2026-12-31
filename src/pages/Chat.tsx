@@ -126,6 +126,7 @@ const STOP_REASON_LABELS: Record<string, string> = {
   stop: 'EOS',
   length: 'Max tokens',
   stopped: 'Stopped by user',
+  interrupted: 'Interrupted',
   tool_calls: 'Tool call',
   content_filter: 'Content filter',
 };
@@ -950,7 +951,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
 
   const stopGeneration = () => {
     const requestId = activeRequestIdRef.current;
-    if (requestId) void invoke('cancel_chat', { requestId });
+    if (requestId) void invoke('cancel_chat', { userId: currentUser.id, requestId }).catch(err => setError(String(err)));
   };
 
   const renderSessionRow = (session: ChatSession, groupId: string) => (

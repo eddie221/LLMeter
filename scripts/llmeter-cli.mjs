@@ -156,6 +156,7 @@ async function wakeService(baseUrl, args) {
     }
     await sleep(500);
   }
+  throw new Error(`No LLMeter server answers at ${baseUrl}. Start it on the Server & models page of the app.`);
 }
 
 async function request(baseUrl, pathName, args, init = {}, retry = true) {

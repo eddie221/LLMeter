@@ -912,6 +912,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
                           <Text c="dimmed" size="xs">
                             {isRunning ? `Clients can use ${baseUrl}/v1 and /api/v1/chat.` : 'Turn it on so clients can call the API. You can still import, load and eject models while it is off.'}
                           </Text>
+                          {isRunning && serverStatus?.error ? <Text c="red" size="xs">{serverStatus.error}</Text> : null}
                         </div>
                       </Group>
                       <Group gap="sm">

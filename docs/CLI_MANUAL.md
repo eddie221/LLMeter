@@ -70,7 +70,7 @@ Start, stop, and inspect the background HTTP API server without opening the GUI.
 
 ### `server start`
 
-Spawns the HTTP API server as a background process and returns immediately.
+Spawns the HTTP API server as a background process and returns once it answers. The server keeps running when the desktop app is opened or quits.
 
 ```bash
 llmeter server start -u <username> -p <password>
@@ -86,13 +86,19 @@ If the server is already running the command reports it without starting a secon
 server already running (pid=12345) → http://127.0.0.1:1234
 ```
 
+While this server runs, the desktop app works on it: loading models, Chat, the queue, runtime logs and downloads. Models that were loaded in the app move to the server. The app and the server must be the same version; otherwise the app can only stop it.
+
+A server started with the app's Start button stops when the app quits, and the command says so. For one that outlives the app, stop it there and run `server start`.
+
+The command fails when another program uses the port.
+
 The server process runs silently with no terminal output. A PID file is written to the same directory as the database (`llmeter-daemon.pid`).
 
 ---
 
 ### `server stop`
 
-Stops the background server and its models, and removes the PID file. On macOS and Linux it sends SIGTERM; on Windows it ends the processes with `taskkill /F /T`. If the desktop app runs the server, the app quits.
+Stops the background server and its models, and removes the PID file. On macOS and Linux it sends SIGTERM; on Windows it ends the processes with `taskkill /F /T`. If the desktop app runs the server, only the server stops and the app stays open; models loaded in the app stay loaded.
 
 ```bash
 llmeter server stop -u <username> -p <password>
