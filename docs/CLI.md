@@ -32,7 +32,7 @@ Log in and copy the printed token:
 
 ```bash
 llmeter login --username root --password secret
-export AISERVER_API_KEY="ais_..."
+export LLMETER_API_KEY="ais_..."
 ```
 
 ## LM Studio-style commands
@@ -79,7 +79,7 @@ llmeter delete-user --user-id 2
 Use another server URL:
 
 ```bash
-AISERVER_BASE_URL="http://127.0.0.1:1234" llmeter ls
+LLMETER_BASE_URL="http://127.0.0.1:1234" llmeter ls
 ```
 
 Raw JSON output:
@@ -97,5 +97,5 @@ llmeter status --no-wake
 If the app is not installed under the normal macOS app name, point the CLI to the app bundle:
 
 ```bash
-AISERVER_APP_PATH="/path/to/LLMeter.app" llmeter server start
+LLMETER_APP_PATH="/path/to/LLMeter.app" llmeter server start
 ```
