@@ -1027,21 +1027,7 @@ fn daemon_pid_running(database_path: &std::path::Path) -> bool {
     if pid == std::process::id() {
         return false;
     }
-    #[cfg(unix)]
-    {
-        std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        false
-    }
+    cli::process_running(pid)
 }
 
 #[tauri::command]

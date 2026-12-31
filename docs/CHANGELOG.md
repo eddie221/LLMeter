@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Server commands work on Windows.** `llmeter server stop` was refused, `server status` always said "stopped", `server start` could start a second server, and `backup restore` did not notice a running server; the desktop app did not notice a server started from the command line either. `server stop` now also ends the models. A server started with `server start` keeps running when its terminal is closed.
+
 ## 0.2.0 (2026-12-31)
 
 - **Chat replies show full Markdown**, also while they stream: tables, numbered and nested lists, task lists, quotes, all heading levels, strikethrough, footnotes, and code inside bold text. Bold next to Chinese punctuation works too. HTML in a reply is shown as text and never runs; only `<br>` makes a line break. Images in a reply are shown as links, so that opening a chat does not contact other servers. Skill instructions on the Skills page use the same display.
