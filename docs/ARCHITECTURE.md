@@ -79,6 +79,7 @@ Admins can limit cost (US dollars) and tokens a day and a month, and requests a 
 `limits::admit` checks them before a request joins the queue, in `run_chat_with` and the embeddings handler, so the API, the web chat and the desktop chat all go through it; a refused request is logged and answered with **429**. Usage is what `request_logs` holds that also counts for cost, read through the covering index `idx_request_logs_cost`; days and months follow this computer's time zone. Cost uses the current prices, so a price change also changes what was spent this month, and a model without a price adds nothing (Settings warns about those). Usage is counted when a request ends, so requests already running can go past a limit. Requests a minute are counted in memory.
 
 - `GET /` web UI (the same React app as the desktop app, embedded from `dist/` at build time)
+- `GET /web/chat/sessions` (a folder's chats without their messages), `GET /web/chat/messages` (the last `limit` messages before index `before`), `POST /web/chat/sessions` (`messages` replace the stored ones from `messageStart` on; without `messages` the stored ones stay)
 - `POST /web/chat` (streaming chat, Server-Sent Events: `delta`, `done`/`error`), `POST /web/chat/cancel`, `GET /web/settings`
 - `GET /web/skills` (signed-in users: skills for the Skills page and the Chat skills picker)
 - `GET /web/setup-state`

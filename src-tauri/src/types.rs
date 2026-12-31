@@ -488,14 +488,54 @@ pub struct ChatAttachmentFile {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ChatSessionRecord {
+pub struct ChatSessionMeta {
     pub id: String,
     pub title: String,
     pub model: String,
     pub system_prompt: String,
-    pub messages: Vec<ChatMessageRecord>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// A chat as its file holds it (`chat_store.rs`).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ChatSessionRecord {
+    #[serde(flatten)]
+    pub meta: ChatSessionMeta,
+    pub messages: Vec<ChatMessageRecord>,
+}
+
+/// A chat in the list. It has no `messages` field, so a browser tab still running an older page
+/// cannot take it for an empty chat and save it like that.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSessionSummary {
+    #[serde(flatten)]
+    pub meta: ChatSessionMeta,
+    pub message_count: usize,
+    pub token_estimate: u64,
+}
+
+/// A chat as a client saves it: `messages` replace the stored ones from `message_start` on.
+/// Without `messages`, the stored ones stay.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSessionChange {
+    #[serde(flatten)]
+    pub meta: ChatSessionMeta,
+    pub messages: Option<Vec<ChatMessageRecord>>,
+    #[serde(default)]
+    pub message_start: usize,
+}
+
+/// Some messages of a chat; `message_start` is the index of the first one.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessagePage {
+    pub messages: Vec<ChatMessageRecord>,
+    pub message_start: usize,
+    /// Token estimate of the messages before `message_start`.
+    pub earlier_tokens: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

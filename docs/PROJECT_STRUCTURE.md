@@ -84,6 +84,7 @@ src-tauri/src/
 ├── cli.rs              # CLI command dispatch (user/model/key/server subcommands) (~505 lines)
 ├── db.rs               # SQLite via rusqlite — models, users, API keys, sessions, usage (~1 065 lines)
 ├── hardware.rs         # Machine profile for model fit: usable memory, bandwidth, runtimes
+├── chat_store.rs       # Chat JSON files: list without messages, load some messages, save part of a chat
 ├── inference.rs        # Chat completion request/response types, token helpers (~465 lines)
 ├── llama_server.rs     # Finds a llama-server that runs, or installs the official llama.cpp build
 ├── download.rs         # Downloads, checks (SHA-256) and unpacks runtimes into <app-data>/runtimes

@@ -12,7 +12,7 @@ import {
   TextInput,
   Textarea,
 } from '@mantine/core';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import type {
   ChatGroup,
@@ -48,7 +48,12 @@ export type ChatMsgMeta = {
   skills?: string[];
 };
 export type ChatMsg = { role: 'user' | 'assistant' | 'system'; content: string; attachments?: ChatMsgAttachment[]; timestamp?: number; meta?: ChatMsgMeta };
-export type ChatSession = { id: string; title: string; model: string; systemPrompt: string; messages: ChatMsg[]; createdAt: number; updatedAt: number };
+/** The loaded messages of a chat: the last ones, from index `messageStart` on. */
+type ChatMessagePage = { messages: ChatMsg[]; messageStart: number; earlierTokens: number };
+/** A chat in the list. Its messages are missing until the chat is opened (`ChatMessagePage`). */
+export type ChatSession = { id: string; title: string; model: string; systemPrompt: string; createdAt: number; updatedAt: number; messageCount: number; tokenEstimate: number } & Partial<ChatMessagePage>;
+/** How many messages load when a chat opens, and each time the user scrolls to the top. */
+const MESSAGE_PAGE = 10;
 export type ChatAttachment = { id: string; name: string; mime: string; size: number; kind: 'text' | 'image' | 'binary'; content: string };
 export type ChatAttachmentPayload = Omit<ChatAttachment, 'id'>;
 export type ChatContentPart =
@@ -61,14 +66,19 @@ export type ChatSortDirection = 'asc' | 'desc';
 
 export function newChatSession(model = ''): ChatSession {
   const now = Date.now();
-  return { id: `chat_${now}_${Math.random().toString(16).slice(2)}`, title: 'New chat', model, systemPrompt: '', messages: [], createdAt: now, updatedAt: now };
+  return { id: `chat_${now}_${Math.random().toString(16).slice(2)}`, title: 'New chat', model, systemPrompt: '', createdAt: now, updatedAt: now, messageCount: 0, tokenEstimate: 0, messages: [], messageStart: 0, earlierTokens: 0 };
 }
 
-export async function persistChatSession(userId: number, groupId: string, session: ChatSession) {
-  await invoke('save_chat_session', { userId, groupId, session });
+/** Saves a chat. Without `page` its stored messages stay; with it, only those from `messageStart` on are replaced. */
+export async function persistChatSession(userId: number, groupId: string, { id, title, model, systemPrompt, createdAt, updatedAt }: ChatSession, page?: Partial<ChatMessagePage>) {
+  await invoke('save_chat_session', { userId, groupId, session: { id, title, model, systemPrompt, createdAt, updatedAt, messages: page?.messages, messageStart: page?.messageStart } });
 }
 
 type ChatPlace = { userId: number; groupId: string; sessionId: string };
+
+/** The last `limit` messages before index `before`; without them, all messages. */
+const loadMessages = (place: ChatPlace, range: { before?: number; limit?: number } = {}) =>
+  invoke<ChatMessagePage>('load_chat_messages', { ...place, ...range });
 
 /** Stores the files of a chat and returns what its messages keep of them. */
 function saveAttachments(place: ChatPlace, attachments: ChatAttachmentPayload[]): Promise<ChatMsgAttachment[]> {
@@ -110,9 +120,9 @@ export function safeDownloadName(value: string, fallback: string) {
   return clean || fallback;
 }
 
-export function chatSessionMarkdown(session: ChatSession) {
+export function chatSessionMarkdown(session: ChatSession, messages: ChatMsg[]) {
   const lines = [`# ${session.title || 'Untitled chat'}`, '', `Model: ${session.model || 'Not selected'}`, `Created: ${new Date(session.createdAt).toISOString()}`, `Updated: ${new Date(session.updatedAt).toISOString()}`, ''];
-  for (const message of session.messages) {
+  for (const message of messages) {
     lines.push(`## ${message.role}${message.timestamp ? ` - ${new Date(message.timestamp).toISOString()}` : ''}`, '');
     if (message.attachments?.length) {
       lines.push(`Attachments: ${message.attachments.map(attachment => `${attachment.name} (${attachment.kind}, ${formatBytes(attachment.size)})`).join(', ')}`, '');
@@ -383,8 +393,12 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
   const activeSkills = (skillList.data ?? []).filter(skill => selectedSkills.includes(skill.name));
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const messagesBoxRef = useRef<HTMLDivElement>(null);
+  const earlierRef = useRef<HTMLButtonElement>(null);
+  const loadingEarlierRef = useRef('');
+  const fromBottomRef = useRef<number | null>(null);
 
-  const activeSession = sessions.find(session => session.id === activeSessionId) ?? sessions[0];
+  const activeSession = sessions.find(session => session.id === activeSessionId);
   const model = selectedModel;
   const systemPrompt = activeSession?.systemPrompt ?? '';
 
@@ -394,6 +408,10 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
   modelRef.current = model;
   loadedStatusDataRef.current = loadedStatus.data ?? [];
   const messages = activeSession?.messages ?? [];
+  const messageStart = activeSession?.messageStart ?? 0;
+  const messagesLoaded = Boolean(activeSession?.messages);
+  const activeSessionRef = useRef(activeSession);
+  activeSessionRef.current = activeSession;
 
   const modelOptions = (loadedStatus.data ?? [])
     .filter(s => s.loaded && s.model_name)
@@ -401,7 +419,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
 
   const activeLoadedStatus = loadedStatus.data?.find(s => s.model_name === model);
   const contextWindow = activeLoadedStatus?.context_length ?? 4096;
-  const estimatedTokens = messages.reduce((sum, m) => sum + Math.ceil(m.content.length / 4), 0);
+  const estimatedTokens = messages.reduce((sum, m) => sum + Math.ceil(m.content.length / 4), activeSession?.earlierTokens ?? 0);
   const visionCapable = modelSupportsImages(model, loadedStatus.data ?? []);
   const effortOptions = reasoningOptions(activeLoadedStatus);
   // Undefined = leave it to the model (or its load setting).
@@ -420,18 +438,14 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
     if (diff < day * 7) return `${Math.max(1, Math.floor(diff / day))}d`;
     return `${Math.max(1, Math.floor(diff / (day * 7)))}w`;
   };
-  const sessionTokenEstimate = (session: ChatSession) => session.messages.reduce((sum, message) => {
-    const attached = message.attachments?.reduce((length, attachment) => length + (attachment.kind === 'text' ? attachment.size : attachment.name.length), 0) ?? 0;
-    return sum + Math.ceil((message.content.length + attached) / 4);
-  }, 0);
   const visibleSidebarSessions = (items: ChatSession[]) => {
     const needle = chatSearch.trim().toLowerCase();
     const filtered = needle
       ? items.filter(session => session.title.toLowerCase().includes(needle))
       : items;
     return [...filtered].sort((a, b) => {
-      const valueA = chatSortBy === 'created' ? a.createdAt : chatSortBy === 'updated' ? a.updatedAt : sessionTokenEstimate(a);
-      const valueB = chatSortBy === 'created' ? b.createdAt : chatSortBy === 'updated' ? b.updatedAt : sessionTokenEstimate(b);
+      const valueA = chatSortBy === 'created' ? a.createdAt : chatSortBy === 'updated' ? a.updatedAt : a.tokenEstimate;
+      const valueB = chatSortBy === 'created' ? b.createdAt : chatSortBy === 'updated' ? b.updatedAt : b.tokenEstimate;
       return chatSortDirection === 'asc' ? valueA - valueB : valueB - valueA;
     });
   };
@@ -448,7 +462,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
         ...previous,
         [activeGroupId]: (previous[activeGroupId] ?? prev).map(item => item.id === targetSessionId ? next : item),
       }));
-      void persistChatSession(currentUser.id, activeGroupId, next).catch(err => setError(String(err)));
+      void persistChatSession(currentUser.id, activeGroupId, next, nextPatch.messages && next).catch(err => setError(String(err)));
       return next;
     }));
   };
@@ -459,12 +473,13 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
   };
 
   const createSession = (groupId = activeGroupId) => {
-    const session = newChatSession(modelOptions[0]?.value ?? '');
+    // Without an open chat, the model picker holds a choice for the next one.
+    const session = newChatSession((!activeSession && model) || modelOptions[0]?.value || '');
     setActiveGroupId(groupId);
     setSessions(prev => groupId === activeGroupId ? [session, ...prev] : [session]);
     setSidebarSessionsByGroup(prev => ({ ...prev, [groupId]: [session, ...(prev[groupId] ?? [])] }));
     setActiveSessionId(session.id);
-    void persistChatSession(currentUser.id, groupId, session).catch(err => setError(String(err)));
+    void persistChatSession(currentUser.id, groupId, session, session).catch(err => setError(String(err)));
     setInput('');
     setError(null);
     setListOpen(false);
@@ -480,11 +495,8 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
     const session = sessionToDelete as (ChatSession & { _groupId?: string }) | null;
     if (!session) return;
     const groupId = session._groupId ?? activeGroupId;
-    setSessions(prev => {
-      const remaining = prev.filter(s => s.id !== session.id);
-      if (session.id === activeSessionId) setActiveSessionId(remaining[0]?.id ?? '');
-      return remaining;
-    });
+    setSessions(prev => prev.filter(s => s.id !== session.id));
+    if (session.id === activeSessionId) setActiveSessionId('');
     setSidebarSessionsByGroup(prev => ({
       ...prev,
       [groupId]: (prev[groupId] ?? []).filter(item => item.id !== session.id),
@@ -498,49 +510,50 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
     const now = Date.now();
     const id = `chat_${now}_${Math.random().toString(16).slice(2)}`;
     const from = { userId: currentUser.id, groupId, sessionId: session.id };
-    let messages: ChatMsg[];
-    try {
-      messages = await Promise.all(session.messages.map(async message => ({
-        ...message,
-        // Each chat has its own files, so that deleting one chat leaves the other whole.
-        attachments: message.attachments && await saveAttachments({ ...from, sessionId: id }, await Promise.all(message.attachments.map(attachment => loadAttachment(from, attachment)))),
-        meta: message.meta ? { ...message.meta } : undefined,
-      })));
-    } catch (err) {
-      setError(String(err));
-      return;
-    }
     const duplicate: ChatSession = {
       ...session,
       id,
       title: `${session.title || 'New chat'} Copy`,
       createdAt: now,
       updatedAt: now,
-      messages,
+      messages: undefined,
     };
+    try {
+      const { messages } = await loadMessages(from);
+      const copied = await Promise.all(messages.map(async message => ({
+        ...message,
+        // Each chat has its own files, so that deleting one chat leaves the other whole.
+        attachments: message.attachments && await saveAttachments({ ...from, sessionId: id }, await Promise.all(message.attachments.map(attachment => loadAttachment(from, attachment)))),
+      })));
+      await persistChatSession(currentUser.id, groupId, duplicate, { messages: copied, messageStart: 0 });
+    } catch (err) {
+      setError(String(err));
+      return;
+    }
     setActiveGroupId(groupId);
     setSessions(prev => groupId === activeGroupId ? [duplicate, ...prev] : [duplicate, ...(sidebarSessionsByGroup[groupId] ?? [])]);
     setSidebarSessionsByGroup(prev => ({ ...prev, [groupId]: [duplicate, ...(prev[groupId] ?? [])] }));
     setActiveSessionId(duplicate.id);
-    void persistChatSession(currentUser.id, groupId, duplicate).catch(err => setError(String(err)));
   };
 
   const exportSession = async (session: ChatSession, groupId: string, format: 'json' | 'markdown') => {
     const base = safeDownloadName(session.title || session.id, 'chat-session');
-    if (format === 'json') {
-      try {
-        // The exported file stands alone, so it holds the attachments themselves.
-        const place = { userId: currentUser.id, groupId, sessionId: session.id };
-        const messages = await Promise.all(session.messages.map(async message => ({
-          ...message,
-          attachments: message.attachments && await Promise.all(message.attachments.map(attachment => loadAttachment(place, attachment))),
-        })));
-        downloadTextFile(`${base}.json`, JSON.stringify({ ...session, messages }, null, 2), 'application/json');
-      } catch (err) {
-        setError(String(err));
+    const place = { userId: currentUser.id, groupId, sessionId: session.id };
+    try {
+      const { messages } = await loadMessages(place);
+      if (format === 'markdown') {
+        downloadTextFile(`${base}.md`, chatSessionMarkdown(session, messages), 'text/markdown');
+        return;
       }
-    } else {
-      downloadTextFile(`${base}.md`, chatSessionMarkdown(session), 'text/markdown');
+      // The exported file stands alone, so it holds the attachments themselves.
+      const withFiles = await Promise.all(messages.map(async message => ({
+        ...message,
+        attachments: message.attachments && await Promise.all(message.attachments.map(attachment => loadAttachment(place, attachment))),
+      })));
+      const { id, title, model, systemPrompt, createdAt, updatedAt } = session;
+      downloadTextFile(`${base}.json`, JSON.stringify({ id, title, model, systemPrompt, messages: withFiles, createdAt, updatedAt }, null, 2), 'application/json');
+    } catch (err) {
+      setError(String(err));
     }
   };
 
@@ -769,7 +782,8 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
         if (!cancelled) {
           setSessions(loaded);
           setSidebarSessionsByGroup(prev => ({ ...prev, [activeGroupId]: loaded }));
-          setActiveSessionId(current => loaded.some(session => session.id === current) ? current : loaded[0]?.id ?? '');
+          // Nothing opens by itself: messages load only for a chat the user picks.
+          setActiveSessionId(current => loaded.some(session => session.id === current) ? current : '');
         }
       } catch (err) {
         if (!cancelled) setError(String(err));
@@ -781,12 +795,66 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
     return () => { cancelled = true; };
   }, [currentUser.id, activeGroupId]);
 
+  // Opening a chat loads its last messages.
   useEffect(() => {
-    if (activeSession && activeSession.id !== activeSessionId) setActiveSessionId(activeSession.id);
-  }, [activeSession?.id, activeSessionId]);
+    if (!activeSession || messagesLoaded) return;
+    let cancelled = false;
+    const { id } = activeSession;
+    loadMessages({ userId: currentUser.id, groupId: activeGroupId, sessionId: id }, { limit: MESSAGE_PAGE }).then(page => {
+      if (!cancelled) setSessions(prev => prev.map(session => session.id === id ? { ...session, ...page } : session));
+    }, err => { if (!cancelled) setError(String(err)); });
+    return () => { cancelled = true; };
+  }, [currentUser.id, activeGroupId, activeSession?.id, messagesLoaded]);
+
+  const loadEarlier = async () => {
+    if (!activeSession || messageStart === 0) return;
+    const { id } = activeSession;
+    const wanted = `${id}:${messageStart}`;
+    if (loadingEarlierRef.current === wanted) return;
+    loadingEarlierRef.current = wanted;
+    try {
+      const page = await loadMessages({ userId: currentUser.id, groupId: activeGroupId, sessionId: id }, { before: messageStart, limit: MESSAGE_PAGE });
+      const box = messagesBoxRef.current;
+      if (box && activeSessionRef.current?.id === id) fromBottomRef.current = box.scrollHeight - box.scrollTop;
+      setSessions(prev => prev.map(session => session.id === id && session.messages && session.messageStart === messageStart
+        ? { ...session, ...page, messages: [...page.messages, ...session.messages] }
+        : session));
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      if (loadingEarlierRef.current === wanted) loadingEarlierRef.current = '';
+    }
+  };
+
+  // A chat opens at its end, before the observer below looks at what is visible.
+  useLayoutEffect(() => {
+    fromBottomRef.current = null;
+    const box = messagesBoxRef.current;
+    if (box) box.scrollTop = box.scrollHeight;
+  }, [activeSession?.id, messagesLoaded]);
+
+  // Earlier messages go in above; what the user was reading stays where it was.
+  useLayoutEffect(() => {
+    const box = messagesBoxRef.current;
+    if (box && fromBottomRef.current !== null) box.scrollTop = box.scrollHeight - fromBottomRef.current;
+    fromBottomRef.current = null;
+  }, [messageStart]);
+
+  // Scrolling near the top loads earlier messages, also when the loaded ones do not fill the page.
+  useEffect(() => {
+    const button = earlierRef.current;
+    if (!button) return;
+    const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) void loadEarlier(); }, { root: messagesBoxRef.current, rootMargin: '200px 0px 0px' });
+    observer.observe(button);
+    return () => observer.disconnect();
+  }, [activeGroupId, activeSession?.id, messageStart, messagesLoaded]);
 
   useEffect(() => {
-    if (modelOptions.length === 0 || !activeSession) return;
+    if (modelOptions.length === 0) return;
+    if (!activeSession) {
+      if (!modelOptions.some(option => option.value === selectedModel)) setSelectedModel(modelOptions[0].value);
+      return;
+    }
     const validSessionModel = activeSession.model && modelOptions.some(option => option.value === activeSession.model);
     const nextModel = validSessionModel ? activeSession.model : modelOptions[0].value;
     if (selectedModel !== nextModel) setSelectedModel(nextModel);
@@ -804,6 +872,11 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
       if (loading) return;
       try {
         const remote = await invoke<ChatSession[]>('list_chat_sessions', { userId: currentUser.id, groupId: activeGroupId });
+        // The open chat was changed in another window: get its messages again.
+        const open = activeSessionRef.current;
+        const page = open?.messages && remote.some(s => s.id === open.id && s.updatedAt > open.updatedAt)
+          ? await loadMessages({ userId: currentUser.id, groupId: activeGroupId, sessionId: open.id }, { limit: Math.max(MESSAGE_PAGE, open.messages.length) })
+          : undefined;
         if (cancelled) return;
         setSessions(prev => {
           const remoteById = new Map(remote.map(s => [s.id, s]));
@@ -814,7 +887,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
             if (!remoteSession) { changed = true; continue; }
             remoteById.delete(localSession.id);
             if (remoteSession.updatedAt > localSession.updatedAt) {
-              next.push(remoteSession);
+              next.push(page && remoteSession.id === open?.id ? { ...remoteSession, ...page } : remoteSession);
               changed = true;
             } else {
               next.push(localSession);
@@ -837,21 +910,24 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+  }, [messageStart + messages.length]);
 
   useEffect(() => {
     if (streamingText) bottomRef.current?.scrollIntoView({ behavior: 'auto' });
   }, [streamingText]);
 
   const send = async () => {
-    if ((!input.trim() && pendingAttachments.length === 0) || !model || loading || !activeSession) return;
+    if ((!input.trim() && pendingAttachments.length === 0) || !model || loading || !activeSession?.messages) return;
     setError(null);
     const sessionId = activeSession.id;
     const attachmentsAtSend = pendingAttachments;
     const place = { userId: currentUser.id, groupId: activeGroupId, sessionId };
     setLoading(true);
     let stored: ChatMsgAttachment[];
+    let earlier: ChatMsg[];
     try {
+      // The model gets the whole chat, also the messages that are not on the page.
+      earlier = messageStart > 0 ? (await loadMessages(place, { before: messageStart })).messages : [];
       stored = await saveAttachments(place, attachmentsAtSend);
     } catch (err) {
       setError(String(err));
@@ -864,18 +940,17 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
       attachments: stored.length > 0 ? stored : undefined,
       timestamp: Date.now(),
     };
-    const history = [...messages, userMsg];
     const groupIdAtSend = activeGroupId;
     const modelAtSend = model;
     setSessions(prev => prev.map(session => {
       if (session.id !== sessionId) return session;
       const titleSource = input.trim() || pendingAttachments.map(attachment => attachment.name).join(', ');
-      const next = { ...session, title: session.messages.length === 0 ? chatTitleFromMessage(titleSource) : session.title, messages: history, updatedAt: Date.now() };
+      const next = { ...session, title: messageStart + messages.length === 0 ? chatTitleFromMessage(titleSource) : session.title, messages: [...(session.messages ?? messages), userMsg], messageStart: session.messageStart ?? messageStart, updatedAt: Date.now() };
       setSidebarSessionsByGroup(previous => ({
         ...previous,
         [groupIdAtSend]: (previous[groupIdAtSend] ?? prev).map(item => item.id === sessionId ? next : item),
       }));
-      void persistChatSession(currentUser.id, groupIdAtSend, next).catch(err => setError(String(err)));
+      void persistChatSession(currentUser.id, groupIdAtSend, next, next).catch(err => setError(String(err)));
       return next;
     }));
     setInput('');
@@ -887,7 +962,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
         ? loadAttachment(place, attachment).catch(() => ({ ...attachment, kind: 'text' as const, content: '(This file is no longer available.)' }))
         : Promise.resolve({ ...attachment, content: '' });
     const requestHistory = normalizeChatRequestMessages([
-      ...await Promise.all(messages.map(async msg => ({
+      ...await Promise.all([...earlier, ...messages].map(async msg => ({
         role: msg.role,
         content: msg.attachments?.length ? chatPromptContent(msg.content, await Promise.all(msg.attachments.map(reload))) : msg.content,
       }))),
@@ -931,12 +1006,17 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
       };
       setSessions(prev => prev.map(session => {
         if (session.id !== sessionId) return session;
-        const next = { ...session, messages: [...session.messages, assistantMsg], updatedAt: Date.now() };
+        const updatedAt = Date.now();
+        // Without loaded messages the reply goes after all that are stored.
+        const next = session.messages
+          ? { ...session, messages: [...session.messages, assistantMsg], updatedAt }
+          : { ...session, messageCount: session.messageCount + 1, updatedAt };
+        const page = session.messages ? next : { messages: [assistantMsg], messageStart: session.messageCount };
         setSidebarSessionsByGroup(previous => ({
           ...previous,
           [groupIdAtSend]: (previous[groupIdAtSend] ?? prev).map(item => item.id === sessionId ? next : item),
         }));
-        void persistChatSession(currentUser.id, groupIdAtSend, next).catch(err => setError(String(err)));
+        void persistChatSession(currentUser.id, groupIdAtSend, next, page).catch(err => setError(String(err)));
         return next;
       }));
     } catch (err) {
@@ -958,7 +1038,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
     <div key={`${groupId}:${session.id}`} className={session.id === activeSessionId && activeGroupId === groupId ? 'appChatSessionRow active' : 'appChatSessionRow'}>
       <button type="button" className="appChatSessionBtn" onClick={() => void selectSession(groupId, session.id)}>
         <span className="appChatSessionTitle">{session.title}</span>
-        <span className="appChatSessionAge">{showChatTokenCount ? `${sessionTokenEstimate(session).toLocaleString()} tok` : sessionAgeLabel(session)}</span>
+        <span className="appChatSessionAge">{showChatTokenCount ? `${session.tokenEstimate.toLocaleString()} tok` : sessionAgeLabel(session)}</span>
       </button>
       <div className="appChatSessionActions">
         <Menu position="right-start" shadow="xl" width={230} classNames={{ dropdown: 'chatSessionMenu' }}>
@@ -1033,7 +1113,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
             return (
               <div key={group.id} className="chatFolderBlock">
                 <div className={activeGroupId === group.id ? 'appChatGroupRow active' : 'appChatGroupRow'}>
-                  <button type="button" className={activeGroupId === group.id ? 'appChatSideButton active' : 'appChatSideButton'} onClick={() => { setActiveGroupId(group.id); setInput(''); setError(null); }}>
+                  <button type="button" className={activeGroupId === group.id ? 'appChatSideButton active' : 'appChatSideButton'} onClick={() => { if (group.id !== activeGroupId) setActiveSessionId(''); setActiveGroupId(group.id); setInput(''); setError(null); }}>
                     <span><Bi name="folder2" /> {group.name}</span>
                   </button>
                   <button type="button" className="appChatGroupDelete" aria-label={`Delete ${group.name}`} title="Delete folder" onPointerDown={e => e.stopPropagation()} onMouseDown={e => e.stopPropagation()} onClick={e => { e.preventDefault(); e.stopPropagation(); setGroupToDelete(group); }}><Bi name="x-lg" /></button>
@@ -1099,8 +1179,16 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
         {loadedStatus.error ? <ErrorCard message={loadedStatus.error} /> : null}
         {error ? <ErrorCard message={error} /> : null}
 
-        <div className="appChatMessages">
-          {messages.length === 0
+        <div className="appChatMessages" ref={messagesBoxRef}>
+          {!activeSession
+            ? <div className="chatEmptyState">
+                <Text fw={900}>Choose a chat</Text>
+                <Text c="dimmed" size="sm">Open a chat from the list, or start a new one.</Text>
+                <Button size="xs" leftSection={<Bi name="plus-lg" />} onClick={() => createSession()}>New chat</Button>
+              </div>
+            : !messagesLoaded
+            ? (error ? null : <Text c="dimmed" size="xs">Loading messages…</Text>)
+            : messageStart + messages.length === 0
             ? <div className="chatEmptyState">
                 <Text fw={900}>Start a conversation</Text>
                 <Text c="dimmed" size="sm">
@@ -1112,13 +1200,14 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                 </Group>
               </div>
             : <div className="appChatMsgList">
+                {messageStart > 0 && <button type="button" ref={earlierRef} className="chatEarlierBtn" onClick={() => void loadEarlier()}>Load earlier messages</button>}
                 {messages.map((msg, i) => (
                   msg.role === 'user' ? (() => {
                     const hasAttachments = msg.attachments && msg.attachments.length > 0;
                     const extracted = hasAttachments ? { text: msg.content, refs: [] as ExtractedAttachmentRef[] } : extractEmbeddedAttachments(msg.content);
                     const displayText = extracted.text;
                     return (
-                      <div key={i} className="appChatMsgRow user">
+                      <div key={messageStart + i} className="appChatMsgRow user">
                         <span className="appChatAvatar">{(currentUser.display_name || currentUser.username || '?').charAt(0).toUpperCase()}</span>
                         <div className="appChatUserBubble">
                           {hasAttachments && (
@@ -1143,7 +1232,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                       </div>
                     );
                   })() : (
-                    <div key={i} className="appChatMsgRow assistant">
+                    <div key={messageStart + i} className="appChatMsgRow assistant">
                       <div className="appChatAsstModelLabel"><span className="appChatAsstBadge"><Bi name="stars" /></span>{msg.meta?.model || model || 'Assistant'}</div>
                       <div className="appChatAsstContent">
                         <MarkdownView content={msg.content} />
@@ -1153,7 +1242,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                           <button type="button" className="appChatMsgAction" title="Copy" aria-label="Copy message" onClick={() => void navigator.clipboard.writeText(msg.content)}>
                             <Bi name="copy" />
                           </button>
-                          <button type="button" className="appChatMsgAction" title="Delete" aria-label="Delete message" onClick={() => updateActiveSession(s => ({ messages: s.messages.filter((_, idx) => idx !== i) }))}>
+                          <button type="button" className="appChatMsgAction" title="Delete" aria-label="Delete message" onClick={() => updateActiveSession(s => ({ messages: s.messages?.filter((_, idx) => idx !== i) }))}>
                             <Bi name="trash3" />
                           </button>
                         </div>
@@ -1197,14 +1286,14 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
             ) : null}
             <Textarea
               classNames={{ input: 'chatComposerTextarea' }}
-              placeholder={model ? 'Message the model…' : 'Select a model to start chatting'}
+              placeholder={!activeSession ? 'Choose a chat or start a new one' : model ? 'Message the model…' : 'Select a model to start chatting'}
               value={input}
               onChange={e => setInput(e.currentTarget.value)}
               onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } }}
               autosize
               minRows={2}
               maxRows={10}
-              disabled={loading || !model}
+              disabled={loading || !model || !activeSession}
             />
             <div className="chatComposerToolbar">
               <div className="chatComposerLeft">
@@ -1284,7 +1373,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                     <Bi name="stop-fill" />
                   </button>
                 ) : (
-                  <button type="button" className="chatSendCircleBtn" onClick={send} disabled={(!input.trim() && pendingAttachments.length === 0) || !model} title="Send (Enter)" aria-label="Send message">
+                  <button type="button" className="chatSendCircleBtn" onClick={send} disabled={(!input.trim() && pendingAttachments.length === 0) || !model || !messagesLoaded} title="Send (Enter)" aria-label="Send message">
                     <Bi name="arrow-up" />
                   </button>
                 )}

@@ -2,6 +2,7 @@ mod auth;
 mod backup;
 mod chat_files;
 mod chat_service;
+mod chat_store;
 mod child_guard;
 mod compact;
 pub mod cli;
@@ -874,52 +875,30 @@ fn list_chat_sessions(
     state: State<'_, AppState>,
     user_id: i64,
     group_id: String,
-) -> Result<Vec<ChatSessionRecord>, String> {
+) -> Result<Vec<ChatSessionSummary>, String> {
     if group_id.trim().is_empty() {
         migrate_legacy_ungrouped_sessions(&state, user_id)?;
     }
-    let dir = group_dir(&state, user_id, &group_id)?;
-    if !dir.is_dir() {
-        return Ok(Vec::new());
-    }
-    let mut sessions = Vec::new();
-    for entry in fs::read_dir(dir).map_err(|err| err.to_string())? {
-        let entry = entry.map_err(|err| err.to_string())?;
-        if !entry.file_type().map_err(|err| err.to_string())?.is_file() {
-            continue;
-        }
-        let path = entry.path();
-        if path.file_name().and_then(|name| name.to_str()) == Some("group.json") {
-            continue;
-        }
-        if path.extension().and_then(|value| value.to_str()) != Some("json") {
-            continue;
-        }
-        let json = fs::read_to_string(path).map_err(|err| err.to_string())?;
-        if let Ok(session) = serde_json::from_str::<ChatSessionRecord>(&json) {
-            sessions.push(session);
-        }
-    }
-    sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    Ok(sessions)
+    chat_store::list(&group_dir(&state, user_id, &group_id)?)
 }
 
 #[tauri::command]
-#[tracing::instrument(skip_all, fields(user_id, group_id = %group_id, session_id = %session.id), err)]
+fn load_chat_messages(state: State<'_, AppState>, user_id: i64, group_id: String, session_id: String, before: Option<usize>, limit: Option<usize>) -> Result<ChatMessagePage, String> {
+    chat_store::load(&chat_session_file_path(&state, user_id, &group_id, &session_id)?, before, limit)
+}
+
+#[tauri::command]
+#[tracing::instrument(skip_all, fields(user_id, group_id = %group_id, session_id = %session.meta.id), err)]
 fn save_chat_session(
     state: State<'_, AppState>,
     user_id: i64,
     group_id: String,
-    session: ChatSessionRecord,
+    session: ChatSessionChange,
 ) -> Result<(), String> {
     if group_id.trim().is_empty() {
         migrate_legacy_ungrouped_sessions(&state, user_id)?;
     }
-    let dir = group_dir(&state, user_id, &group_id)?;
-    fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
-    let file_name = format!("{}.json", sanitize_storage_id(&session.id, "session"));
-    let json = serde_json::to_string_pretty(&session).map_err(|err| err.to_string())?;
-    fs::write(dir.join(file_name), json).map_err(|err| err.to_string())
+    chat_store::save(&chat_session_file_path(&state, user_id, &group_id, &session.meta.id)?, session)
 }
 
 #[tauri::command]
@@ -1558,6 +1537,7 @@ pub fn run() {
             create_chat_group,
             delete_chat_group,
             list_chat_sessions,
+            load_chat_messages,
             save_chat_session,
             delete_chat_session,
             reveal_chat_session,

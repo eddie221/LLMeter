@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Chat loads messages only when you open a chat, 10 at a time.** The Chat page used to load every message of every chat, and to load the open folder's chats again every 3 seconds. It now loads only the list; opening a chat loads its last 10 messages, and scrolling up loads earlier ones. The model still gets the whole conversation. No chat opens by itself any more.
+
 ## 0.2.2 (2026-12-31)
 
 - **A server started with `llmeter server start` keeps running when the desktop app quits.** The open app held the server's port even while its own server was stopped, so the command reported a start that had failed. The app now takes the port only when its server is started. Quitting the app also no longer deletes the PID file of a server started from the command line, which made `server status` say "stopped" and `server stop` fail.

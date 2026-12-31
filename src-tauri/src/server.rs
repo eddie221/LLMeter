@@ -8,7 +8,7 @@ use crate::inference::{
 use crate::model_runtime::{ModelRuntime, TaskOwner};
 use crate::tls::{is_loopback_host, ConnInfo, SecureListener, Tls};
 use crate::types::{
-    ChangePasswordRequest, ChatGroupRecord, ChatSessionRecord, CreateUserRequest, LoginRequest,
+    ChangePasswordRequest, ChatGroupRecord, ChatSessionChange, CreateUserRequest, LoginRequest,
     LogFilter, ModelLoadSettings, RecoveryResetRequest, RequestLogRecord, ServerStatus, SetupAdminRequest,
     UpdateUserRequest,
 };
@@ -188,6 +188,7 @@ impl ServerManager {
                 "/web/chat/sessions",
                 get(web_chat_sessions).post(web_save_chat_session).layer(with_images()),
             )
+            .route("/web/chat/messages", get(web_chat_messages))
             .route("/web/chat/sessions/delete", post(web_delete_chat_session))
             .route("/web/chat/attachments", get(web_load_chat_attachment).post(web_save_chat_attachment).layer(with_images()))
             .route("/web/chat", post(web_chat).layer(with_images()))
@@ -357,7 +358,7 @@ struct WebDeleteChatGroupRequest {
 #[derive(Debug, Deserialize)]
 struct WebSaveChatSessionRequest {
     group_id: String,
-    session: ChatSessionRecord,
+    session: ChatSessionChange,
 }
 
 #[derive(Debug, Deserialize)]
@@ -374,6 +375,15 @@ struct WebChatAttachmentQuery {
     session_id: String,
     file: String,
     mime: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WebChatMessagesQuery {
+    #[serde(default)]
+    group_id: String,
+    session_id: String,
+    before: Option<usize>,
+    limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1045,30 +1055,21 @@ async fn web_chat_sessions(
         Ok(dir) => dir,
         Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
     };
-    if !dir.is_dir() {
-        return Json(Vec::<ChatSessionRecord>::new()).into_response();
+    match crate::chat_store::list(&dir) {
+        Ok(sessions) => Json(sessions).into_response(),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
     }
-    let mut sessions = Vec::new();
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+}
+
+async fn web_chat_messages(State(state): State<ApiState>, headers: HeaderMap, Query(query): Query<WebChatMessagesQuery>) -> Response {
+    let path = match web_chat_file(&state, &headers, &query.group_id, &query.session_id) {
+        Ok(path) => path,
+        Err(response) => return response,
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.file_name().and_then(|value| value.to_str()) == Some("group.json") {
-            continue;
-        }
-        if path.extension().and_then(|value| value.to_str()) != Some("json") {
-            continue;
-        }
-        if let Ok(json) = fs::read_to_string(path) {
-            if let Ok(session) = serde_json::from_str::<ChatSessionRecord>(&json) {
-                sessions.push(session);
-            }
-        }
+    match crate::chat_store::load(&path, query.before, query.limit) {
+        Ok(page) => Json(page).into_response(),
+        Err(err) => api_error(StatusCode::NOT_FOUND, &err),
     }
-    sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    Json(sessions).into_response()
 }
 
 async fn web_save_chat_session(
@@ -1086,7 +1087,7 @@ async fn web_save_chat_session(
         }
         Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
     };
-    if payload.session.id.trim().is_empty() {
+    if payload.session.meta.id.trim().is_empty() {
         return api_error(StatusCode::BAD_REQUEST, "Session id is required.");
     }
     if payload.group_id.trim().is_empty() {
@@ -1098,20 +1099,13 @@ async fn web_save_chat_session(
         Ok(dir) => dir,
         Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
     };
-    if let Err(err) = fs::create_dir_all(&dir) {
-        return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
-    }
     let file_name = format!(
         "{}.json",
-        sanitize_storage_id(&payload.session.id, "session")
+        sanitize_storage_id(&payload.session.meta.id, "session")
     );
-    let json = match serde_json::to_string_pretty(&payload.session) {
-        Ok(json) => json,
-        Err(err) => return api_error(StatusCode::BAD_REQUEST, &err.to_string()),
-    };
-    match fs::write(dir.join(file_name), json) {
-        Ok(()) => Json(payload.session).into_response(),
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    match crate::chat_store::save(&dir.join(file_name), payload.session) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
     }
 }
 
@@ -1148,7 +1142,7 @@ async fn web_delete_chat_session(
 fn web_chat_file(state: &ApiState, headers: &HeaderMap, group_id: &str, session_id: &str) -> Result<PathBuf, Response> {
     let auth = authorize(&state.db, headers)
         .map_err(|err| api_error(StatusCode::INTERNAL_SERVER_ERROR, &err))?
-        .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Enter a valid API key to use chat attachments."))?;
+        .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "Enter a valid API key to use chats."))?;
     let dir = web_group_dir(state, auth.user_id, group_id).map_err(|err| api_error(StatusCode::INTERNAL_SERVER_ERROR, &err))?;
     Ok(dir.join(format!("{}.json", sanitize_storage_id(session_id, "session"))))
 }

@@ -611,8 +611,21 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* Chat.tsx keeps the position itself when earlier messages load; Safari has no anchoring. */
+  overflow-anchor: none;
   padding: 24px 20px 8px;
 }
+
+.chatEarlierBtn {
+  align-self: center;
+  background: none;
+  border: 0;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 6px 12px;
+}
+.chatEarlierBtn:hover { color: var(--text); }
 
 .appChatMsgList {
   display: flex;

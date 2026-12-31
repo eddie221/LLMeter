@@ -160,6 +160,7 @@ const webCommands: Record<string, (a: Args) => Promise<unknown>> = {
   create_chat_group: a => post('/web/chat/groups', { name: a?.name }),
   delete_chat_group: a => post('/web/chat/groups/delete', { group_id: a?.groupId }),
   list_chat_sessions: a => get(`/web/chat/sessions${query({ group_id: a?.groupId })}`),
+  load_chat_messages: a => get(`/web/chat/messages${query({ group_id: a?.groupId, session_id: a?.sessionId, before: a?.before, limit: a?.limit })}`),
   save_chat_session: a => post('/web/chat/sessions', { group_id: a?.groupId, session: a?.session }),
   delete_chat_session: a => post('/web/chat/sessions/delete', { group_id: a?.groupId, session_id: a?.sessionId }),
   save_chat_attachment: a => post('/web/chat/attachments', { group_id: a?.groupId, session_id: a?.sessionId, attachment: a?.attachment }),
