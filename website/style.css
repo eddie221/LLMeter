@@ -39,6 +39,7 @@ code, pre { font-family: var(--mono); font-size: .9em; }
 .top nav a { padding: 8px 12px; color: var(--soft); font-size: 15px; text-decoration: none; }
 .top nav a:hover { color: var(--text); text-decoration: underline; }
 .mini { margin-left: auto; padding: 6px 0; color: var(--muted); font-size: 14px; text-decoration: none; white-space: nowrap; }
+.lang { padding: 8px 0; font-size: 15px; white-space: nowrap; }
 .mini b { font: 500 18px/1 var(--mono); color: var(--amber); }
 
 /* Hero */
@@ -166,6 +167,8 @@ footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8p
 @media (max-width: 560px) {
   body { font-size: 16px; }
   h1 br { display: none; }
+  .top { gap: 18px; }
+  .mini span:first-child { display: none; }
   .spec div { grid-template-columns: minmax(0, 1fr); }
   th:first-child { width: 6.5em; }
   th:last-child, td:last-child { width: 4.5em; }

@@ -6,7 +6,7 @@ const fmt = n => n.toLocaleString('en-US');
 // Same rule as token_estimate in src-tauri/src/auth.rs, except that no text is 0.
 const tokens = text => Math.ceil([...text].length / 4);
 
-const REPLY = '收到。在 LLMeter 裡，這段話會交給你載入的模型回答，提示和回覆都留在執行模型的那台電腦上，輸入和輸出的 token 則記在你的 API key 底下。';
+const { sent: SENT, replied: REPLIED, text: REPLY } = $('.reply').dataset; // in the page's language
 
 const rows = new Map(); // name -> { tokens, out }
 let output = 0;
@@ -79,14 +79,14 @@ $('.try').addEventListener('submit', async event => {
   event.preventDefault();
   if (send.disabled) return;
   send.disabled = true;
-  add('你送出的話', tokens(prompt.value.trim()));
+  add(SENT, tokens(prompt.value.trim()));
   prompt.value = '';
   $('[data-draft]').textContent = '0';
   const reply = $('.reply');
   reply.textContent = '';
   if (calm) {
     reply.textContent = REPLY;
-    add('示範回覆', tokens(REPLY), true);
+    add(REPLIED, tokens(REPLY), true);
   } else {
     // aria-hidden while it types, so that a screen reader hears the reply once.
     const typing = document.createElement('span');
@@ -96,7 +96,7 @@ $('.try').addEventListener('submit', async event => {
     for (let i = 0; i < chars.length; i += 4) {
       await new Promise(done => setTimeout(done, 70));
       typing.textContent += chars.slice(i, i + 4).join('');
-      add('示範回覆', 1, true);
+      add(REPLIED, 1, true);
     }
     reply.textContent = REPLY;
   }
@@ -127,3 +127,8 @@ tabs.forEach((tab, i) => {
   });
 });
 pick(tabs[0]);
+
+// Only a click is remembered; index.html reads it on the next visit.
+$('.lang').addEventListener('click', event => {
+  try { localStorage.setItem('llmeter.site.lang', event.currentTarget.dataset.lang); } catch { /* storage unavailable */ }
+});
