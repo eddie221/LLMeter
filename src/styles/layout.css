@@ -367,10 +367,11 @@
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 14px;
-  bottom: 80px;
+  bottom: var(--downloads-bottom, 28px);
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
   display: flex;
   flex-direction: column;
+  max-height: calc(100vh - var(--downloads-bottom, 28px) - 24px);
   overflow: hidden;
   position: fixed;
   right: 24px;
@@ -482,40 +483,73 @@
 .downloadsPanelFooter:hover { color: var(--text); }
 
 /* Floating trigger button */
-.downloadsFloatBtn {
+.downloadsFloat {
   align-items: center;
+  animation: toastSlideIn 180ms ease;
   background: var(--panel-2);
   border: 1px solid var(--line);
   border-radius: 10px;
-  bottom: 28px;
+  bottom: var(--downloads-bottom, 28px);
   box-shadow: 0 4px 16px rgba(0,0,0,0.3);
   color: var(--text);
-  cursor: pointer;
   display: flex;
-  font-size: 18px;
-  gap: 6px;
-  padding: 10px 12px;
+  overflow: hidden;
   position: fixed;
   right: 24px;
-  transition: background 120ms, border-color 120ms;
   z-index: 8999;
 }
-.downloadsFloatBtn:hover { background: var(--panel); border-color: var(--line-strong); }
 
-.downloadsFloatBadge {
-  background: var(--blue);
-  border-radius: 10px;
-  color: var(--accent-ink);
+/* Room at the end of a page, so its last rows and buttons are never under the progress. */
+body:has(.downloadsFloatText) :is(.contentShell, .scrollPageWrapper) { padding-bottom: 112px; }
+
+.downloadsFloatBtn {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  font-family: inherit;
+  font-size: 18px;
+  gap: 10px;
+  padding: 10px 12px;
+  text-align: left;
+  transition: background 120ms;
+}
+.downloadsFloatBtn:hover { background: var(--panel); }
+.downloadsFloatBtn:focus-visible,
+.downloadsFloatClose:focus-visible { outline-offset: -2px; }
+
+.downloadsFloatText { display: grid; gap: 4px; width: 210px; }
+.downloadsFloatName {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.downloadsFloatStatus {
+  color: var(--muted);
+  display: flex;
   font-size: 12px;
-  font-weight: 800;
-  line-height: 1;
-  padding: 2px 5px;
+  font-variant-numeric: tabular-nums;
+  justify-content: space-between;
+  line-height: 1.3;
 }
 
-.downloadsFloatSpinner {
-  animation: spin 1.2s linear infinite;
-  display: inline-flex;
+.downloadsFloatClose {
+  align-self: stretch;
+  background: transparent;
+  border: 0;
+  border-left: 1px solid var(--line);
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 14px;
+  min-width: 32px;
 }
+.downloadsFloatClose:hover { background: var(--panel); color: var(--text); }
+
 @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
 /* ── Narrow screens: sidebar becomes a drawer behind a top bar ── */

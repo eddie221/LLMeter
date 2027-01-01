@@ -248,9 +248,9 @@ function Shell({ currentUser, page, setPage, onLogout, onUpdateUser, suppressRec
         <div className={page === 'chat' ? 'fullPageWrapper' : 'fullPageWrapper hidden'}>
           <ChatPage currentUser={currentUser} requestedModel={chatModel} />
         </div>
-        {/* Models stays mounted so downloads persist when switching tabs */}
+        {/* Models stays mounted so it can show running downloads on every page (DownloadsDock) */}
         <div className={page === 'models' ? 'scrollPageWrapper modelsPageWrapper' : 'scrollPageWrapper modelsPageWrapper hidden'}>
-          <ModelsPage currentUser={currentUser} serverStatus={serverStatus.data} setServerStatus={serverStatus.setData} reloadServerStatus={serverStatus.reload} setPage={setPage} onOpenInChat={(name) => { setChatModel(name); setPage('chat'); }} />
+          <ModelsPage page={page} currentUser={currentUser} serverStatus={serverStatus.data} setServerStatus={serverStatus.setData} reloadServerStatus={serverStatus.reload} setPage={setPage} onOpenInChat={(name) => { setChatModel(name); setPage('chat'); }} />
         </div>
         {/* Logs/Admin fill full height with internal scroll */}
         {(page === 'logs' || page === 'admin' || page === 'cli') && (
