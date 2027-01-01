@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Download progress on every page.** The downloads button in the bottom right corner used to disappear outside Server & models. It now stays on every page while models download, and shows the model, percentage, size and how many more are waiting. When the last one finishes or fails it says so until it is dismissed. In Chat it sits above the message box.
+
 ## 0.2.2 (2026-12-31)
 
 - **A server started with `llmeter server start` keeps running when the desktop app quits.** The open app held the server's port even while its own server was stopped, so the command reported a start that had failed. The app now takes the port only when its server is started. Quitting the app also no longer deletes the PID file of a server started from the command line, which made `server status` say "stopped" and `server stop` fail.

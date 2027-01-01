@@ -293,17 +293,6 @@
   overflow: hidden;
 }
 
-/* ── Download complete toast ── */
-.downloadToast {
-  position: fixed;
-  bottom: 24px;
-  right: 24px;
-  z-index: 9999;
-  width: 320px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-  animation: toastSlideIn 180ms ease;
-}
-
 @keyframes toastSlideIn {
   from { transform: translateY(16px); opacity: 0; }
   to   { transform: translateY(0);    opacity: 1; }

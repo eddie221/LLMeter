@@ -46,6 +46,7 @@ import { Bi } from '../components/Bi';
 import { ContextFields, clampContext, rememberContext, savedContext, useContextLimits } from '../components/ContextFields';
 import { AccelerationFields, ReasoningEffortField, rememberAcceleration, savedAcceleration } from '../components/AccelerationFields';
 import { ConfirmModal, EmptyState, ErrorCard, Header, LoadSettingsSection, NoMatches, StatusToast, TableControls } from '../components/common';
+import { DownloadsDock, downloadPercent, isActiveDownload } from '../components/DownloadsDock';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { PHONE_WIDTH, useIsCompact } from '../hooks/useIsCompact';
 import { useTableState } from '../hooks/useTableState';
@@ -59,9 +60,6 @@ import { SettingsPanel } from './Settings';
 import { renderLogLine } from './Logs';
 
 export type HfDownloadOption = { key: string; label: string; size: number | null; files: Array<{ name: string; size: number | null }> };
-
-const isActiveDownload = (job: DownloadJob) => job.status === 'queued' || job.status === 'downloading' || job.status === 'converting';
-const downloadPercent = (job: DownloadJob) => job.total_bytes ? Math.min(100, (job.downloaded_bytes / job.total_bytes) * 100) : null;
 
 export type Compat = 'fits' | 'tight' | 'too_large' | 'unknown';
 
@@ -359,7 +357,7 @@ function chatCurlExample(modelName: string, baseUrl: string, variant: 'v1' | 'ap
   return `curl ${base}/chat/completions \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${modelName}","messages":[{"role":"user","content":"Hello!"}],"stream":false}'`;
 }
 
-export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadServerStatus, setPage, onOpenInChat }: { currentUser: UserAccount; serverStatus: ServerStatus | null; setServerStatus: React.Dispatch<React.SetStateAction<ServerStatus | null>>; reloadServerStatus: () => Promise<void>; setPage?: (page: Page) => void; onOpenInChat?: (modelName: string) => void }) {
+export function ModelsPage({ page, currentUser, serverStatus, setServerStatus, reloadServerStatus, setPage, onOpenInChat }: { page: Page; currentUser: UserAccount; serverStatus: ServerStatus | null; setServerStatus: React.Dispatch<React.SetStateAction<ServerStatus | null>>; reloadServerStatus: () => Promise<void>; setPage?: (page: Page) => void; onOpenInChat?: (modelName: string) => void }) {
   const isPhone = useIsCompact(PHONE_WIDTH);
   // Managing models (import, download, load, delete) is desktop-only; the browser UI just views them.
   const isAdmin = currentUser.role === 'admin' && !isWeb;
@@ -412,10 +410,7 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   }, [loadedStatus.reload, modelLoading]);
   const [deletingModelId, setDeletingModelId] = useState<number | null>(null);
   const [modelToDelete, setModelToDelete] = useState<ModelRecord | null>(null);
-  const [downloadToast, setDownloadToast] = useState<{ message: string; key: number } | null>(null);
   const [downloads, setDownloads] = useState<DownloadJob[]>([]);
-  const [downloadsOpen, setDownloadsOpen] = useState(false);
-  const [downloadsFilter, setDownloadsFilter] = useState('');
   const [loadModelOpen, setLoadModelOpen] = useState(false);
   const [loadModelSearch, setLoadModelSearch] = useState('');
   // The model picked in the Load Model dialog and the settings it will be loaded with.
@@ -596,12 +591,6 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
     } finally {
       setSavingMmproj(false);
     }
-  };
-
-  const showDownloadToast = (message: string) => {
-    const key = Date.now();
-    setDownloadToast({ message, key });
-    window.setTimeout(() => setDownloadToast(prev => prev?.key === key ? null : prev), 5000);
   };
 
   const requestDeleteModel = (event: React.MouseEvent, model: ModelRecord) => {
@@ -842,13 +831,6 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
   useEffect(() => {
     setSelectedHfModelId(current => current && filteredHfModels.some(model => huggingFaceModelId(model) === current) ? current : huggingFaceModelId(filteredHfModels[0] ?? {}));
   }, [filteredHfModels]);
-
-  const cancelDownload = async (id: number) => {
-    try { await invoke('cancel_download', { id, requesterRole: currentUser.role }); await reloadDownloads(); } catch (err) { setMessage(String(err)); }
-  };
-  const clearDownloads = async () => {
-    try { await invoke('clear_downloads', { requesterRole: currentUser.role }); await reloadDownloads(); } catch (err) { setMessage(String(err)); }
-  };
 
   // Poll llama-server logs every 1.5 s
   useEffect(() => {
@@ -1654,78 +1636,13 @@ export function ModelsPage({ currentUser, serverStatus, setServerStatus, reloadS
         onCancel={() => setHfDeleteTarget(null)}
       />
 
-      {/* ── Downloads panel ── */}
-      {downloadsOpen && (
-        <div className="downloadsPanel">
-          {/* Header */}
-          <div className="downloadsPanelHeader">
-            <Text fw={700} size="sm">Downloads</Text>
-            <Group gap="xs">
-              <ActionIcon variant="subtle" size="md" title="Close" aria-label="Close downloads" onClick={() => setDownloadsOpen(false)}><Bi name="x-lg" /></ActionIcon>
-            </Group>
-          </div>
-          {/* Filter */}
-          <div className="downloadsPanelFilter">
-            <TextInput
-              size="xs"
-              placeholder="Filter downloads..."
-              value={downloadsFilter}
-              onChange={e => setDownloadsFilter(e.currentTarget.value)}
-              rightSection={downloadsFilter ? <ActionIcon variant="subtle" size="sm" aria-label="Clear filter" onClick={() => setDownloadsFilter('')}><Bi name="x" /></ActionIcon> : null}
-            />
-          </div>
-          {/* List */}
-          <div className="downloadsPanelList">
-            {(() => {
-              const all = downloads.filter(job => !downloadsFilter || job.label.toLowerCase().includes(downloadsFilter.toLowerCase()));
-              const running = all.filter(job => isActiveDownload(job) && job.status !== 'queued');
-              const queued = all.filter(job => job.status === 'queued');
-              const completed = all.filter(job => !isActiveDownload(job)).reverse();
-              if (all.length === 0) return (
-                <div className="downloadsPanelEmpty">
-                  <i className="bi bi-cloud-arrow-down" style={{ fontSize: 28, opacity: 0.3 }} />
-                  <Text size="sm" c="dimmed">No downloads yet</Text>
-                </div>
-              );
-              return (
-                <>
-                  {running.length > 0 && <div className="downloadsPanelSection">Downloading</div>}
-                  {running.map(job => <DownloadItem key={job.id} job={job} onCancel={job.status === 'downloading' ? () => void cancelDownload(job.id) : undefined} />)}
-                  {queued.length > 0 && <div className="downloadsPanelSection">Waiting ({queued.length})</div>}
-                  {queued.map(job => <DownloadItem key={job.id} job={job} onCancel={() => void cancelDownload(job.id)} />)}
-                  {completed.length > 0 && (
-                    <>
-                      <div className="downloadsPanelSection">
-                        <span>Completed</span>
-                        <button type="button" className="downloadsClearBtn" onClick={() => void clearDownloads()}>Clear</button>
-                      </div>
-                      {completed.map(job => <DownloadItem key={job.id} job={job} />)}
-                    </>
-                  )}
-                </>
-              );
-            })()}
-          </div>
-          {/* Footer */}
-          <button type="button" className="downloadsPanelFooter" onClick={async () => { try { await invoke('open_external_url', { url: `file://${modelStore.data ?? ''}` }); } catch {} }}>
-            Open model folder <Bi name="arrow-up-right" />
-          </button>
-        </div>
-      )}
-
-      {/* Floating downloads button */}
-      {downloads.length > 0 && !downloadsOpen && (
-        <button type="button" className="downloadsFloatBtn" onClick={() => setDownloadsOpen(true)} title="Downloads" aria-label="Show downloads">
-          {anyDownloadActive ? (
-            <span className="downloadsFloatSpinner"><Bi name="cloud-arrow-down" /></span>
-          ) : (
-            <Bi name="cloud-arrow-down" />
-          )}
-          {anyDownloadActive && (
-            <span className="downloadsFloatBadge">{downloads.filter(isActiveDownload).length}</span>
-          )}
-        </button>
-      )}
+      <DownloadsDock
+        downloads={downloads}
+        page={page}
+        onCancel={async id => { await invoke('cancel_download', { id, requesterRole: currentUser.role }); await reloadDownloads(); }}
+        onClear={async () => { await invoke('clear_downloads', { requesterRole: currentUser.role }); await reloadDownloads(); }}
+        onOpenFolder={async () => { await invoke('open_external_url', { url: `file://${modelStore.data ?? ''}` }); }}
+      />
     </Stack>
   );
 }
@@ -1742,40 +1659,6 @@ function DownloadProgress({ job }: { job: DownloadJob }) {
         {converting ? null : <Text size="xs" c="dimmed" style={{ whiteSpace: 'nowrap' }}>{formatBytes(job.downloaded_bytes)}{job.total_bytes ? ` / ${formatBytes(job.total_bytes)}` : ''}</Text>}
       </Group>
       <Progress value={converting ? 100 : percent ?? 100} size="sm" color={converting ? 'blue' : 'green'} animated striped aria-label={`Download of ${job.label}`} />
-    </div>
-  );
-}
-
-const DOWNLOAD_ICONS: Record<DownloadJob['status'], [icon: string, color: string]> = {
-  queued: ['hourglass-split', 'var(--muted)'],
-  downloading: ['cloud-arrow-down', '#60a5fa'],
-  converting: ['cloud-arrow-down', '#60a5fa'],
-  done: ['check-circle-fill', '#4ade80'],
-  failed: ['x-circle-fill', '#f87171'],
-  cancelled: ['slash-circle', '#6b7280'],
-};
-
-function DownloadItem({ job, onCancel }: { job: DownloadJob; onCancel?: () => void }) {
-  const [icon, color] = DOWNLOAD_ICONS[job.status];
-  const size = job.total_bytes ? formatBytes(job.total_bytes) : null;
-  return (
-    <div className="downloadItem">
-      <div className="downloadItemIcon"><i className={`bi bi-${icon}`} style={{ color, fontSize: 18 }} /></div>
-      <div className="downloadItemBody">
-        <Text size="xs" fw={600} truncate title={`${job.repo} · ${job.label}`}>{job.label}</Text>
-        {job.status === 'downloading' ? <>
-          <Text size="xs" c="dimmed">{formatBytes(job.downloaded_bytes)}{size ? ` / ${size}` : ''}</Text>
-          <Progress value={downloadPercent(job) ?? 100} size="xs" color="amber" animated={!size} striped={!size} mt={3} aria-label={`Download of ${job.label}`} />
-        </> : (
-          <Text size="xs" c="dimmed">{job.status === 'done' ? size ?? 'Done' : job.status === 'queued' ? `Waiting${size ? ` · ${size}` : ''}` : job.status === 'converting' ? 'Converting to GGUF' : job.status === 'cancelled' ? 'Cancelled' : 'Failed'}</Text>
-        )}
-        {job.error ? <Text size="xs" c={job.status === 'done' ? 'yellow' : 'red'} style={{ overflowWrap: 'anywhere' }}>{job.error}</Text> : null}
-      </div>
-      {onCancel ? (
-        <button type="button" className="downloadItemCancel" onClick={onCancel} title={job.status === 'queued' ? 'Remove from the queue' : 'Cancel download'} aria-label={`${job.status === 'queued' ? 'Remove from the queue' : 'Cancel download'}: ${job.label}`}>
-          <Bi name="x-lg" />
-        </button>
-      ) : null}
     </div>
   );
 }
