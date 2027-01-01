@@ -3,7 +3,7 @@
 ## Unreleased
 
 - **Chat loads messages only when you open a chat, 10 at a time.** The Chat page used to load every message of every chat, and to load the open folder's chats again every 3 seconds. It now loads only the list; opening a chat loads its last 10 messages, and scrolling up loads earlier ones. The model still gets the whole conversation. No chat opens by itself any more.
-- Fixed a chat reply being lost when another folder was opened while the model was answering.
+- Fixed a chat reply being lost when another folder was opened while the model was answering, and the reply showing in whichever chat was open while it was generated.
 - **Download progress on every page.** The downloads button in the bottom right corner used to disappear outside Server & models. It now stays on every page while models download, and shows the model, percentage, size and how many more are waiting. When the last one finishes or fails it says so until it is dismissed. In Chat it sits above the message box.
 
 ## 0.2.2 (2026-12-31)

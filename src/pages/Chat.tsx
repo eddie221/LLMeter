@@ -359,7 +359,9 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
   const [chatSortDirection, setChatSortDirection] = useState<ChatSortDirection>('desc');
   const [showChatTokenCount, setShowChatTokenCount] = useState(false);
   const [input, setInput] = useState('');
-  const [loading, setLoading] = useState(false);
+  /** The chat whose reply is being generated; one at a time. */
+  const [answeringId, setAnsweringId] = useState('');
+  const loading = Boolean(answeringId);
   const activeRequestIdRef = useRef<string | null>(null);
   const [streamingText, setStreamingText] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -410,6 +412,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
   const messages = activeSession?.messages ?? [];
   const messageStart = activeSession?.messageStart ?? 0;
   const messagesLoaded = Boolean(activeSession?.messages);
+  const answeringHere = loading && answeringId === activeSession?.id;
   const activeSessionRef = useRef(activeSession);
   activeSessionRef.current = activeSession;
 
@@ -920,7 +923,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
   }, [messageStart + messages.length]);
 
   useEffect(() => {
-    if (streamingText) bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+    if (streamingText && answeringHere) bottomRef.current?.scrollIntoView({ behavior: 'auto' });
   }, [streamingText]);
 
   const send = async () => {
@@ -929,7 +932,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
     const sessionId = activeSession.id;
     const attachmentsAtSend = pendingAttachments;
     const place = { userId: currentUser.id, groupId: activeGroupId, sessionId };
-    setLoading(true);
+    setAnsweringId(sessionId);
     const groupIdAtSend = activeGroupId;
     const modelAtSend = model;
     let earlier: ChatMsg[];
@@ -951,7 +954,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
       updateListed(groupIdAtSend, sessionId, session => ({ title, updatedAt, messages: session.messages && [...session.messages, userMsg] }));
     } catch (err) {
       setError(String(err));
-      setLoading(false);
+      setAnsweringId('');
       return;
     }
     setInput('');
@@ -1014,7 +1017,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
       unlisten();
       activeRequestIdRef.current = null;
       setStreamingText('');
-      setLoading(false);
+      setAnsweringId('');
     }
   };
 
@@ -1240,7 +1243,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                     </div>
                   )
                 ))}
-                {loading && (
+                {answeringHere && (
                   <div className="appChatMsgRow assistant">
                     <div className="appChatAsstModelLabel"><span className="appChatAsstBadge"><Bi name="stars" /></span>{model || 'Assistant'}</div>
                     {streamingText
@@ -1275,7 +1278,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
             ) : null}
             <Textarea
               classNames={{ input: 'chatComposerTextarea' }}
-              placeholder={!activeSession ? 'Choose a chat or start a new one' : model ? 'Message the model…' : 'Select a model to start chatting'}
+              placeholder={!activeSession ? 'Choose a chat or start a new one' : loading && !answeringHere ? 'Waiting for the reply in another chat…' : model ? 'Message the model…' : 'Select a model to start chatting'}
               value={input}
               onChange={e => setInput(e.currentTarget.value)}
               onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } }}
