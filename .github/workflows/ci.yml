@@ -148,21 +148,22 @@ jobs:
         with:
           script: |
             const version = '${{ steps.version.outputs.version }}';
-            const sha     = context.sha.slice(0, 7);
             // A draft has no tag yet, so a tag means that this version is already published.
+            // Up to 0.2.2 the tags ended in the commit, such as v0.2.2-b1e7fb2.
             const { data: tags } = await github.rest.git.listMatchingRefs({
               owner: context.repo.owner,
               repo:  context.repo.repo,
-              ref:   `tags/v${version}-`,
+              ref:   `tags/v${version}`,
             });
-            if (tags.length) {
+            const tag = `refs/tags/v${version}`;
+            if (tags.some(({ ref }) => ref === tag || ref.startsWith(`${tag}-`))) {
               core.notice(`v${version} is already published. Raise the version to build a new release.`);
               return;
             }
             const { data } = await github.rest.repos.createRelease({
               owner: context.repo.owner,
               repo:  context.repo.repo,
-              tag_name:   `v${version}-${sha}`,
+              tag_name:   `v${version}`,
               target_commitish: context.sha,
               name:       `LLMeter v${version}`,
               body:       `Draft release built from ${context.sha}`,
