@@ -188,7 +188,7 @@ impl ServerManager {
                 "/web/chat/sessions",
                 get(web_chat_sessions).post(web_save_chat_session).layer(with_images()),
             )
-            .route("/web/chat/messages", get(web_chat_messages))
+            .route("/web/chat/messages", get(web_chat_messages).post(web_append_chat_message).layer(with_images()))
             .route("/web/chat/sessions/delete", post(web_delete_chat_session))
             .route("/web/chat/attachments", get(web_load_chat_attachment).post(web_save_chat_attachment).layer(with_images()))
             .route("/web/chat", post(web_chat).layer(with_images()))
@@ -384,6 +384,14 @@ struct WebChatMessagesQuery {
     session_id: String,
     before: Option<usize>,
     limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WebAppendChatMessageRequest {
+    group_id: String,
+    session_id: String,
+    message: crate::types::ChatMessageRecord,
+    updated_at: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1069,6 +1077,17 @@ async fn web_chat_messages(State(state): State<ApiState>, headers: HeaderMap, Qu
     match crate::chat_store::load(&path, query.before, query.limit) {
         Ok(page) => Json(page).into_response(),
         Err(err) => api_error(StatusCode::NOT_FOUND, &err),
+    }
+}
+
+async fn web_append_chat_message(State(state): State<ApiState>, headers: HeaderMap, Json(payload): Json<WebAppendChatMessageRequest>) -> Response {
+    let path = match web_chat_file(&state, &headers, &payload.group_id, &payload.session_id) {
+        Ok(path) => path,
+        Err(response) => return response,
+    };
+    match crate::chat_store::append(&path, payload.message, payload.updated_at) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err),
     }
 }
 

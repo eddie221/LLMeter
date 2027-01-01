@@ -902,6 +902,11 @@ fn save_chat_session(
 }
 
 #[tauri::command]
+fn append_chat_message(state: State<'_, AppState>, user_id: i64, group_id: String, session_id: String, message: ChatMessageRecord, updated_at: i64) -> Result<(), String> {
+    chat_store::append(&chat_session_file_path(&state, user_id, &group_id, &session_id)?, message, updated_at)
+}
+
+#[tauri::command]
 #[tracing::instrument(skip_all, fields(user_id, group_id = %group_id, session_id = %session_id), err)]
 fn delete_chat_session(
     state: State<'_, AppState>,
@@ -1538,6 +1543,7 @@ pub fn run() {
             delete_chat_group,
             list_chat_sessions,
             load_chat_messages,
+            append_chat_message,
             save_chat_session,
             delete_chat_session,
             reveal_chat_session,

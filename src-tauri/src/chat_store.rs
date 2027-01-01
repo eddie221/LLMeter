@@ -42,7 +42,6 @@ pub fn list(dir: &Path) -> Result<Vec<ChatSessionSummary>, String> {
         if let Ok(ChatSessionRecord { meta, messages }) = read(&path) {
             sessions.push(ChatSessionSummary {
                 meta,
-                message_count: messages.len(),
                 token_estimate: messages.iter().map(|message| estimate(message, attached_length(message))).sum(),
             });
         }
@@ -81,7 +80,24 @@ pub fn save(path: &Path, change: ChatSessionChange) -> Result<(), String> {
             stored
         }
     };
-    let json = serde_json::to_string_pretty(&ChatSessionRecord { meta: change.meta, messages }).map_err(|err| err.to_string())?;
+    write(path, &ChatSessionRecord { meta: change.meta, messages })
+}
+
+/// Adds a reply at the end of a chat, whatever changed in it while the model was answering.
+/// A chat that was deleted meanwhile stays deleted.
+pub fn append(path: &Path, message: ChatMessageRecord, updated_at: i64) -> Result<(), String> {
+    let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut chat = read(path)?;
+    chat.messages.push(message);
+    chat.meta.updated_at = updated_at;
+    write(path, &chat)
+}
+
+fn write(path: &Path, chat: &ChatSessionRecord) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(chat).map_err(|err| err.to_string())?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
     }
@@ -128,7 +144,7 @@ mod tests {
         // A new title keeps every message.
         save(&path, change(json!({ "title": "new" }))).unwrap();
         let listed = list(&dir).unwrap();
-        assert_eq!((listed.len(), listed[0].meta.title.as_str(), listed[0].message_count, listed[0].token_estimate), (1, "new", 25, 25));
+        assert_eq!((listed.len(), listed[0].meta.title.as_str(), listed[0].token_estimate), (1, "new", 25));
         assert!(serde_json::to_value(&listed[0]).unwrap().get("messages").is_none());
 
         // The loaded part replaces only itself.
@@ -136,8 +152,15 @@ mod tests {
         let all = load(&path, None, None).unwrap();
         assert_eq!((all.messages.len(), contents(&all)[23], contents(&all)[24]), (25, "m23", "last"));
 
+        // A reply goes to the end and keeps what changed meanwhile.
+        append(&path, serde_json::from_value(message("reply")).unwrap(), 9).unwrap();
+        let chat = read(&path).unwrap();
+        assert_eq!((chat.messages.len(), chat.messages[25].content.as_str(), chat.meta.title.as_str(), chat.meta.updated_at), (26, "reply", "t", 9));
+        append(&dir.join("deleted.json"), serde_json::from_value(message("reply")).unwrap(), 9).unwrap();
+        assert!(!dir.join("deleted.json").exists());
+
         // Nothing is written when the earlier messages are not there.
-        assert!(save(&path, change(json!({ "messages": [], "messageStart": 26 }))).is_err());
+        assert!(save(&path, change(json!({ "messages": [], "messageStart": 27 }))).is_err());
         std::fs::write(&path, "{").unwrap();
         assert!(save(&path, change(json!({}))).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");

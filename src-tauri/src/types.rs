@@ -512,7 +512,6 @@ pub struct ChatSessionRecord {
 pub struct ChatSessionSummary {
     #[serde(flatten)]
     pub meta: ChatSessionMeta,
-    pub message_count: usize,
     pub token_estimate: u64,
 }
 

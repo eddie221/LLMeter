@@ -51,7 +51,7 @@ export type ChatMsg = { role: 'user' | 'assistant' | 'system'; content: string; 
 /** The loaded messages of a chat: the last ones, from index `messageStart` on. */
 type ChatMessagePage = { messages: ChatMsg[]; messageStart: number; earlierTokens: number };
 /** A chat in the list. Its messages are missing until the chat is opened (`ChatMessagePage`). */
-export type ChatSession = { id: string; title: string; model: string; systemPrompt: string; createdAt: number; updatedAt: number; messageCount: number; tokenEstimate: number } & Partial<ChatMessagePage>;
+export type ChatSession = { id: string; title: string; model: string; systemPrompt: string; createdAt: number; updatedAt: number; tokenEstimate: number } & Partial<ChatMessagePage>;
 /** How many messages load when a chat opens, and each time the user scrolls to the top. */
 const MESSAGE_PAGE = 10;
 export type ChatAttachment = { id: string; name: string; mime: string; size: number; kind: 'text' | 'image' | 'binary'; content: string };
@@ -66,7 +66,7 @@ export type ChatSortDirection = 'asc' | 'desc';
 
 export function newChatSession(model = ''): ChatSession {
   const now = Date.now();
-  return { id: `chat_${now}_${Math.random().toString(16).slice(2)}`, title: 'New chat', model, systemPrompt: '', createdAt: now, updatedAt: now, messageCount: 0, tokenEstimate: 0, messages: [], messageStart: 0, earlierTokens: 0 };
+  return { id: `chat_${now}_${Math.random().toString(16).slice(2)}`, title: 'New chat', model, systemPrompt: '', createdAt: now, updatedAt: now, tokenEstimate: 0, messages: [], messageStart: 0, earlierTokens: 0 };
 }
 
 /** Saves a chat. Without `page` its stored messages stay; with it, only those from `messageStart` on are replaced. */
@@ -465,6 +465,13 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
       void persistChatSession(currentUser.id, activeGroupId, next, nextPatch.messages && next).catch(err => setError(String(err)));
       return next;
     }));
+  };
+
+  /** Changes a chat on the page only, wherever it is listed. */
+  const updateListed = (groupId: string, sessionId: string, patch: (session: ChatSession) => Partial<ChatSession>) => {
+    const change = (items: ChatSession[]) => items.map(item => item.id === sessionId ? { ...item, ...patch(item) } : item);
+    setSessions(change);
+    setSidebarSessionsByGroup(prev => ({ ...prev, [groupId]: change(prev[groupId] ?? []) }));
   };
 
   const updateActiveModel = (value: string) => {
@@ -923,36 +930,30 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
     const attachmentsAtSend = pendingAttachments;
     const place = { userId: currentUser.id, groupId: activeGroupId, sessionId };
     setLoading(true);
-    let stored: ChatMsgAttachment[];
+    const groupIdAtSend = activeGroupId;
+    const modelAtSend = model;
     let earlier: ChatMsg[];
     try {
       // The model gets the whole chat, also the messages that are not on the page.
       earlier = messageStart > 0 ? (await loadMessages(place, { before: messageStart })).messages : [];
-      stored = await saveAttachments(place, attachmentsAtSend);
+      const stored = await saveAttachments(place, attachmentsAtSend);
+      const userMsg: ChatMsg = {
+        role: 'user',
+        content: input.trim(),
+        attachments: stored.length > 0 ? stored : undefined,
+        timestamp: Date.now(),
+      };
+      const titleSource = input.trim() || attachmentsAtSend.map(attachment => attachment.name).join(', ');
+      const title = messageStart + messages.length === 0 ? chatTitleFromMessage(titleSource) : activeSession.title;
+      const updatedAt = Date.now();
+      // Saved here and not in a state update: another folder may be open by now, without this chat.
+      await persistChatSession(currentUser.id, groupIdAtSend, { ...activeSession, title, updatedAt }, { messages: [...messages, userMsg], messageStart });
+      updateListed(groupIdAtSend, sessionId, session => ({ title, updatedAt, messages: session.messages && [...session.messages, userMsg] }));
     } catch (err) {
       setError(String(err));
       setLoading(false);
       return;
     }
-    const userMsg: ChatMsg = {
-      role: 'user',
-      content: input.trim(),
-      attachments: stored.length > 0 ? stored : undefined,
-      timestamp: Date.now(),
-    };
-    const groupIdAtSend = activeGroupId;
-    const modelAtSend = model;
-    setSessions(prev => prev.map(session => {
-      if (session.id !== sessionId) return session;
-      const titleSource = input.trim() || pendingAttachments.map(attachment => attachment.name).join(', ');
-      const next = { ...session, title: messageStart + messages.length === 0 ? chatTitleFromMessage(titleSource) : session.title, messages: [...(session.messages ?? messages), userMsg], messageStart: session.messageStart ?? messageStart, updatedAt: Date.now() };
-      setSidebarSessionsByGroup(previous => ({
-        ...previous,
-        [groupIdAtSend]: (previous[groupIdAtSend] ?? prev).map(item => item.id === sessionId ? next : item),
-      }));
-      void persistChatSession(currentUser.id, groupIdAtSend, next, next).catch(err => setError(String(err)));
-      return next;
-    }));
     setInput('');
     setPendingAttachments([]);
     // Earlier files go along every time, because models remember nothing between requests.
@@ -1004,21 +1005,9 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
           skills: skillsAtSend.length ? skillsAtSend.map(skill => skill.name) : undefined,
         },
       };
-      setSessions(prev => prev.map(session => {
-        if (session.id !== sessionId) return session;
-        const updatedAt = Date.now();
-        // Without loaded messages the reply goes after all that are stored.
-        const next = session.messages
-          ? { ...session, messages: [...session.messages, assistantMsg], updatedAt }
-          : { ...session, messageCount: session.messageCount + 1, updatedAt };
-        const page = session.messages ? next : { messages: [assistantMsg], messageStart: session.messageCount };
-        setSidebarSessionsByGroup(previous => ({
-          ...previous,
-          [groupIdAtSend]: (previous[groupIdAtSend] ?? prev).map(item => item.id === sessionId ? next : item),
-        }));
-        void persistChatSession(currentUser.id, groupIdAtSend, next, page).catch(err => setError(String(err)));
-        return next;
-      }));
+      const updatedAt = Date.now();
+      updateListed(groupIdAtSend, sessionId, session => ({ updatedAt, messages: session.messages && [...session.messages, assistantMsg] }));
+      await invoke('append_chat_message', { ...place, message: assistantMsg, updatedAt });
     } catch (err) {
       if (!String(err).includes('Generation stopped.')) setError(String(err));
     } finally {
