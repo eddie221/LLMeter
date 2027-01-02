@@ -31,6 +31,7 @@
   <label for="version">LLMeter 版本</label>
   <!-- Newest first; the first one is the default. -->
   <select id="version" autocomplete="off">
+    <option>0.4.0</option>
     <option>0.3.0</option>
     <option>0.2.2</option>
     <option>0.2.1</option>
@@ -43,7 +44,7 @@
 
 <main class="doc" data-latest="最新" data-copy="複製" data-copied="已複製" data-found="找到 {n} 個段落" data-none="找不到。換個短一點的詞試試。">
   <h1>LLMeter 使用說明</h1>
-  <p>LLMeter 在你自己的電腦上執行語言模型，透過 API 提供使用，並記下誰用了多少。本頁說明的是 <span data-version>0.3.0</span> 版。0.2.0 之前的版本沒有說明文件，如果你還在用，請改裝<a href="https://github.com/eddie221/LLMeter/releases/latest">最新版本</a>。App 介面是英文，所以按鈕和頁面名稱保留原文。</p>
+  <p>LLMeter 在你自己的電腦上執行語言模型，透過 API 提供使用，並記下誰用了多少。本頁說明的是 <span data-version>0.4.0</span> 版。0.2.0 之前的版本沒有說明文件，如果你還在用，請改裝<a href="https://github.com/eddie221/LLMeter/releases/latest">最新版本</a>。App 介面是英文，所以按鈕和頁面名稱保留原文。</p>
 
   <section id="install" data-group="開始">
     <h2>安裝</h2>
@@ -62,14 +63,16 @@
     <p>執行 <code>.exe</code> 或 <code>.msi</code>（64 位元）。安裝程式沒有簽章，Windows 可能會先顯示警告。Windows 可以執行 GGUF 模型；MLX 模型需要 Mac。</p>
 
     <h3 id="linux">Linux</h3>
-    <p>安裝檔適用於 64 位元 x86。Linux 可以執行 GGUF 模型。</p>
-<pre tabindex="0"><code># Debian, Ubuntu
+    <p data-until="0.3.0">安裝檔適用於 64 位元 x86。Linux 可以執行 GGUF 模型。</p>
+    <p data-from="0.4.0">安裝檔分成 64 位元 x86（<code>amd64</code>、<code>x86_64</code>）和 ARM64（<code>arm64</code>、<code>aarch64</code>，例如 NVIDIA DGX Spark 等 GB10 電腦）。執行 <code>uname -m</code> 可以看你的電腦是哪一種：<code>x86_64</code> 或 <code>aarch64</code>。架構不符的安裝檔裝不起來。Linux 可以執行 GGUF 模型。</p>
+    <p data-from="0.4.0">下面是 x86 的指令。ARM64 請改用註解裡的檔名。</p>
+<pre tabindex="0"><code># Debian, Ubuntu<span data-from="0.4.0"> (ARM64: _arm64.deb)</span>
 sudo apt install ./LLMeter_*_amd64.deb
 
-# Fedora
+# Fedora<span data-from="0.4.0"> (ARM64: .aarch64.rpm)</span>
 sudo dnf install ./LLMeter-*.x86_64.rpm
 
-# Any distribution
+# Any distribution<span data-from="0.4.0"> (ARM64: _aarch64.AppImage)</span>
 chmod +x LLMeter_*_amd64.AppImage
 ./LLMeter_*_amd64.AppImage</code></pre>
 

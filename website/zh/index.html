@@ -186,7 +186,7 @@ reply = client.chat.completions.create(
     <dl class="spec">
       <div><dt>macOS</dt><dd><code>.dmg</code>，適用 Apple Silicon。沒有 Intel Mac 的版本。</dd></div>
       <div><dt>Windows</dt><dd><code>.exe</code> 或 <code>.msi</code>，64 位元。</dd></div>
-      <div><dt>Linux</dt><dd><code>.AppImage</code>、<code>.deb</code> 或 <code>.rpm</code>，64 位元 x86。</dd></div>
+      <div><dt>Linux</dt><dd><code>.AppImage</code>、<code>.deb</code> 或 <code>.rpm</code>：64 位元 x86 選 <code>amd64</code> 或 <code>x86_64</code>；ARM64（例如 NVIDIA DGX Spark）選 <code>arm64</code> 或 <code>aarch64</code>。</dd></div>
     </dl>
     <ol class="steps">
       <li><h3>安裝並開啟</h3>

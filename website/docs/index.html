@@ -35,6 +35,7 @@
   <label for="version">LLMeter version</label>
   <!-- Newest first; the first one is the default. -->
   <select id="version" autocomplete="off">
+    <option>0.4.0</option>
     <option>0.3.0</option>
     <option>0.2.2</option>
     <option>0.2.1</option>
@@ -47,7 +48,7 @@
 
 <main class="doc" data-latest="latest" data-copy="Copy" data-copied="Copied" data-found="{n} sections found" data-none="Nothing found. Try a shorter word.">
   <h1>LLMeter documentation</h1>
-  <p>LLMeter runs language models on your own computer, serves them through an API, and records who uses how much. This page describes version <span data-version>0.3.0</span>. Versions before 0.2.0 have no manual; if you have one of those, install the <a href="https://github.com/eddie221/LLMeter/releases/latest">latest release</a>.</p>
+  <p>LLMeter runs language models on your own computer, serves them through an API, and records who uses how much. This page describes version <span data-version>0.4.0</span>. Versions before 0.2.0 have no manual; if you have one of those, install the <a href="https://github.com/eddie221/LLMeter/releases/latest">latest release</a>.</p>
 
   <section id="install" data-group="Start">
     <h2>Install</h2>
@@ -66,14 +67,16 @@
     <p>Run the <code>.exe</code> or the <code>.msi</code> (64-bit). The installers are not signed, so Windows may show a warning first. Windows runs GGUF models; MLX models need a Mac.</p>
 
     <h3 id="linux">Linux</h3>
-    <p>The packages are for 64-bit x86. Linux runs GGUF models.</p>
-<pre tabindex="0"><code># Debian, Ubuntu
+    <p data-until="0.3.0">The packages are for 64-bit x86. Linux runs GGUF models.</p>
+    <p data-from="0.4.0">There are packages for 64-bit x86 (<code>amd64</code>, <code>x86_64</code>) and for ARM64 (<code>arm64</code>, <code>aarch64</code>), such as NVIDIA DGX Spark and other GB10 computers. <code>uname -m</code> shows which one you have: <code>x86_64</code> or <code>aarch64</code>. A package for the other one does not install. Linux runs GGUF models.</p>
+    <p data-from="0.4.0">The commands below are for x86. On ARM64, use the file name in the comment.</p>
+<pre tabindex="0"><code># Debian, Ubuntu<span data-from="0.4.0"> (ARM64: _arm64.deb)</span>
 sudo apt install ./LLMeter_*_amd64.deb
 
-# Fedora
+# Fedora<span data-from="0.4.0"> (ARM64: .aarch64.rpm)</span>
 sudo dnf install ./LLMeter-*.x86_64.rpm
 
-# Any distribution
+# Any distribution<span data-from="0.4.0"> (ARM64: _aarch64.AppImage)</span>
 chmod +x LLMeter_*_amd64.AppImage
 ./LLMeter_*_amd64.AppImage</code></pre>
 
