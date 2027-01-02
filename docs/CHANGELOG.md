@@ -6,6 +6,10 @@
 - Fixed a chat reply being lost when another folder was opened while the model was answering, and the reply showing in whichever chat was open while it was generated.
 - **Download progress on every page.** The downloads button in the bottom right corner used to disappear outside Server & models. It now stays on every page while models download, and shows the model, percentage, size and how many more are waiting. When the last one finishes or fails it says so until it is dismissed. In Chat it sits above the message box.
 
+- **Chat says when a reply reached its token limit.** A model that used all its tokens for thinking left an empty reply. Chat now shows what it thought and why there is no answer, and marks replies that were cut off.
+- Chat no longer stops every reply at 2,048 tokens. It follows the model's load settings (Limit Response Length), which it used to ignore.
+- **Chat says when it compacted the conversation.** With Compact long conversations on, a line above the reply tells how many earlier messages were summarized.
+
 ## 0.2.2 (2026-12-31)
 
 - **A server started with `llmeter server start` keeps running when the desktop app quits.** The open app held the server's port even while its own server was stopped, so the command reported a start that had failed. The app now takes the port only when its server is started. Quitting the app also no longer deletes the PID file of a server started from the command line, which made `server status` say "stopped" and `server stop` fail.

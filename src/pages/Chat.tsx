@@ -45,6 +45,10 @@ export type ChatMsgMeta = {
   tokens_per_second?: number;
   cached_tokens?: number;
   finish_reason?: string;
+  /** What the model thought; kept only when the reply has no text. */
+  thinking?: string;
+  /** Earlier messages that were summarized before this reply, to free context. */
+  compacted?: number;
   skills?: string[];
 };
 export type ChatMsg = { role: 'user' | 'assistant' | 'system'; content: string; attachments?: ChatMsgAttachment[]; timestamp?: number; meta?: ChatMsgMeta };
@@ -339,6 +343,16 @@ function ChatMsgStats({ meta, endedAt }: { meta?: ChatMsgMeta; endedAt?: number 
     </div>
   );
 }
+
+/** Why a reply is cut off or empty. */
+function limitNotice(msg: ChatMsg) {
+  if (msg.meta?.finish_reason !== 'length') return null;
+  const start = msg.content.trim()
+    ? 'The reply was cut off because it reached its token limit.'
+    : 'The model used all its tokens for thinking and stopped before it could answer.';
+  return `${start} For longer replies, load the model with a longer Context Length or a higher Max Tokens (Limit Response Length), or lower Think.`;
+}
+
 export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAccount; requestedModel?: string }) {
   const loadedStatus = useAsyncData<LoadedModelStatus[]>(() => invoke('loaded_model_status'), []);
   useEffect(() => {
@@ -989,7 +1003,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
       setStreamingText(prev => prev + event.payload.delta);
     });
     try {
-      const raw = await invoke<{ text: string; output_tokens: number; input_tokens: number; time_ms: number; tokens_per_second?: number | null; cached_tokens?: number | null; finish_reason?: string }>('chat', { model: modelAtSend, messages: fullMessages, params, userId: currentUser.id, requestId });
+      const raw = await invoke<{ text: string; output_tokens: number; input_tokens: number; time_ms: number; tokens_per_second?: number | null; cached_tokens?: number | null; finish_reason?: string; compacted?: number; thinking?: string | null }>('chat', { model: modelAtSend, messages: fullMessages, params, userId: currentUser.id, requestId });
       const assistantMsg: ChatMsg = {
         role: 'assistant',
         content: raw.text,
@@ -1005,6 +1019,8 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
           tokens_per_second: raw.tokens_per_second ?? undefined,
           cached_tokens: raw.cached_tokens ?? undefined,
           finish_reason: raw.finish_reason,
+          thinking: raw.thinking || undefined,
+          compacted: raw.compacted || undefined,
           skills: skillsAtSend.length ? skillsAtSend.map(skill => skill.name) : undefined,
         },
       };
@@ -1225,10 +1241,20 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                     );
                   })() : (
                     <div key={messageStart + i} className="appChatMsgRow assistant">
+                      {msg.meta?.compacted ? (
+                        <div className="appChatNotice"><Bi name="arrows-collapse" /><span>The chat reached its compact threshold: {msg.meta.compacted} earlier {msg.meta.compacted === 1 ? 'message was' : 'messages were'} compacted into a summary for the model. This page still shows the whole chat.</span></div>
+                      ) : null}
                       <div className="appChatAsstModelLabel"><span className="appChatAsstBadge"><Bi name="stars" /></span>{msg.meta?.model || model || 'Assistant'}</div>
                       <div className="appChatAsstContent">
                         <MarkdownView content={msg.content} />
+                        {msg.meta?.thinking ? (
+                          <details className="appChatThinking" open>
+                            <summary>Thinking</summary>
+                            <MarkdownView content={msg.meta.thinking} />
+                          </details>
+                        ) : null}
                       </div>
+                      {limitNotice(msg) ? <div className="appChatNotice"><Bi name="exclamation-triangle" /><span>{limitNotice(msg)}</span></div> : null}
                       <div className="appChatMsgFooter">
                         <div className="appChatMsgActions">
                           <button type="button" className="appChatMsgAction" title="Copy" aria-label="Copy message" onClick={() => void navigator.clipboard.writeText(msg.content)}>

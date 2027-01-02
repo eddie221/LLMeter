@@ -203,7 +203,7 @@ pub struct InferenceResult {
     pub response: ChatCompletionResponse,
     pub input_text: String,
     pub output_text: String,
-    /// What the model thought before answering. Only for the request log.
+    /// What the model thought before answering.
     pub thinking: String,
     pub input_tokens: i64,
     pub output_tokens: i64,
@@ -212,6 +212,8 @@ pub struct InferenceResult {
     pub cached_tokens: Option<i64>,
     /// Decode speed: the runtime's own figure when reported, else output tokens / wall time.
     pub tokens_per_second: Option<f64>,
+    /// Earlier messages that were summarized for this request, to free context.
+    pub compacted: usize,
 }
 
 impl InferenceResult {
@@ -414,9 +416,9 @@ pub async fn run_chat_with(
         .join("\n");
 
     // Logs keep what the client sent; the model may get a compacted version of it.
-    let request = match runtime.context_policy(&request.model).await {
+    let (request, compacted) = match runtime.context_policy(&request.model).await {
         Some(policy) => crate::compact::fit_request(db, runtime, &endpoint, request, policy, owner).await?,
-        None => request,
+        None => (request, 0),
     };
     let estimated_tokens = crate::compact::estimate(&request);
 
@@ -514,6 +516,7 @@ pub async fn run_chat_with(
         time_ms,
         cached_tokens,
         tokens_per_second,
+        compacted,
     })
 }
 

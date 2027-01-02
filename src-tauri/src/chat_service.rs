@@ -37,7 +37,8 @@ pub async fn run_app_chat(
         model: model.clone(),
         messages,
         temperature: params.as_ref().and_then(|p| p.temperature),
-        max_tokens: params.as_ref().and_then(|p| p.max_tokens).or(Some(2048)),
+        // Without one, the model's load settings decide, as for API clients.
+        max_tokens: params.as_ref().and_then(|p| p.max_tokens),
         top_p: params.as_ref().and_then(|p| p.top_p),
         top_k: params.as_ref().and_then(|p| p.top_k),
         min_p: params.as_ref().and_then(|p| p.min_p),
@@ -154,5 +155,79 @@ pub async fn run_app_chat(
         "cached_tokens": result.cached_tokens,
         "tokens_per_second": result.tokens_per_second,
         "finish_reason": finish_reason,
+        "compacted": result.compacted,
+        // The token limit can end a reply before the answer starts; the thinking is all there is.
+        "thinking": result.output_text.trim().is_empty().then_some(result.thinking),
     }))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::types::ModelLoadSettings;
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Writes a summary when asked without `stream`; else only thinks until the limit, and
+    /// reports the `max_tokens` it was sent in that thinking.
+    const THINKING_MODEL: &str = r#"#!/usr/bin/env python3
+import json, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200 if self.path == '/health' else 404)
+        self.end_headers()
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        base = {'id':'t','object':'chat.completion','created':0,'model':'m'}
+        if body.get('stream'):
+            chunk = {**base, 'choices':[{'index':0,'delta':{'reasoning_content':'limit %s' % body.get('max_tokens')},'finish_reason':'length'}]}
+            reply = 'data: ' + json.dumps(chunk) + '\n\ndata: [DONE]\n\n'
+        else:
+            reply = json.dumps({**base, 'choices':[{'index':0,'message':{'role':'assistant','content':'SUMMARY'},'finish_reason':'stop'}]})
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(reply.encode())
+if '--port' in sys.argv:
+    ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port')+1])), Handler).serve_forever()
+"#;
+
+    #[tokio::test]
+    async fn a_reply_reports_thinking_cut_off_at_the_limit_and_compacting() {
+        let root = std::env::temp_dir().join(crate::auth::generate_secret("llmeter-chat-test"));
+        std::fs::create_dir_all(&root).unwrap();
+        let program = root.join("llama-server");
+        std::fs::write(&program, THINKING_MODEL).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(root.join("m.gguf"), "test weights").unwrap();
+        let db = Db::new(root.join("test.sqlite"), root.join("store"));
+        db.init().unwrap();
+        let settings = json!({ "host": "127.0.0.1", "port": 1, "allow_non_localhost": false, "require_api_key": true, "llama_cpp_path": program });
+        db.save_settings(serde_json::from_value(settings).unwrap()).unwrap();
+        let model = db.import_model(root.join("m.gguf").to_string_lossy().into()).unwrap();
+        let runtime = ModelRuntime::new();
+        let load: ModelLoadSettings = serde_json::from_value(json!({
+            "temperature": 0.7, "limit_response_length": false, "max_tokens": null, "context_overflow": "", "stop_strings": [], "top_k": null,
+            "repeat_penalty_enabled": false, "repeat_penalty": null, "presence_penalty_enabled": false, "presence_penalty": null,
+            "top_p_enabled": false, "top_p": null, "min_p_enabled": false, "min_p": null, "compact_percent": 50
+        })).unwrap();
+        runtime.load_model(&db, model.id, Some(4096), None, Some(load)).await.unwrap();
+        let chat = |messages: serde_json::Value| {
+            let messages = serde_json::from_value(messages).unwrap();
+            let request = AppChatRequest { user_id: 1, model: model.name.clone(), messages, params: None, request_id: None, source: "web" };
+            run_app_chat(&db, &runtime, request, &|_| {})
+        };
+
+        let short = chat(json!([{ "role": "user", "content": "hi" }])).await.unwrap();
+        assert_eq!((short["text"].as_str(), short["thinking"].as_str(), short["finish_reason"].as_str()), (Some(""), Some("limit None"), Some("length")));
+        assert_eq!(short["compacted"], 0);
+
+        let long = "word ".repeat(1000);
+        let talk = json!([{ "role": "user", "content": long }, { "role": "assistant", "content": long }, { "role": "user", "content": "next" }]);
+        assert_eq!(chat(talk.clone()).await.unwrap()["compacted"], 2);
+        // The next request reuses the summary, so there is nothing new to tell.
+        assert_eq!(chat(talk).await.unwrap()["compacted"], 0);
+        runtime.shutdown_all().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

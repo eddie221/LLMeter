@@ -249,7 +249,7 @@ fn summary_messages(mut messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
 
 /// Applies the model's context policy to a request that already holds its slot: reuses or
 /// makes a summary. A failed summary does not fail the request; the engine itself refuses
-/// prompts that do not fit.
+/// prompts that do not fit. Also returns how many messages were summarized just now.
 pub async fn fit_request(
     db: &Db,
     runtime: &ModelRuntime,
@@ -257,8 +257,9 @@ pub async fn fit_request(
     mut request: ChatCompletionRequest,
     policy: ContextPolicy,
     owner: &TaskOwner,
-) -> Result<ChatCompletionRequest, String> {
+) -> Result<(ChatCompletionRequest, usize), String> {
     let model = request.model.clone();
+    let mut compacted = 0;
     let compactor = &runtime.compactor;
     let rates = compactor.rates(&model);
     if let Some(threshold) = policy.threshold() {
@@ -282,6 +283,7 @@ pub async fn fit_request(
                 match summarize(db, runtime, endpoint, &request, system, known.as_ref().map(|(_, t)| t.as_str()), &talk[covered..cut], policy, rates, owner).await {
                     Ok(text) => {
                         request.messages = with_summary(system, &text, &talk[cut..]);
+                        compacted = cut - covered;
                         compactor.remember(&model, Summary { user_id: owner.user_id, count: cut, hash: hashes[cut], text });
                         runtime.push_log(format!("[{model}] Compacted {cut} earlier messages; now about {:.0} tokens", rates.tokens(estimate(&request)))).await;
                     }
@@ -290,7 +292,7 @@ pub async fn fit_request(
             }
         }
     }
-    Ok(request)
+    Ok((request, compacted))
 }
 
 #[allow(clippy::too_many_arguments)]
