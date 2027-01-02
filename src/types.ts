@@ -53,7 +53,7 @@ export type CostSummary = { total: number; input: number; output: number; priced
 /** Costs mean nothing while `priced` is false. */
 export type ModelCost = { model: string; requests: number; priced: boolean; input: number; output: number };
 /** Prices are US dollars per million tokens; null means no price is set (0 means free). */
-export type ModelPriceRecord = { model: string; imported: boolean; requests: number; input_tokens: number; output_tokens: number; input_per_million: number | null; output_per_million: number | null; updated_at: number | null };
+export type ModelPriceRecord = { model: string; imported: boolean; requests: number; input_tokens: number; output_tokens: number; input_per_million: number | null; output_per_million: number | null; updated_at: number | null; hidden: boolean };
 export type DashboardScope = 'all' | 'mine';
 export type TimeRange = 'all' | 'today' | '7d' | '30d' | 'custom';
 export type HuggingFaceModel = { id?: string; modelId?: string; author?: string; downloads?: number; likes?: number; tags?: string[]; pipeline_tag?: string; config?: Record<string, unknown>; cardData?: Record<string, unknown>; siblings?: HuggingFaceFile[]; lastModified?: string; gguf?: { total?: number; context_length?: number; architecture?: string }; safetensors?: { total?: number } };

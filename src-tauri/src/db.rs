@@ -216,6 +216,12 @@ impl Db {
                 input_per_million REAL NOT NULL,
                 output_per_million REAL NOT NULL,
                 updated_at INTEGER NOT NULL
+            );
+            -- Rows an admin hid on or deleted from the Model pricing page.
+            CREATE TABLE IF NOT EXISTS model_price_rows (
+                model TEXT PRIMARY KEY,
+                hidden INTEGER NOT NULL DEFAULT 0,
+                deleted_at INTEGER
             );",
         )
         .map_err(|err| err.to_string())?;
@@ -1595,7 +1601,8 @@ impl Db {
     }
 
     /// Every model that can be priced: imported ones, ones that answered a request before
-    /// (including deleted models), and ones that already have a price.
+    /// (including deleted models), and ones that already have a price. A row deleted with
+    /// `delete_model_price` stays away until its model is imported, priced or used again.
     pub fn list_model_prices(&self) -> Result<Vec<ModelPriceRecord>, String> {
         let conn = self.connect()?;
         let mut rows: BTreeMap<String, ModelPriceRecord> = BTreeMap::new();
@@ -1608,14 +1615,17 @@ impl Db {
         }
         let mut stmt = conn
             .prepare(&format!(
-                "SELECT model, COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0)
+                "SELECT model, COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), MAX(created_at)
                  FROM request_logs WHERE model IS NOT NULL AND model != '' AND {BILLABLE} GROUP BY model"
             ))
             .map_err(|err| err.to_string())?;
         let used = stmt
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?)))
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?, row.get::<_, i64>(4)?)))
             .map_err(|err| err.to_string())?;
-        for (model, requests, input, output) in collect_rows(used)? {
+        let mut last_used: HashMap<String, i64> = HashMap::new();
+        for (model, requests, input, output, last) in collect_rows(used)? {
+            let seen = last_used.entry(price_key(&model).to_string()).or_insert(last);
+            *seen = last.max(*seen);
             let row = entry(&mut rows, &model);
             row.requests += requests;
             row.input_tokens += input;
@@ -1626,6 +1636,20 @@ impl Db {
             row.input_per_million = Some(price.input_per_million);
             row.output_per_million = Some(price.output_per_million);
             row.updated_at = Some(price.updated_at);
+        }
+        let mut stmt = conn
+            .prepare("SELECT model, hidden, deleted_at FROM model_price_rows")
+            .map_err(|err| err.to_string())?;
+        let marks = stmt
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?, row.get::<_, Option<i64>>(2)?)))
+            .map_err(|err| err.to_string())?;
+        for (model, hidden, deleted_at) in collect_rows(marks)? {
+            let Some(row) = rows.get_mut(&model) else { continue };
+            row.hidden = hidden;
+            let used_since = last_used.get(&model).copied() > deleted_at;
+            if deleted_at.is_some() && !row.imported && row.input_per_million.is_none() && !used_since {
+                rows.remove(&model);
+            }
         }
         Ok(rows.into_values().collect())
     }
@@ -1653,6 +1677,36 @@ impl Db {
         }
         .map(|_| ())
         .map_err(|err| err.to_string())
+    }
+
+    /// Hide a row on the Model pricing page, or show it again. Its price stays in use.
+    pub fn hide_model_price(&self, model: &str, hidden: bool) -> Result<(), String> {
+        self.connect()?
+            .execute(
+                "INSERT INTO model_price_rows (model, hidden) VALUES (?1, ?2) ON CONFLICT(model) DO UPDATE SET hidden = ?2",
+                params![price_key(model), hidden],
+            )
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    }
+
+    /// Delete a model's price and its row on the Model pricing page. The request logs stay, so
+    /// its past usage counts as unpriced.
+    pub fn delete_model_price(&self, model: &str) -> Result<(), String> {
+        let model = price_key(model);
+        if self.list_models()?.iter().any(|m| price_key(&m.name) == model) {
+            return Err("This model is still in the model list. Delete it on the Server & models page first, or hide it here.".into());
+        }
+        let mut conn = self.connect()?;
+        let tx = conn.transaction().map_err(|err| err.to_string())?;
+        tx.execute("DELETE FROM model_prices WHERE model = ?1", params![model]).map_err(|err| err.to_string())?;
+        tx.execute(
+            "INSERT INTO model_price_rows (model, hidden, deleted_at) VALUES (?1, 0, ?2)
+             ON CONFLICT(model) DO UPDATE SET hidden = 0, deleted_at = ?2",
+            params![model, now_ts()],
+        )
+        .map_err(|err| err.to_string())?;
+        tx.commit().map_err(|err| err.to_string())
     }
 }
 
@@ -2505,6 +2559,23 @@ mod usage_detail_tests {
         assert_eq!((rows[0].requests, rows[0].input_per_million), (3, Some(0.5)));
         price("alpha", None, None).unwrap();
         assert_eq!(cost().unpriced[0].model, "alpha");
+
+        // Hiding keeps the price in use; deleting removes it and the row, but not the usage.
+        let names = || db.list_model_prices().unwrap().into_iter().map(|r| (r.model, r.hidden)).collect::<Vec<_>>();
+        price("alpha", Some(0.5), Some(2.0)).unwrap();
+        db.hide_model_price("alpha", true).unwrap();
+        assert_eq!(names(), [("alpha".into(), true), ("beta".into(), false)]);
+        assert!((cost().total - 2.2).abs() < 1e-9);
+        db.delete_model_price("alpha").unwrap();
+        assert_eq!(names(), [("beta".into(), false)]);
+        let summary = cost();
+        assert_eq!((summary.unpriced[0].model.as_str(), summary.unpriced[0].tokens), ("alpha", 2_600_000));
+        // A new price or new use brings the row back, no longer hidden.
+        price("alpha", Some(1.0), Some(1.0)).unwrap();
+        assert_eq!(names().len(), 2);
+        db.delete_model_price("alpha").unwrap();
+        log(&db, admin, "alpha:2", "", (1, 1), 200, now_ts() + 10, None);
+        assert_eq!(names(), [("alpha".into(), false), ("beta".into(), false)]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
