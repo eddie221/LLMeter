@@ -190,7 +190,7 @@ reply = client.chat.completions.create(
     <dl class="spec">
       <div><dt>macOS</dt><dd><code>.dmg</code> for Apple Silicon. There is no build for Intel Macs.</dd></div>
       <div><dt>Windows</dt><dd><code>.exe</code> or <code>.msi</code>, 64-bit.</dd></div>
-      <div><dt>Linux</dt><dd><code>.AppImage</code>, <code>.deb</code> or <code>.rpm</code>, 64-bit x86.</dd></div>
+      <div><dt>Linux</dt><dd><code>.AppImage</code>, <code>.deb</code> or <code>.rpm</code>: <code>amd64</code> or <code>x86_64</code> for 64-bit x86, <code>arm64</code> or <code>aarch64</code> for ARM64, such as NVIDIA DGX Spark.</dd></div>
     </dl>
     <ol class="steps">
       <li><h3>Install and open it</h3>
