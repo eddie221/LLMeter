@@ -1320,6 +1320,19 @@ fn set_model_price(state: State<'_, AppState>, input: SetModelPriceRequest, requ
 }
 
 #[tauri::command]
+fn hide_model_price(state: State<'_, AppState>, model: String, hidden: bool, requester_role: String) -> Result<(), String> {
+    require_admin(&requester_role)?;
+    state.db.hide_model_price(&model, hidden)
+}
+
+#[tauri::command]
+#[tracing::instrument(skip_all, fields(model = %model), err)]
+fn delete_model_price(state: State<'_, AppState>, model: String, requester_role: String) -> Result<(), String> {
+    require_admin(&requester_role)?;
+    state.db.delete_model_price(&model)
+}
+
+#[tauri::command]
 #[tracing::instrument(skip_all, fields(requester_user_id, scope = ?scope))]
 fn dashboard(
     state: State<'_, AppState>,
@@ -1576,6 +1589,8 @@ pub fn run() {
             dashboard,
             list_model_prices,
             set_model_price,
+            hide_model_price,
+            delete_model_price,
             usage_detail,
             chat,
             get_system_memory,

@@ -509,7 +509,7 @@ Options that are left out keep their value. `none` removes a limit, so the one f
 
 ### `price list`, `price set`, `price clear`
 
-Model prices in US dollars per million tokens.
+Model prices in US dollars per million tokens. `price list` includes models that are hidden on the Model pricing page, but not deleted ones; `price set` brings a deleted one back.
 
 ```bash
 llmeter price set <model> --input <dollars> --output <dollars>

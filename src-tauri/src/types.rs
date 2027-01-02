@@ -669,6 +669,8 @@ pub struct ModelPriceRecord {
     pub input_per_million: Option<f64>,
     pub output_per_million: Option<f64>,
     pub updated_at: Option<i64>,
+    /// Hidden on the Model pricing page. The price still counts.
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
