@@ -354,13 +354,17 @@ pub struct ModelLoadSettings {
     #[serde(default)]
     pub kv_on_cpu: bool,
     /// Summarize older messages when a chat fills this percent of the context window (see
-    /// `compact.rs`; llama.cpp and MLX). `None` = off.
-    #[serde(default)]
+    /// `compact.rs`; llama.cpp and MLX). `None` (null) = off; left out = on at the default.
+    #[serde(default = "default_compact_percent")]
     pub compact_percent: Option<u32>,
     /// Requests this model answers at the same time, batched together by the engine.
     /// `None` = Parallel requests in Settings.
     #[serde(default)]
     pub parallel: Option<u32>,
+}
+
+fn default_compact_percent() -> Option<u32> {
+    Some(crate::compact::DEFAULT_PERCENT)
 }
 
 impl ModelLoadSettings {

@@ -19,6 +19,8 @@ use std::sync::{Arc, Mutex};
 
 pub const MIN_PERCENT: u32 = 30;
 pub const MAX_PERCENT: u32 = 90;
+/// Used when whoever loads a model says nothing about compacting.
+pub const DEFAULT_PERCENT: u32 = 80;
 const MAX_SUMMARIES: usize = 32;
 /// Until a model has answered once, assume the estimate is a little low.
 const DEFAULT_RATES: Rates = Rates { scale: 1.1, image: 1000.0 };
@@ -455,6 +457,14 @@ mod tests {
     #[test]
     fn percent_limits() {
         assert!(validate_percent(None).is_ok() && validate_percent(Some(80)).is_ok());
+        // Left out of the load settings: on. Null: off.
+        let mut settings = json!({ "temperature": 0.7, "limit_response_length": false, "max_tokens": null, "context_overflow": "", "stop_strings": [], "top_k": null,
+            "repeat_penalty_enabled": false, "repeat_penalty": null, "presence_penalty_enabled": false, "presence_penalty": null,
+            "top_p_enabled": false, "top_p": null, "min_p_enabled": false, "min_p": null });
+        let percent = |v: &serde_json::Value| serde_json::from_value::<crate::types::ModelLoadSettings>(v.clone()).unwrap().compact_percent;
+        assert_eq!(percent(&settings), Some(DEFAULT_PERCENT));
+        settings["compact_percent"] = json!(null);
+        assert_eq!(percent(&settings), None);
         assert!(validate_percent(Some(0)).is_err() && validate_percent(Some(100)).is_err());
     }
 

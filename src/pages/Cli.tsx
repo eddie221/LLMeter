@@ -186,7 +186,7 @@ const CLI_GROUPS: CliGroup[] = [
           { flag: '--repeat-penalty <f>', description: 'Repetition penalty (e.g. 1.1)' },
           { flag: '--presence-penalty <f>', description: 'Presence penalty (e.g. 0.0)' },
           { flag: '--max-tokens <n>', description: 'Maximum response tokens (enables length limit)' },
-          { flag: '--compact <percent>', description: 'Summarize older messages when a chat fills this much of the context (30-90, default off)' },
+          { flag: '--compact <percent>', description: 'Summarize older messages when a chat fills this much of the context (30-90, default 80, 0 = off)' },
           { flag: '--context-overflow <s>', description: 'Accepted for old scripts; has no effect. Use --compact' },
           { flag: '--stop <s>', description: 'Comma-separated stop strings (e.g. --stop "</s>,<|end|>")' },
           { flag: '--embeddings', description: 'Enable embeddings mode — exposes /v1/embeddings for this model' },

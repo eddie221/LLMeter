@@ -542,7 +542,7 @@ impl ModelRuntime {
         let window = loaded.info.context_length.or(loaded.context_length)?;
         Some(crate::compact::ContextPolicy {
             window,
-            percent: loaded.load_settings.as_ref().and_then(|s| s.compact_percent),
+            percent: loaded.load_settings.as_ref().map_or(Some(crate::compact::DEFAULT_PERCENT), |s| s.compact_percent),
         })
     }
 

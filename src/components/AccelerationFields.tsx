@@ -222,8 +222,11 @@ export function savedAcceleration(modelId: number, defaults: ModelLoadSettings):
     if (!raw) return base;
     const saved = JSON.parse(raw) as Partial<Acceleration>;
     for (const key of accelerationKeys) {
+      // Null is from when compacting was off unless chosen, so it is not a choice; off is saved as 0.
+      if (key === 'compact_percent' && saved[key] === null) continue;
       if (key in saved) (base as Record<string, unknown>)[key] = saved[key] ?? null;
     }
+    base.compact_percent ||= null;
   } catch {
     // Ignore unreadable storage; fall back to defaults.
   }
@@ -232,7 +235,7 @@ export function savedAcceleration(modelId: number, defaults: ModelLoadSettings):
 
 export function rememberAcceleration(modelId: number, settings: ModelLoadSettings) {
   try {
-    localStorage.setItem(storageKey(modelId), JSON.stringify(Object.fromEntries(accelerationKeys.map(k => [k, settings[k]]))));
+    localStorage.setItem(storageKey(modelId), JSON.stringify(Object.fromEntries(accelerationKeys.map(k => [k, k === 'compact_percent' ? settings[k] ?? 0 : settings[k]]))));
   } catch {
     // Storage may be unavailable; remembering is best-effort.
   }

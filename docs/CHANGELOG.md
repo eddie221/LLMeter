@@ -6,10 +6,11 @@
 - **Chat loads messages only when you open a chat, 10 at a time.** The Chat page used to load every message of every chat, and to load the open folder's chats again every 3 seconds. It now loads only the list; opening a chat loads its last 10 messages, and scrolling up loads earlier ones. The model still gets the whole conversation. No chat opens by itself any more.
 - Fixed a chat reply being lost when another folder was opened while the model was answering, and the reply showing in whichever chat was open while it was generated.
 - **Download progress on every page.** The downloads button in the bottom right corner used to disappear outside Server & models. It now stays on every page while models download, and shows the model, percentage, size and how many more are waiting. When the last one finishes or fails it says so until it is dismissed. In Chat it sits above the message box.
-
 - **Chat says when a reply reached its token limit.** A model that used all its tokens for thinking left an empty reply. Chat now shows what it thought and why there is no answer, and marks replies that were cut off.
 - Chat no longer stops every reply at 2,048 tokens. It follows the model's load settings (Limit Response Length), which it used to ignore.
 - **Chat says when it compacted the conversation.** With Compact long conversations on, a line above the reply tells how many earlier messages were summarized.
+- **Compact long conversations is on by default**, at 80% of the context, also for models loaded with the command line or the API. Turn it off in the load settings, with `llmeter model load --compact 0`, or with `"compact_percent": null`. Models loaded before this version are switched on once too, because LLMeter cannot tell whether it was turned off on purpose; models that are running change when they are loaded again.
+- **The API returns the thinking when a model used all its tokens for it.** Such replies used to be empty. `/v1/messages` now returns a `thinking` block, and non-streaming `/v1/chat/completions` always includes `reasoning_content`, as the stream already did.
 
 ## 0.2.2 (2026-12-31)
 

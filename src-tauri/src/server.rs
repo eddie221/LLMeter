@@ -1606,7 +1606,7 @@ async fn chat_completions(
                 cached_tokens: result.cached_tokens,
                 tokens_per_second: result.tokens_per_second,
             });
-            Json(result.response).into_response()
+            Json(openai_reply(&result.response, &result.thinking)).into_response()
         }
         Err(err) => {
             state
@@ -1761,6 +1761,15 @@ fn ok_log_line(result: &crate::inference::InferenceResult) -> String {
 /// The status logged when the client hangs up before the reply is finished (nginx's
 /// "client closed request").
 const CLIENT_CLOSED_STATUS: i64 = 499;
+
+/// A non-streaming reply with the model's thinking as `reasoning_content`, as in the stream.
+fn openai_reply(response: &ChatCompletionResponse, thinking: &str) -> serde_json::Value {
+    let mut reply = json!(response);
+    if let Some(message) = reply["choices"].get_mut(0).map(|choice| &mut choice["message"]).filter(|_| !thinking.is_empty()) {
+        message["reasoning_content"] = json!(thinking);
+    }
+    reply
+}
 
 /// OpenAI `chat.completion.chunk` objects for a reply that was not streamed token by
 /// token, so a streaming client still gets a valid stream.
@@ -2278,7 +2287,9 @@ async fn anthropic_messages(
             let (tool_blocks, stop_reason) = anthropic_tool_blocks(&result.response);
             {
                 let mut content = Vec::new();
-                if !result.output_text.is_empty() || tool_blocks.is_empty() {
+                if only_thought(&result.output_text, &tool_blocks, &result.thinking) {
+                    content.push(json!({ "type": "thinking", "thinking": result.thinking, "signature": "" }));
+                } else if !result.output_text.is_empty() || tool_blocks.is_empty() {
                     content.push(json!({ "type": "text", "text": result.output_text }));
                 }
                 content.extend(tool_blocks.iter().cloned());
@@ -2597,6 +2608,12 @@ fn anthropic_text_block_start(index: usize) -> AnthropicEvent {
     )
 }
 
+/// The reply ended before any text or tool call, usually at its token limit. Only then is the
+/// thinking sent, as an Anthropic `thinking` block, so that the client does not get nothing.
+fn only_thought(output_text: &str, tool_blocks: &[serde_json::Value], thinking: &str) -> bool {
+    output_text.trim().is_empty() && tool_blocks.is_empty() && !thinking.is_empty()
+}
+
 fn anthropic_text_delta(index: usize, text: &str) -> AnthropicEvent {
     (
         "content_block_delta",
@@ -2613,6 +2630,7 @@ fn anthropic_text_delta(index: usize, text: &str) -> AnthropicEvent {
 fn anthropic_tail_events(
     text_already_open: bool,
     output_text: &str,
+    thinking: &str,
     tool_blocks: &[serde_json::Value],
     stop_reason: &str,
     input_tokens: i64,
@@ -2620,7 +2638,17 @@ fn anthropic_tail_events(
 ) -> Vec<AnthropicEvent> {
     let mut events = Vec::new();
     let mut index = 0;
-    if text_already_open || !output_text.is_empty() || tool_blocks.is_empty() {
+    if !text_already_open && only_thought(output_text, tool_blocks, thinking) {
+        events.push((
+            "content_block_start",
+            json!({ "type": "content_block_start", "index": index, "content_block": { "type": "thinking", "thinking": "", "signature": "" } }),
+        ));
+        events.push((
+            "content_block_delta",
+            json!({ "type": "content_block_delta", "index": index, "delta": { "type": "thinking_delta", "thinking": thinking } }),
+        ));
+        events.push(("content_block_stop", json!({ "type": "content_block_stop", "index": index })));
+    } else if text_already_open || !output_text.is_empty() || tool_blocks.is_empty() {
         if !text_already_open {
             events.push(anthropic_text_block_start(index));
             events.push(anthropic_text_delta(index, output_text));
@@ -2724,6 +2752,7 @@ async fn anthropic_stream(
                 events.extend(anthropic_tail_events(
                     started,
                     &result.output_text,
+                    &result.thinking,
                     &tool_blocks,
                     stop_reason,
                     result.input_tokens,
@@ -3476,16 +3505,29 @@ mod tests {
     fn anthropic_tail_closes_streamed_text_or_sends_it_whole() {
         let names = |events: &[AnthropicEvent]| events.iter().map(|(name, _)| *name).collect::<Vec<_>>();
         // Text already streamed: only close it.
-        let tail = anthropic_tail_events(true, "abc", &[], "max_tokens", 1, 2);
+        let tail = anthropic_tail_events(true, "abc", "hm", &[], "max_tokens", 1, 2);
         assert_eq!(names(&tail), ["content_block_stop", "message_delta", "message_stop"]);
         assert_eq!(tail[1].1["delta"]["stop_reason"], "max_tokens");
         // Nothing streamed: send the text, then a tool_use block at the next index.
         let tool = json!({"type":"tool_use","id":"t1","name":"f","input":{"a":1}});
-        let tail = anthropic_tail_events(false, "abc", &[tool], "tool_use", 1, 2);
+        let tail = anthropic_tail_events(false, "abc", "hm", &[tool], "tool_use", 1, 2);
         assert_eq!(tail[1].1["delta"]["text"], "abc");
         assert_eq!(tail[3].1["index"], 1);
         assert_eq!(tail[3].1["content_block"]["type"], "tool_use");
         assert_eq!(tail[6].1["delta"]["stop_reason"], "tool_use");
+    }
+
+    #[test]
+    fn a_reply_that_only_thought_returns_its_thinking() {
+        let tail = anthropic_tail_events(false, "", "hm", &[], "max_tokens", 1, 2);
+        assert_eq!(tail[0].1["content_block"]["type"], "thinking");
+        assert_eq!(tail[1].1["delta"]["thinking"], "hm");
+        assert_eq!(tail[3].1["delta"]["stop_reason"], "max_tokens");
+        // Without thinking the client still gets an empty text block.
+        assert_eq!(anthropic_tail_events(false, "", "", &[], "end_turn", 1, 2)[0].1["content_block"]["type"], "text");
+
+        assert_eq!(openai_reply(&response("", None), "hm")["choices"][0]["message"]["reasoning_content"], "hm");
+        assert!(openai_reply(&response("hi", None), "")["choices"][0]["message"].get("reasoning_content").is_none());
     }
 }
 
