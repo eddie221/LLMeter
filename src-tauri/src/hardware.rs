@@ -14,6 +14,8 @@ pub struct GpuInfo {
     pub name: String,
     pub memory_total_bytes: u64,
     pub memory_free_bytes: u64,
+    /// The GPU has no memory of its own; the two fields above are the system's.
+    pub shares_ram: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -28,7 +30,7 @@ pub struct HardwareProfile {
     pub gpu_cores: Option<u32>,
     pub total_memory_bytes: u64,
     pub available_memory_bytes: u64,
-    /// True on Apple Silicon: the GPU uses system RAM.
+    /// True on Apple Silicon and NVIDIA GB10: the GPU uses system RAM.
     pub unified_memory: bool,
     pub gpus: Vec<GpuInfo>,
     /// `metal`, `cuda` or `cpu`: where llama.cpp runs a model's layers.
@@ -154,19 +156,34 @@ fn apple_gpu_cores() -> Option<u32> {
         .and_then(|value| value.trim().parse().ok())
 }
 
+/// By name too, because some drivers report the system's memory for a GB10.
+fn shares_ram(name: &str, memory_total: &str) -> bool {
+    name.contains("GB10") || memory_total.contains("N/A") || memory_total.contains("Not Supported")
+}
+
 /// Parses `nvidia-smi --query-gpu=name,memory.total,memory.free --format=csv,noheader,nounits`.
-pub fn parse_nvidia_smi(text: &str) -> Vec<GpuInfo> {
+/// A GPU without memory of its own (GB10, as in DGX Spark) reports `[N/A]`; it gets the system's.
+pub fn parse_nvidia_smi(text: &str, ram_total: u64, ram_available: u64) -> Vec<GpuInfo> {
     text.lines()
         .filter_map(|line| {
             let parts: Vec<&str> = line.split(',').map(str::trim).collect();
             if parts.len() < 3 {
                 return None;
             }
+            if shares_ram(parts[0], parts[1]) {
+                return Some(GpuInfo {
+                    name: parts[0].to_string(),
+                    memory_total_bytes: ram_total,
+                    memory_free_bytes: ram_available,
+                    shares_ram: true,
+                });
+            }
             let mib = |value: &str| value.parse::<u64>().ok().map(|v| v * 1024 * 1024);
             Some(GpuInfo {
                 name: parts[0].to_string(),
                 memory_total_bytes: mib(parts[1])?,
                 memory_free_bytes: mib(parts[2])?,
+                shares_ram: false,
             })
         })
         .collect()
@@ -217,14 +234,19 @@ pub fn detect() -> HardwareProfile {
         "nvidia-smi",
         &["--query-gpu=name,memory.total,memory.free", "--format=csv,noheader,nounits"],
     )
-    .map(|text| parse_nvidia_smi(&text))
+    .map(|text| parse_nvidia_smi(&text, total, available))
     .unwrap_or_default();
     if let Some(gpu) = gpus.iter().max_by_key(|gpu| gpu.memory_total_bytes) {
         let (bandwidth, bandwidth_source) = match nvidia_bandwidth(&gpu.name) {
             Some(gbps) => (gbps, "table"),
             None => (300.0, "estimate"),
         };
-        let vram: u64 = gpus.iter().map(|gpu| gpu.memory_free_bytes).sum();
+        let (unified, capacity, capacity_source) = if gpu.shares_ram {
+            (true, cpu_capacity(available), "available unified memory minus 2 GB".to_string())
+        } else {
+            let vram: u64 = gpus.iter().map(|gpu| gpu.memory_free_bytes).sum();
+            (false, vram.saturating_sub(512 * 1024 * 1024), format!("free VRAM on {} GPU(s)", gpus.len()))
+        };
         return HardwareProfile {
             os,
             arch,
@@ -233,10 +255,10 @@ pub fn detect() -> HardwareProfile {
             gpu_cores: None,
             total_memory_bytes: total,
             available_memory_bytes: available,
-            unified_memory: false,
+            unified_memory: unified,
             accelerator: "cuda".into(),
-            model_capacity_bytes: vram.saturating_sub(512 * 1024 * 1024),
-            capacity_source: format!("free VRAM on {} GPU(s)", gpus.len()),
+            model_capacity_bytes: capacity,
+            capacity_source,
             gpus,
             bandwidth_gbps: bandwidth,
             bandwidth_source: bandwidth_source.into(),
@@ -291,11 +313,20 @@ mod tests {
 
     #[test]
     fn nvidia_smi_csv_is_parsed_in_mib() {
-        let gpus = parse_nvidia_smi("NVIDIA GeForce RTX 4090, 24564, 23000\nbad line\n");
+        let gpus = parse_nvidia_smi("NVIDIA GeForce RTX 4090, 24564, 23000\nbad line\n", 0, 0);
         assert_eq!(gpus.len(), 1);
         assert_eq!(gpus[0].memory_total_bytes, 24564 * 1024 * 1024);
         assert_eq!(nvidia_bandwidth(&gpus[0].name), Some(1008.0));
         assert_eq!(nvidia_bandwidth("NVIDIA GeForce RTX 4070 Ti SUPER"), Some(504.0));
+    }
+
+    #[test]
+    fn a_gpu_that_shares_ram_gets_the_systems_memory() {
+        for line in ["NVIDIA GB10, [N/A], [N/A]", "NVIDIA GB10, 124610, 90000", "NVIDIA Other, [Not Supported], [Not Supported]"] {
+            let gpus = parse_nvidia_smi(line, 120 * GIB, 100 * GIB);
+            assert_eq!((gpus[0].memory_total_bytes, gpus[0].memory_free_bytes, gpus[0].shares_ram), (120 * GIB, 100 * GIB, true), "{line}");
+        }
+        assert_eq!(nvidia_bandwidth("NVIDIA GB10"), Some(273.0));
     }
 
     #[test]

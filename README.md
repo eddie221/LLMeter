@@ -49,6 +49,20 @@ LLMeter keeps the full text of prompts and replies in its database on this compu
 
 ## Getting started
 
+### Install
+
+Download the file for your system from the [latest release](https://github.com/eddie221/LLMeter/releases/latest):
+
+| System | File |
+|---|---|
+| macOS, Apple Silicon | `.dmg` |
+| Windows, 64-bit x86 | `.exe` or `.msi` |
+| Linux, 64-bit x86 (Intel, AMD) | `_amd64.deb`, `.x86_64.rpm` or `_amd64.AppImage` |
+| Linux, ARM64 (such as NVIDIA DGX Spark and other GB10 computers) | `_arm64.deb`, `.aarch64.rpm` or `_aarch64.AppImage` |
+
+On Linux, `uname -m` shows which one you have: `x86_64` or `aarch64`. Version 0.3.0 and older have no ARM64 files for Linux;
+build those from source.
+
 ### Build from source
 
 You need [Rust](https://rustup.rs/) (stable), [Node.js](https://nodejs.org/) 20.19+ or 22.12+, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system.
