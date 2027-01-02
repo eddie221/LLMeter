@@ -717,6 +717,20 @@
   gap: 4px 12px;
   margin-top: 4px;
 }
+.appChatNotice {
+  align-items: baseline;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  display: flex;
+  font-size: 13px;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.appChatThinking { color: var(--muted); font-size: 14px; margin-bottom: 8px; }
+.appChatThinking summary { cursor: pointer; font-size: 13px; min-height: 24px; }
+
 .appChatMsgStatRow {
   align-items: center;
   color: var(--muted);
