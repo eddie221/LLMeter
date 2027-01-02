@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2027-01-02)
 
 - **Linux ARM64 installers** (`.deb`, `.rpm`, `.AppImage`), for computers such as NVIDIA DGX Spark and others with the GB10 chip.
 - **GB10 is recognized.** Its GPU has no memory of its own, so `nvidia-smi` reports none and LLMeter rated models as if there were no GPU. It now uses the system's available memory and the chip's bandwidth.
