@@ -16,7 +16,7 @@ Built with **Tauri 2** (Rust) and **React + TypeScript**. **GGUF** models run on
 - **Import** a GGUF file or an MLX model folder you already have.
 - **Load several models at once**, GGUF and MLX side by side. Settings per load include context length, sampling defaults, thinking effort, KV cache compression, GPU and memory options, a draft model for speculative decoding (GGUF) and auto-eject.
 - **Images** work with GGUF models that have a vision projector and with MLX models whose conversion kept the vision weights.
-- **Long conversations** can be compacted: when the context fills up, the model summarizes the older messages. Off by default.
+- **Long conversations** can be compacted: when the context fills up, the model summarizes the older messages. On by default, at 80% of the context.
 - **Deleting a model frees its disk space**, including its cache. Files and folders you imported yourself stay where they are.
 
 ### API server

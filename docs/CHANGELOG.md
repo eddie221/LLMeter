@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2027-01-02)
 
 - **Hide and delete rows on the Model pricing page.** Hide moves a model to the Hidden view, where Unhide brings it back; its price stays in use. Delete asks first, then removes a model that is no longer in the model list, with its price. Usage records stay, so its past usage counts as usage without a price. A deleted row returns only when the model is imported, priced or used again.
 - **Chat loads messages only when you open a chat, 10 at a time.** The Chat page used to load every message of every chat, and to load the open folder's chats again every 3 seconds. It now loads only the list; opening a chat loads its last 10 messages, and scrolling up loads earlier ones. The model still gets the whole conversation. No chat opens by itself any more.
