@@ -1850,7 +1850,7 @@ async fn openai_stream(
             let _ = chunk_tx.send(StreamMsg::Data(sse_event(chunk)));
         };
         let outcome = tokio::select! {
-            result = run_chat_with(&state.db, &state.runtime, request, &owner, None, Some(&on_chunk)) => Some(result),
+            result = run_chat_with(&state.db, &state.runtime, request, &owner, None, Some(&on_chunk), false) => Some(result),
             _ = tx.closed() => None,
         };
         let sent = sent.load(std::sync::atomic::Ordering::SeqCst);
@@ -2738,7 +2738,7 @@ async fn anthropic_stream(
         };
         let on_chunk = |chunk: &serde_json::Value| partial.lock().unwrap().push(chunk);
         let outcome = tokio::select! {
-            result = run_chat_with(&state.db, &state.runtime, request, &owner, Some(&on_delta), Some(&on_chunk)) => Some(result),
+            result = run_chat_with(&state.db, &state.runtime, request, &owner, Some(&on_delta), Some(&on_chunk), false) => Some(result),
             _ = tx.closed() => None,
         };
         let started = text_open.load(Ordering::SeqCst);
@@ -2927,6 +2927,8 @@ async fn simple_chat(
             Json(json!({
                 "model": model,
                 "output": result.output_text,
+                // All there is when the model used up its tokens before it answered.
+                "thinking": result.thinking,
                 "usage": {
                     "input_tokens": result.input_tokens,
                     "output_tokens": result.output_tokens,

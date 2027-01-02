@@ -543,6 +543,7 @@ impl ModelRuntime {
         Some(crate::compact::ContextPolicy {
             window,
             percent: loaded.load_settings.as_ref().map_or(Some(crate::compact::DEFAULT_PERCENT), |s| s.compact_percent),
+            max_tokens: loaded.load_settings.as_ref().filter(|s| s.limit_response_length).and_then(|s| s.max_tokens),
         })
     }
 

@@ -214,6 +214,10 @@ pub struct InferenceResult {
     pub tokens_per_second: Option<f64>,
     /// Earlier messages that were summarized for this request, to free context.
     pub compacted: usize,
+    /// How often the conversation was compacted while the model was writing this reply.
+    pub continued: u32,
+    /// Why the reply ended early, for the user. Only with `within_context`.
+    pub cut_off: Option<String>,
 }
 
 impl InferenceResult {
@@ -317,7 +321,7 @@ pub async fn run_chat_streaming(
     owner: &TaskOwner,
     on_delta: Option<DeltaCallback<'_>>,
 ) -> Result<InferenceResult, String> {
-    run_chat_with(db, runtime, request, owner, on_delta, None).await
+    run_chat_with(db, runtime, request, owner, on_delta, None, false).await
 }
 
 /// Called with every OpenAI `chat.completion.chunk` object the local model streams, with
@@ -349,6 +353,9 @@ fn validate_messages(messages: &[ChatMessage]) -> Result<(), String> {
 }
 
 /// Like `run_chat_streaming`, but forwards raw stream chunks to `on_chunk` as well.
+/// `within_context` (the app's chat) ends each request at the model's Context Length, which oMLX
+/// checks only for the prompt, keeps room for the reply by compacting before it is sent, and
+/// compacts and goes on when a reply still gets there.
 pub async fn run_chat_with(
     db: &Db,
     runtime: &ModelRuntime,
@@ -356,6 +363,7 @@ pub async fn run_chat_with(
     owner: &TaskOwner,
     on_delta: Option<DeltaCallback<'_>>,
     on_chunk: Option<ChunkCallback<'_>>,
+    within_context: bool,
 ) -> Result<InferenceResult, String> {
     tracing::info!("run_chat entered");
     if request.model.trim().is_empty() {
@@ -415,74 +423,91 @@ pub async fn run_chat_with(
         .collect::<Vec<_>>()
         .join("\n");
 
+    let policy = runtime.context_policy(&request.model).await;
+    let question = request.messages.last().cloned();
     // Logs keep what the client sent; the model may get a compacted version of it.
-    let (request, compacted) = match runtime.context_policy(&request.model).await {
-        Some(policy) => crate::compact::fit_request(db, runtime, &endpoint, request, policy, owner).await?,
+    let (mut request, compacted) = match policy {
+        Some(policy) => {
+            let reserve = if within_context { request.max_tokens.or(policy.max_tokens).unwrap_or(crate::compact::REPLY_RESERVE) } else { 0 };
+            crate::compact::fit_request(db, runtime, &endpoint, request, policy, reserve, owner).await?
+        }
         None => (request, 0),
     };
-    let estimated_tokens = crate::compact::estimate(&request);
 
-    let mut payload = runtime.prepare_chat_payload(&request.model, serde_json::to_value(&request).map_err(|e| e.to_string())?).await?;
     let t0 = std::time::Instant::now();
-    let mut streamed: Option<ChatCompletionResponse> = None;
-    let mut thinking = String::new();
-    let body = if on_delta.is_some() || on_chunk.is_some() {
-        payload["stream"] = serde_json::json!(true);
-        payload["stream_options"] = serde_json::json!({ "include_usage": true });
-        let response = runtime.client
-            .post(endpoint)
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|err| format!("Failed to call loaded model runtime: {err}"))?;
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(runtime_error(status, &body));
+    let (mut parsed, mut thinking) = (None::<ChatCompletionResponse>, String::new());
+    let (mut continued, mut cut_off) = (0, None);
+    if let (Some(policy), Some(question), true) = (policy, question, within_context) {
+        // One reply, in as many requests as it takes: each ends before the context is full.
+        let max_tokens = request.max_tokens.or(policy.max_tokens);
+        let mut used = 0;
+        loop {
+            let compacting = policy.percent.is_some() && continued < crate::compact::MAX_CONTINUES;
+            let room = crate::compact::room_to_write(runtime, &request, policy, compacting);
+            request.max_tokens = Some(max_tokens.map_or(room, |max| room.min(max.saturating_sub(used).max(1))));
+            let (reply, thought) = match run_request(runtime, &endpoint, &request, on_delta, on_chunk).await {
+                Ok(reply) => reply,
+                // What was written before is kept.
+                Err(err) if parsed.is_some() => {
+                    cut_off = Some(format!("The model could not go on after compacting: {err}"));
+                    break;
+                }
+                Err(err) => return Err(err),
+            };
+            let written = reply_text(&reply);
+            used += reply.usage.as_ref().map_or_else(|| partial_output_tokens(&written, &thought), |u| u.completion_tokens).max(0) as u32;
+            let full = reply.choices.first().is_some_and(|c| c.finish_reason.as_deref() == Some("length"));
+            if !thinking.is_empty() && !thought.is_empty() {
+                thinking.push_str("\n\n");
+            }
+            thinking.push_str(&thought);
+            parsed = Some(match parsed {
+                Some(before) => join_replies(before, reply),
+                None => reply,
+            });
+            if !full {
+                break;
+            }
+            if max_tokens.is_some_and(|max| used >= max) {
+                cut_off = Some(format!("It reached Max Tokens ({used}). Raise it or turn off Limit Response Length in the model's load settings."));
+                break;
+            }
+            if !compacting {
+                let window = policy.window;
+                cut_off = Some(match continued {
+                    0 => format!("It filled the Context Length ({window} tokens). Load the model with a longer one, or turn on Compact long conversations."),
+                    _ => format!("It filled the Context Length ({window} tokens) again after compacting. Load the model with a longer one, or lower Think."),
+                });
+                break;
+            }
+            let written = parsed.as_ref().map(reply_text).unwrap_or_default();
+            match crate::compact::continue_request(db, runtime, &endpoint, &request, &question, &thought, &written, policy, owner).await {
+                Ok(next) => request = next,
+                Err(err) => {
+                    cut_off = Some(format!("It filled the Context Length ({} tokens) and could not be compacted: {err}. Load the model with a longer one.", policy.window));
+                    break;
+                }
+            }
+            continued += 1;
+            // An answer that has begun needs no new thinking, and the last try has to answer.
+            if !written.trim().is_empty() || continued == crate::compact::MAX_CONTINUES {
+                request.reasoning_effort = Some("none".into());
+            }
         }
-        let (response, streamed_thinking) = read_chat_stream(response, &request.model, on_delta, on_chunk).await?;
-        streamed = Some(response);
-        thinking = streamed_thinking;
-        String::new()
     } else {
-        let response = runtime.client
-            .post(endpoint)
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|err| format!("Failed to call loaded model runtime: {err}"))?;
-        let status = response.status();
-        let body = response.text().await.map_err(|err| err.to_string())?;
-        if !status.is_success() {
-            return Err(runtime_error(status, &body));
-        }
-        body
-    };
+        let (reply, thought) = run_request(runtime, &endpoint, &request, on_delta, on_chunk).await?;
+        (parsed, thinking) = (Some(reply), thought);
+    }
+    let mut parsed = parsed.ok_or("The model gave no reply.")?;
     let time_ms = t0.elapsed().as_millis() as i64;
 
-    let mut parsed: ChatCompletionResponse = match streamed {
-        Some(parsed) => parsed,
-        None => {
-            let unexpected = |err| format!("Model runtime returned an unexpected response: {err}");
-            let value: serde_json::Value = serde_json::from_str(&body).map_err(unexpected)?;
-            thinking = thinking_in(&value["choices"][0]["message"]).to_string();
-            serde_json::from_value(value).map_err(unexpected)?
-        }
-    };
     parsed.model = request.model.clone();
-    let output_text = parsed
-        .choices
-        .first()
-        .map(|choice| choice.message.content.to_log_text())
-        .unwrap_or_default();
+    let output_text = reply_text(&parsed);
     let input_tokens = parsed
         .usage
         .as_ref()
         .map(|usage| usage.prompt_tokens)
         .unwrap_or_else(|| token_estimate(&input_text));
-    if let Some(usage) = &parsed.usage {
-        runtime.compactor.learn(&request.model, estimated_tokens, usage.prompt_tokens);
-    }
     let output_tokens = parsed
         .usage
         .as_ref()
@@ -517,7 +542,68 @@ pub async fn run_chat_with(
         cached_tokens,
         tokens_per_second,
         compacted,
+        continued,
+        cut_off,
     })
+}
+
+fn reply_text(reply: &ChatCompletionResponse) -> String {
+    reply.choices.first().map(|choice| choice.message.content.to_log_text()).unwrap_or_default()
+}
+
+/// Two parts of one reply: the texts in a row, the tokens of both requests added up.
+fn join_replies(before: ChatCompletionResponse, mut next: ChatCompletionResponse) -> ChatCompletionResponse {
+    let text = reply_text(&before) + &reply_text(&next);
+    if let Some(choice) = next.choices.first_mut() {
+        choice.message.content = ChatMessageContent::Text(text);
+    }
+    next.usage = before.usage.zip(next.usage).map(|(a, b)| ChatUsage {
+        prompt_tokens: a.prompt_tokens + b.prompt_tokens,
+        completion_tokens: a.completion_tokens + b.completion_tokens,
+        total_tokens: a.total_tokens + b.total_tokens,
+        ..b
+    });
+    next
+}
+
+/// One request to the model process. Returns the reply and the model's thinking.
+async fn run_request(
+    runtime: &ModelRuntime,
+    endpoint: &str,
+    request: &ChatCompletionRequest,
+    on_delta: Option<DeltaCallback<'_>>,
+    on_chunk: Option<ChunkCallback<'_>>,
+) -> Result<(ChatCompletionResponse, String), String> {
+    let mut payload = runtime.prepare_chat_payload(&request.model, serde_json::to_value(request).map_err(|e| e.to_string())?).await?;
+    let streaming = on_delta.is_some() || on_chunk.is_some();
+    if streaming {
+        payload["stream"] = serde_json::json!(true);
+        payload["stream_options"] = serde_json::json!({ "include_usage": true });
+    }
+    let response = runtime.client
+        .post(endpoint)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|err| format!("Failed to call loaded model runtime: {err}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(runtime_error(status, &body));
+    }
+    let (reply, thinking) = if streaming {
+        read_chat_stream(response, &request.model, on_delta, on_chunk).await?
+    } else {
+        let body = response.text().await.map_err(|err| err.to_string())?;
+        let unexpected = |err| format!("Model runtime returned an unexpected response: {err}");
+        let value: serde_json::Value = serde_json::from_str(&body).map_err(unexpected)?;
+        let thinking = thinking_in(&value["choices"][0]["message"]).to_string();
+        (serde_json::from_value(value).map_err(unexpected)?, thinking)
+    };
+    if let Some(usage) = &reply.usage {
+        runtime.compactor.learn(&request.model, crate::compact::estimate(request), usage.prompt_tokens);
+    }
+    Ok((reply, thinking))
 }
 
 /// The message of a model runtime's error reply: llama-server and oMLX both wrap it in

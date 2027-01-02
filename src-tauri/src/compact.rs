@@ -28,6 +28,7 @@ const DEFAULT_RATES: Rates = Rates { scale: 1.1, image: 1000.0 };
 const INSTRUCTION: &str = "The conversation is about to exceed the context window, so its older part will be replaced by your summary. \
 Write that summary now, in the language of the conversation. Keep everything needed to continue: the user's goals and explicit instructions, \
 decisions made and why, facts, names, numbers, file paths, code and commands that still matter, results of tool calls, what is done, and what is still open. \
+If the last message is unfinished work of yours, keep its findings and how far it got. \
 Leave out small talk and superseded attempts. Do not answer the messages above, do not call any tool, do not continue the task, and reply with the summary only.";
 const SUMMARY_INTRO: &str = "[Earlier messages of this conversation were compacted to save context. Summary of them:]";
 const SUMMARY_END: &str = "[End of summary. The conversation continues below.]";
@@ -39,13 +40,35 @@ pub struct ContextPolicy {
     pub window: u32,
     /// Compact at this share of the window. `None` = off.
     pub percent: Option<u32>,
+    /// Max Tokens of the load settings, when Limit Response Length is on.
+    pub max_tokens: Option<u32>,
 }
 
 impl ContextPolicy {
-    fn threshold(&self) -> Option<f64> {
-        self.percent.map(|p| self.window as f64 * p as f64 / 100.0)
+    /// Prompt tokens at which older messages are compacted: the chosen percent, or earlier when
+    /// `reserve` tokens would not be left for the reply. Never below half of the window, so that a
+    /// small one still holds a conversation.
+    fn threshold(&self, reserve: u32) -> Option<f64> {
+        let window = self.window as f64;
+        self.percent.map(|p| (window * p as f64 / 100.0).min(window - (reserve as f64).min(window / 2.0)))
+    }
+
+    fn summary_tokens(&self) -> u32 {
+        (self.window / 8).clamp(256, 4096)
+    }
+
+    /// Longest request for a summary that still leaves room to write it.
+    fn summary_room(&self) -> f64 {
+        self.window.saturating_sub(self.summary_tokens()) as f64 * 0.95
     }
 }
+
+/// Room kept for a chat reply, thinking included, when Limit Response Length is off.
+pub const REPLY_RESERVE: u32 = 8192;
+/// How often one chat reply may be compacted while it is written, so that it always ends.
+pub const MAX_CONTINUES: u32 = 1;
+const CONTINUE: &str = "Your answer was interrupted. Continue it exactly where it stopped. Do not repeat anything and do not comment on the interruption.";
+const RESUME: &str = "You had already started on the last request: go on from the progress above instead of starting over.";
 
 pub fn validate_percent(percent: Option<u32>) -> Result<(), String> {
     match percent {
@@ -251,20 +274,21 @@ fn summary_messages(mut messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
 
 /// Applies the model's context policy to a request that already holds its slot: reuses or
 /// makes a summary. A failed summary does not fail the request; the engine itself refuses
-/// prompts that do not fit. Also returns how many messages were summarized just now.
+/// prompts that do not fit. `reserve` is the room to keep for the reply. Also returns how many messages were summarized just now.
 pub async fn fit_request(
     db: &Db,
     runtime: &ModelRuntime,
     endpoint: &str,
     mut request: ChatCompletionRequest,
     policy: ContextPolicy,
+    reserve: u32,
     owner: &TaskOwner,
 ) -> Result<(ChatCompletionRequest, usize), String> {
     let model = request.model.clone();
     let mut compacted = 0;
     let compactor = &runtime.compactor;
     let rates = compactor.rates(&model);
-    if let Some(threshold) = policy.threshold() {
+    if let Some(threshold) = policy.threshold(reserve) {
         let original = std::mem::take(&mut request.messages);
         let head = original.iter().take_while(|m| m.role == "system").count();
         let (system, talk) = original.split_at(head);
@@ -297,6 +321,68 @@ pub async fn fit_request(
     Ok((request, compacted))
 }
 
+/// Tokens the model may write for this request before the context window is full, or, when the
+/// reply can be compacted, before there is no room left to summarize it.
+pub fn room_to_write(runtime: &ModelRuntime, request: &ChatCompletionRequest, policy: ContextPolicy, compacting: bool) -> u32 {
+    let prompt = runtime.compactor.rates(&request.model).tokens(estimate(request));
+    // 200: the request for the summary itself.
+    let end = if compacting { policy.summary_room() - 200.0 } else { policy.window as f64 };
+    (end - prompt).max(64.0) as u32
+}
+
+/// The last part of `text`, at most `budget` tokens.
+fn tail(text: &str, budget: f64, rates: Rates) -> &str {
+    let mut used = 0.0;
+    let start = text.char_indices().rev().take_while(|(_, c)| {
+        used += rates.scale * if c.is_ascii() { 0.25 } else { 0.8 };
+        used <= budget
+    });
+    &text[start.last().map_or(text.len(), |(at, _)| at)..]
+}
+
+/// A reply that filled the context while it was written: the request that goes on with it.
+/// The conversation, `thinking` and `written` become a summary; `question` stays, and so does the
+/// end of the answer.
+#[allow(clippy::too_many_arguments)]
+pub async fn continue_request(
+    db: &Db,
+    runtime: &ModelRuntime,
+    endpoint: &str,
+    request: &ChatCompletionRequest,
+    question: &ChatMessage,
+    thinking: &str,
+    written: &str,
+    policy: ContextPolicy,
+    owner: &TaskOwner,
+) -> Result<ChatCompletionRequest, String> {
+    let model = &request.model;
+    let rates = runtime.compactor.rates(model);
+    let head = request.messages.iter().take_while(|m| m.role == "system").count();
+    let mut current = request.clone();
+    let progress = [("My thinking so far", thinking), ("My answer so far", written)]
+        .iter()
+        .filter(|(_, text)| !text.trim().is_empty())
+        .map(|(title, text)| format!("[{title}, not finished]\n{text}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    current.messages.push(ChatMessage::new("assistant", ChatMessageContent::text(progress)));
+    let (system, talk) = current.messages.split_at(head);
+    runtime.push_log(format!("[{model}] Context full while answering: compacting")).await;
+    let summary = summarize(db, runtime, endpoint, &current, system, None, talk, policy, rates, owner).await?;
+    let mut next = request.clone();
+    next.messages = with_summary(system, &format!("{summary}\n\n{RESUME}"), std::slice::from_ref(question));
+    if !written.trim().is_empty() {
+        next.messages.push(ChatMessage::new("assistant", ChatMessageContent::text(tail(written, policy.window as f64 / 8.0, rates))));
+        next.messages.push(ChatMessage::new("user", ChatMessageContent::text(CONTINUE)));
+    }
+    let size = rates.tokens(estimate(&next));
+    if size + policy.window as f64 / 4.0 > policy.summary_room() {
+        return Err("the system prompt, the question and the summary alone almost fill the context".into());
+    }
+    runtime.push_log(format!("[{model}] Compacted the reply so far; now about {size:.0} tokens")).await;
+    Ok(next)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn summarize(
     db: &Db,
@@ -310,8 +396,8 @@ async fn summarize(
     rates: Rates,
     owner: &TaskOwner,
 ) -> Result<String, String> {
-    let max_tokens = (policy.window / 16).clamp(256, 4096);
-    let room = (policy.window.saturating_sub(max_tokens) as f64) * 0.95;
+    let max_tokens = policy.summary_tokens();
+    let room = policy.summary_room();
     let mut ask = current.clone();
     ask.max_tokens = Some(max_tokens);
     ask.stop = None;
@@ -452,6 +538,23 @@ mod tests {
         let image = serde_json::from_value::<ChatMessage>(json!({"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]})).unwrap();
         assert!(ONE.tokens(message_estimate(&image)) > 1000.0);
         assert!(text_tokens("中文字") > text_tokens("abc"));
+    }
+
+    #[test]
+    fn tail_keeps_the_end_within_the_budget() {
+        assert_eq!(tail("abcdefgh", 1.0, ONE), "efgh");
+        assert_eq!(tail("前面後面", 1.7, ONE), "後面");
+        assert_eq!((tail("abc", 100.0, ONE), tail("abc", 0.0, ONE)), ("abc", ""));
+    }
+
+    #[test]
+    fn the_reply_gets_its_room() {
+        let at = |window, percent, reserve| ContextPolicy { window, percent, max_tokens: None }.threshold(reserve);
+        assert_eq!(at(10_000, Some(80), 0), Some(8_000.0));
+        assert_eq!(at(10_000, Some(80), 3_000), Some(7_000.0));
+        assert_eq!(at(4_096, Some(80), REPLY_RESERVE), Some(2_048.0));
+        assert_eq!(at(131_072, Some(50), REPLY_RESERVE), Some(65_536.0));
+        assert_eq!(at(4_096, None, REPLY_RESERVE), None);
     }
 
     #[test]
