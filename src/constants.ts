@@ -27,6 +27,9 @@ export const shownNumberOptions = ['10', '25', '50', '100'];
 
 export const passwordPolicyText = 'At least 12 characters with uppercase, lowercase, number, and symbol.';
 
+/** Percent of the context at which long conversations are compacted; the same as in compact.rs. */
+export const DEFAULT_COMPACT = 80;
+
 export const defaultModelLoadSettings: ModelLoadSettings = {
   temperature: 0.8,
   limit_response_length: false,
@@ -66,7 +69,7 @@ export const defaultModelLoadSettings: ModelLoadSettings = {
   n_gpu_layers: null,
   n_cpu_moe: null,
   kv_on_cpu: false,
-  compact_percent: null,
+  compact_percent: DEFAULT_COMPACT,
   parallel: null,
 };
 

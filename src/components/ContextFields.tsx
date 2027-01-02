@@ -1,13 +1,13 @@
 import { Button, Checkbox, Group, NumberInput, Slider, Text } from '@mantine/core';
 import { useEffect, useState } from 'react';
 
+import { DEFAULT_COMPACT } from '../constants';
 import { invoke, isWeb } from '../lib/backend';
 import { contextThatFits, readLocalStructure, type HardwareProfile, type ModelStructure } from '../lib/modelFit';
 import type { ModelLoadSettings, ModelRecord } from '../types';
 
 const MIN_CONTEXT = 512;
 const FALLBACK_MAX = 131072;
-const DEFAULT_COMPACT = 80;
 
 export type ContextLimits = {
   /** The model's own limit. */

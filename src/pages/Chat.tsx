@@ -49,6 +49,10 @@ export type ChatMsgMeta = {
   thinking?: string;
   /** Earlier messages that were summarized before this reply, to free context. */
   compacted?: number;
+  /** Set when the chat was compacted while the model wrote this reply. */
+  continued?: number;
+  /** Why the reply ended early. */
+  cut_off?: string;
   skills?: string[];
 };
 export type ChatMsg = { role: 'user' | 'assistant' | 'system'; content: string; attachments?: ChatMsgAttachment[]; timestamp?: number; meta?: ChatMsgMeta };
@@ -347,10 +351,8 @@ function ChatMsgStats({ meta, endedAt }: { meta?: ChatMsgMeta; endedAt?: number 
 /** Why a reply is cut off or empty. */
 function limitNotice(msg: ChatMsg) {
   if (msg.meta?.finish_reason !== 'length') return null;
-  const start = msg.content.trim()
-    ? 'The reply was cut off because it reached its token limit.'
-    : 'The model used all its tokens for thinking and stopped before it could answer.';
-  return `${start} For longer replies, load the model with a longer Context Length or a higher Max Tokens (Limit Response Length), or lower Think.`;
+  const start = msg.content.trim() ? 'The reply was cut off.' : 'The model was still thinking when it was stopped, so there is no answer.';
+  return `${start} ${msg.meta.cut_off ?? 'It reached its token limit.'}`;
 }
 
 export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAccount; requestedModel?: string }) {
@@ -1003,7 +1005,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
       setStreamingText(prev => prev + event.payload.delta);
     });
     try {
-      const raw = await invoke<{ text: string; output_tokens: number; input_tokens: number; time_ms: number; tokens_per_second?: number | null; cached_tokens?: number | null; finish_reason?: string; compacted?: number; thinking?: string | null }>('chat', { model: modelAtSend, messages: fullMessages, params, userId: currentUser.id, requestId });
+      const raw = await invoke<{ text: string; output_tokens: number; input_tokens: number; time_ms: number; tokens_per_second?: number | null; cached_tokens?: number | null; finish_reason?: string; compacted?: number; continued?: number; cut_off?: string | null; thinking?: string | null }>('chat', { model: modelAtSend, messages: fullMessages, params, userId: currentUser.id, requestId });
       const assistantMsg: ChatMsg = {
         role: 'assistant',
         content: raw.text,
@@ -1021,6 +1023,8 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
           finish_reason: raw.finish_reason,
           thinking: raw.thinking || undefined,
           compacted: raw.compacted || undefined,
+          continued: raw.continued || undefined,
+          cut_off: raw.cut_off ?? undefined,
           skills: skillsAtSend.length ? skillsAtSend.map(skill => skill.name) : undefined,
         },
       };
@@ -1242,7 +1246,7 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                   })() : (
                     <div key={messageStart + i} className="appChatMsgRow assistant">
                       {msg.meta?.compacted ? (
-                        <div className="appChatNotice"><Bi name="arrows-collapse" /><span>The chat reached its compact threshold: {msg.meta.compacted} earlier {msg.meta.compacted === 1 ? 'message was' : 'messages were'} compacted into a summary for the model. This page still shows the whole chat.</span></div>
+                        <div className="appChatNotice"><Bi name="arrows-collapse" /><span>To leave room for the reply, {msg.meta.compacted} earlier {msg.meta.compacted === 1 ? 'message was' : 'messages were'} compacted into a summary for the model. This page still shows the whole chat.</span></div>
                       ) : null}
                       <div className="appChatAsstModelLabel"><span className="appChatAsstBadge"><Bi name="stars" /></span>{msg.meta?.model || model || 'Assistant'}</div>
                       <div className="appChatAsstContent">
@@ -1254,6 +1258,9 @@ export function ChatPage({ currentUser, requestedModel }: { currentUser: UserAcc
                           </details>
                         ) : null}
                       </div>
+                      {msg.meta?.continued ? (
+                        <div className="appChatNotice"><Bi name="arrows-collapse" /><span>The Context Length was reached during this reply: the chat and the reply so far were compacted into a summary, and the model went on from there.</span></div>
+                      ) : null}
                       {limitNotice(msg) ? <div className="appChatNotice"><Bi name="exclamation-triangle" /><span>{limitNotice(msg)}</span></div> : null}
                       <div className="appChatMsgFooter">
                         <div className="appChatMsgActions">

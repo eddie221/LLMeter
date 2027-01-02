@@ -996,7 +996,8 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                     n_gpu_layers,
                     n_cpu_moe,
                     kv_on_cpu,
-                    compact_percent,
+                    // 0 turns compacting off; omitted keeps the default.
+                    compact_percent: Some(compact_percent.unwrap_or(crate::compact::DEFAULT_PERCENT)).filter(|n| *n > 0),
                     parallel,
                 })
             } else {
@@ -1768,7 +1769,7 @@ fn print_help() {
     println!("    --name <n>                   Model name (use instead of --id)");
     println!("    --id   <id>                  Model ID");
     println!("    --ctx <n>                    Context window size (tokens), GGUF and MLX");
-    println!("    --compact <percent>          Summarize older messages when a chat fills this much of the context (30-90)");
+    println!("    --compact <percent>          Summarize older messages when a chat fills this much of the context (30-90, default 80, 0 = off)");
     println!("    --threads <n>                CPU threads to use");
     println!("    --temperature <f>            Sampling temperature       (e.g. 0.8)");
     println!("    --top-p <f>                  Top-p nucleus sampling     (e.g. 0.95)");

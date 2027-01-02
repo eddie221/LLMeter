@@ -88,10 +88,10 @@ pub async fn run_app_chat(
     // Dropping the in-flight future closes the connection, which stops generation.
     let outcome = match &cancel {
         Some(notify) => tokio::select! {
-            res = run_chat_with(db, runtime, request, &owner, Some(on_delta), Some(&on_chunk)) => Some(res),
+            res = run_chat_with(db, runtime, request, &owner, Some(on_delta), Some(&on_chunk), true) => Some(res),
             _ = notify.notified() => None,
         },
-        None => Some(run_chat_with(db, runtime, request, &owner, Some(on_delta), Some(&on_chunk)).await),
+        None => Some(run_chat_with(db, runtime, request, &owner, Some(on_delta), Some(&on_chunk), true).await),
     };
     if let Some(id) = &request_id {
         runtime.finish_chat(id);
@@ -156,6 +156,8 @@ pub async fn run_app_chat(
         "tokens_per_second": result.tokens_per_second,
         "finish_reason": finish_reason,
         "compacted": result.compacted,
+        "continued": result.continued,
+        "cut_off": result.cut_off,
         // The token limit can end a reply before the answer starts; the thinking is all there is.
         "thinking": result.output_text.trim().is_empty().then_some(result.thinking),
     }))
@@ -168,8 +170,8 @@ mod tests {
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
 
-    /// Writes a summary when asked without `stream`; else only thinks until the limit, and
-    /// reports the `max_tokens` it was sent in that thinking.
+    /// Writes a summary when asked without `stream`; else uses up the `max_tokens` it was sent:
+    /// for an answer when asked to write, which it finishes when asked to continue, or thinking.
     const THINKING_MODEL: &str = r#"#!/usr/bin/env python3
 import json, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -181,7 +183,11 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         base = {'id':'t','object':'chat.completion','created':0,'model':'m'}
         if body.get('stream'):
-            chunk = {**base, 'choices':[{'index':0,'delta':{'reasoning_content':'limit %s' % body.get('max_tokens')},'finish_reason':'length'}]}
+            last, limit = body['messages'][-1]['content'], body.get('max_tokens')
+            done = last.startswith('Your answer was interrupted')
+            delta = {'content':' and the rest'} if done else {'content':'The start'} if last.endswith('write') else {'reasoning_content':'limit %s' % limit}
+            chunk = {**base, 'choices':[{'index':0,'delta':delta,'finish_reason':'stop' if done else 'length'}],
+                     'usage':{'prompt_tokens':0,'completion_tokens':limit,'total_tokens':limit}}
             reply = 'data: ' + json.dumps(chunk) + '\n\ndata: [DONE]\n\n'
         else:
             reply = json.dumps({**base, 'choices':[{'index':0,'message':{'role':'assistant','content':'SUMMARY'},'finish_reason':'stop'}]})
@@ -212,21 +218,39 @@ if '--port' in sys.argv:
             "top_p_enabled": false, "top_p": null, "min_p_enabled": false, "min_p": null, "compact_percent": 50
         })).unwrap();
         runtime.load_model(&db, model.id, Some(4096), None, Some(load)).await.unwrap();
-        let chat = |messages: serde_json::Value| {
+        let chat = |messages: serde_json::Value, max_tokens: Option<u32>| {
             let messages = serde_json::from_value(messages).unwrap();
-            let request = AppChatRequest { user_id: 1, model: model.name.clone(), messages, params: None, request_id: None, source: "web" };
+            let params = Some(serde_json::from_value(json!({ "max_tokens": max_tokens })).unwrap());
+            let request = AppChatRequest { user_id: 1, model: model.name.clone(), messages, params, request_id: None, source: "web" };
             run_app_chat(&db, &runtime, request, &|_| {})
         };
 
-        let short = chat(json!([{ "role": "user", "content": "hi" }])).await.unwrap();
-        assert_eq!((short["text"].as_str(), short["thinking"].as_str(), short["finish_reason"].as_str()), (Some(""), Some("limit None"), Some("length")));
-        assert_eq!(short["compacted"], 0);
+        // The user's own limit ends the reply; nothing is compacted for it.
+        let limited = chat(json!([{ "role": "user", "content": "hi" }]), Some(50)).await.unwrap();
+        assert_eq!((limited["text"].as_str(), limited["thinking"].as_str(), limited["finish_reason"].as_str()), (Some(""), Some("limit 50"), Some("length")));
+        assert_eq!((&limited["compacted"], &limited["continued"]), (&json!(0), &json!(0)));
+        assert!(limited["cut_off"].as_str().unwrap().contains("Max Tokens (50)"));
+
+        // Filling the context: compacted, and the answer goes on where it stopped.
+        let written = chat(json!([{ "role": "user", "content": "write" }]), None).await.unwrap();
+        assert_eq!((&written["text"], &written["continued"], &written["cut_off"]), (&json!("The start and the rest"), &json!(1), &json!(null)));
+
+        // A model that never stops thinking is stopped.
+        let endless = chat(json!([{ "role": "user", "content": "hi" }]), None).await.unwrap();
+        assert_eq!(endless["continued"], crate::compact::MAX_CONTINUES);
+        assert!(endless["cut_off"].as_str().unwrap().contains("again after compacting"));
+        let limits: Vec<u32> = endless["thinking"].as_str().unwrap().split("\n\n").map(|t| t[6..].parse().unwrap()).collect();
+        assert!(limits.len() == 2 && limits.iter().all(|n| (2000..4096).contains(n)), "{limits:?}");
+
+        // So is one whose question leaves no room.
+        let huge = chat(json!([{ "role": "user", "content": "word ".repeat(2500) }]), None).await.unwrap();
+        assert!(huge["cut_off"].as_str().unwrap().contains("could not be compacted"));
 
         let long = "word ".repeat(1000);
-        let talk = json!([{ "role": "user", "content": long }, { "role": "assistant", "content": long }, { "role": "user", "content": "next" }]);
-        assert_eq!(chat(talk.clone()).await.unwrap()["compacted"], 2);
+        let talk = json!([{ "role": "user", "content": long }, { "role": "assistant", "content": long }, { "role": "user", "content": "write" }]);
+        assert_eq!(chat(talk.clone(), None).await.unwrap()["compacted"], 2);
         // The next request reuses the summary, so there is nothing new to tell.
-        assert_eq!(chat(talk).await.unwrap()["compacted"], 0);
+        assert_eq!(chat(talk, None).await.unwrap()["compacted"], 0);
         runtime.shutdown_all().await;
         std::fs::remove_dir_all(root).unwrap();
     }
