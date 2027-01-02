@@ -31,6 +31,7 @@
   <label for="version">LLMeter 版本</label>
   <!-- Newest first; the first one is the default. -->
   <select id="version" autocomplete="off">
+    <option>0.3.0</option>
     <option>0.2.2</option>
     <option>0.2.1</option>
     <option>0.2.0</option>
@@ -42,7 +43,7 @@
 
 <main class="doc" data-latest="最新" data-copy="複製" data-copied="已複製" data-found="找到 {n} 個段落" data-none="找不到。換個短一點的詞試試。">
   <h1>LLMeter 使用說明</h1>
-  <p>LLMeter 在你自己的電腦上執行語言模型，透過 API 提供使用，並記下誰用了多少。本頁說明的是 <span data-version>0.2.2</span> 版。0.2.0 之前的版本沒有說明文件，如果你還在用，請改裝<a href="https://github.com/eddie221/LLMeter/releases/latest">最新版本</a>。App 介面是英文，所以按鈕和頁面名稱保留原文。</p>
+  <p>LLMeter 在你自己的電腦上執行語言模型，透過 API 提供使用，並記下誰用了多少。本頁說明的是 <span data-version>0.3.0</span> 版。0.2.0 之前的版本沒有說明文件，如果你還在用，請改裝<a href="https://github.com/eddie221/LLMeter/releases/latest">最新版本</a>。App 介面是英文，所以按鈕和頁面名稱保留原文。</p>
 
   <section id="install" data-group="開始">
     <h2>安裝</h2>
@@ -100,7 +101,7 @@ chmod +x LLMeter_*_amd64.AppImage
 
     <h3 id="download">下載模型</h3>
     <p>在 <b>Import model → Download from Hugging Face</b>，每個模型都會標示在這台電腦上是 Runs well（跑得順）、Tight fit（勉強）或 Won't run（跑不動）。從 Fastest 到 Smartest 的偏好會影響推薦哪個版本。</p>
-    <p>可以一次加入多個下載，它們會依序進行。結束 LLMeter 會清空下載佇列。Repo 裡的 Python 檔案一律不下載。</p>
+    <p>可以一次加入多個下載，它們會依序進行。結束 LLMeter 會清空下載佇列。<span data-from="0.3.0">右下角的下載按鈕在每一頁都會顯示進度。</span>Repo 裡的 Python 檔案一律不下載。</p>
 
     <h3 id="import">匯入已有的模型</h3>
     <p>在 <b>Import model → Import local model</b> 輸入 <code>.gguf</code> 檔案或 MLX 資料夾的完整路徑。GGUF 檔案會複製到 LLMeter 的模型資料夾；MLX 資料夾則直接在原處使用，所以不要移走。</p>
@@ -112,7 +113,7 @@ chmod +x LLMeter_*_amd64.AppImage
       <thead><tr><th scope="col">選項</th><th scope="col">作用</th></tr></thead>
       <tbody>
         <tr><td>Context Length</td><td>對話最長可以有多少 token。視窗會顯示記憶體放得下多少。Coding agent 需要長一點。</td></tr>
-        <tr><td>Compact long conversations</td><td>對話用到 context 的指定比例時，模型會摘要較早的訊息再繼續。預設關閉。細節可能會遺失。</td></tr>
+        <tr><td>Compact long conversations</td><td>對話用到 context 的指定比例時，模型會摘要較早的訊息再繼續。<span data-from="0.3.0">預設開啟，比例是 80%。</span><span data-until="0.2.2">預設關閉。</span>細節可能會遺失。</td></tr>
         <tr><td>Auto-eject after</td><td>閒置幾分鐘後自動卸載模型。</td></tr>
         <tr><td>Reasoning effort</td><td>請求沒有指定時，會思考的模型要想多久。</td></tr>
         <tr><td>Parallel requests</td><td>模型同時回答幾個請求，其餘的排隊。</td></tr>
@@ -135,6 +136,10 @@ chmod +x LLMeter_*_amd64.AppImage
   <section id="chat">
     <h2>對話</h2>
     <p>在上方選擇已載入的模型。每則回覆都會顯示速度、token 數、總時間和第一個 token 的時間。對話會自動儲存，可以分到資料夾、改名、複製，或匯出成 JSON 或 Markdown。</p>
+
+    <h3 id="chat-length" data-from="0.3.0">很長的對話和回覆</h3>
+    <p data-from="0.3.0">對話最長可以到載入模型時設定的 Context Length。<b>Compact long conversations</b> 開啟時，Chat 會為每則回覆預留空間，空間不夠就先摘要較早的訊息。如果回覆還是用完了 context，會再壓縮一次並繼續。發生時，對話中會有一行說明。</p>
+    <p data-from="0.3.0">會思考的模型可能在回答前就用完 token。這時 Chat 會顯示思考內容和原因。請用更長的 Context Length 載入模型、調高回覆長度上限，或選低一點的思考強度。</p>
 
     <h3 id="attachments">檔案和圖片</h3>
     <p>可以附加文字檔；模型能讀圖片時也可以附加圖片。每個檔案最大 2 MB。後續的提問會再次送出先前的圖片，所以每張圖每一輪都會占用 context。</p>
@@ -227,6 +232,7 @@ print(reply.choices[0].message.content)</code></pre>
       <li><code>"stream": true</code> 會用串流送出回覆。</li>
       <li><code>temperature</code>、<code>top_p</code>、<code>top_k</code>、<code>min_p</code>、<code>repeat_penalty</code>、<code>presence_penalty</code>、<code>max_tokens</code> 和 <code>stop</code> 會取代模型的預設值。</li>
       <li><code>reasoning_effort</code> 可以是 <code>none</code>、<code>minimal</code>、<code>low</code>、<code>medium</code>、<code>high</code>、<code>xhigh</code> 或 <code>max</code>。模型沒有的等級會換成最接近的。</li>
+      <li data-from="0.3.0">模型的思考內容在 <code>reasoning_content</code>；回答前就用完 token 時也會有。</li>
       <li><code>tools</code> 和 <code>tool_choice</code> 會交給模型。執行工具的是你的程式，不是 LLMeter。</li>
       <li>圖片用 base64 資料放在 <code>image_url</code>。MLX 模型不能用網址。一個請求最大 32 MB。</li>
     </ul>
@@ -236,7 +242,7 @@ print(reply.choices[0].message.content)</code></pre>
   -H "x-api-key: $LLMETER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"model": "<i>loaded-model-name</i>", "max_tokens": 200, "messages": [{"role": "user", "content": "Hello"}]}'</code></pre>
-    <p>支援串流、工具呼叫和圖片。使用的一定是本機模型：除非你載入了同名的模型，否則 <code>claude-*</code> 這類名稱會得到錯誤。</p>
+    <p>支援串流、工具呼叫和圖片。使用的一定是本機模型：除非你載入了同名的模型，否則 <code>claude-*</code> 這類名稱會得到錯誤。<span data-from="0.3.0">如果回答前就用完 token，回覆會有 <code>thinking</code> 區塊。</span></p>
 
     <h3 id="api-embeddings">Embeddings</h3>
 <pre tabindex="0"><code>curl http://localhost:1234/v1/embeddings \
@@ -250,7 +256,7 @@ print(reply.choices[0].message.content)</code></pre>
   -H "Authorization: Bearer $LLMETER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"model": "<i>loaded-model-name</i>", "system_prompt": "Be brief.", "input": "Hello"}'</code></pre>
-    <p>回答在 <code>output</code>。</p>
+    <p>回答在 <code>output</code>。<span data-from="0.3.0">模型的思考內容在 <code>thinking</code>。</span></p>
 
     <h3 id="api-errors">錯誤</h3>
     <p>錯誤的格式是 <code>{"error": {"message": "…"}}</code>，訊息會說明原因。</p>
@@ -317,6 +323,7 @@ print(reply.choices[0].message.content)</code></pre>
 
     <h3 id="prices">費用</h3>
     <p>在 <b>Model pricing</b> 設定每百萬 token 的輸入和輸出價格，再把 Dashboard 從 Tokens 切換到 Cost。價格也會套用到先前的用量。沒有價格的模型會另外列出，不會算成 $0。思考的 token 算輸出。</p>
+    <p data-from="0.3.0"><b>Hide</b> 會把模型移出清單，價格仍然有效。<b>Delete</b> 會刪除已經不在模型清單裡的模型和它的價格，用量紀錄會保留。</p>
 
     <h3 id="limits">上限</h3>
     <p>可以限制每天和每月的費用與 token，以及每分鐘的請求數。所有人的預設值在 <b>Settings → Usage limits</b>；個別使用者或 key 的上限，用 Users &amp; keys 的 <b>Limits</b> 按鈕設定。</p>
@@ -461,7 +468,7 @@ llmeter price set <i>model-name</i> --input 0.1 --output 0.4</code></pre>
     <p>請求裡的 <code>model</code> 必須和已載入模型的名稱完全相同。可以從 Server 分頁複製，或查詢 <code>GET /v1/models</code>。</p>
 
     <h3 id="t-context">出現「exceeds the available context size」或「Prompt is too long」</h3>
-    <p>用更長的 Context Length 重新載入模型，或打開 Compact long conversations。</p>
+    <p>用更長的 Context Length 重新載入模型，<span data-from="0.3.0">如果關閉了 Compact long conversations，也可以重新打開。</span><span data-until="0.2.2">或打開 Compact long conversations。</span></p>
 
     <h3 id="t-load">模型載入失敗</h3>
     <p>看 Server 分頁的 Logs 區塊。如果是記憶體不足，請縮短 context、換小一點的版本，或卸載其他模型。如果剛裝好 LLMeter 就載入 MLX 模型失敗，可能是環境沒有裝好：檢查網路和 Git，再載入一次。錯誤也會存在 <code>logs</code> 資料夾。</p>

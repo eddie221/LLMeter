@@ -35,6 +35,7 @@
   <label for="version">LLMeter version</label>
   <!-- Newest first; the first one is the default. -->
   <select id="version" autocomplete="off">
+    <option>0.3.0</option>
     <option>0.2.2</option>
     <option>0.2.1</option>
     <option>0.2.0</option>
@@ -46,7 +47,7 @@
 
 <main class="doc" data-latest="latest" data-copy="Copy" data-copied="Copied" data-found="{n} sections found" data-none="Nothing found. Try a shorter word.">
   <h1>LLMeter documentation</h1>
-  <p>LLMeter runs language models on your own computer, serves them through an API, and records who uses how much. This page describes version <span data-version>0.2.2</span>. Versions before 0.2.0 have no manual; if you have one of those, install the <a href="https://github.com/eddie221/LLMeter/releases/latest">latest release</a>.</p>
+  <p>LLMeter runs language models on your own computer, serves them through an API, and records who uses how much. This page describes version <span data-version>0.3.0</span>. Versions before 0.2.0 have no manual; if you have one of those, install the <a href="https://github.com/eddie221/LLMeter/releases/latest">latest release</a>.</p>
 
   <section id="install" data-group="Start">
     <h2>Install</h2>
@@ -104,7 +105,7 @@ chmod +x LLMeter_*_amd64.AppImage
 
     <h3 id="download">Download a model</h3>
     <p>In <b>Import model → Download from Hugging Face</b>, each model is marked Runs well, Tight fit or Won't run on this computer. The preference from Fastest to Smartest changes which version is recommended.</p>
-    <p>You can add several downloads; they run one after another. Quitting LLMeter clears the queue. Python files in a repo are never downloaded.</p>
+    <p>You can add several downloads; they run one after another. Quitting LLMeter clears the queue.<span data-from="0.3.0"> The downloads button in the bottom right corner shows the progress on every page.</span> Python files in a repo are never downloaded.</p>
 
     <h3 id="import">Import a model you have</h3>
     <p>In <b>Import model → Import local model</b>, enter the full path of a <code>.gguf</code> file or an MLX folder. A GGUF file is copied into LLMeter's model folder. An MLX folder is used where it is, so keep it there.</p>
@@ -116,7 +117,7 @@ chmod +x LLMeter_*_amd64.AppImage
       <thead><tr><th scope="col">Option</th><th scope="col">What it does</th></tr></thead>
       <tbody>
         <tr><td>Context Length</td><td>The longest conversation in tokens. The dialog shows how much fits in memory. Coding agents need a long one.</td></tr>
-        <tr><td>Compact long conversations</td><td>When a chat fills the chosen share of the context, the model summarizes the older messages and continues. Off by default. Details can be lost.</td></tr>
+        <tr><td>Compact long conversations</td><td>When a chat fills the chosen share of the context, the model summarizes the older messages and continues. <span data-from="0.3.0">On by default, at 80%.</span><span data-until="0.2.2">Off by default.</span> Details can be lost.</td></tr>
         <tr><td>Auto-eject after</td><td>Unloads the model after this many idle minutes.</td></tr>
         <tr><td>Reasoning effort</td><td>How much a thinking model thinks when a request does not say.</td></tr>
         <tr><td>Parallel requests</td><td>How many requests the model answers at once. The rest wait in the queue.</td></tr>
@@ -139,6 +140,10 @@ chmod +x LLMeter_*_amd64.AppImage
   <section id="chat">
     <h2>Chat</h2>
     <p>Choose a loaded model at the top. Each reply shows its speed, tokens, total time and time to first token. Chats are saved and can be sorted into folders, renamed, duplicated, and exported as JSON or Markdown.</p>
+
+    <h3 id="chat-length" data-from="0.3.0">Long chats and replies</h3>
+    <p data-from="0.3.0">A chat can be as long as the Context Length you loaded the model with. While <b>Compact long conversations</b> is on, Chat keeps room for each reply and summarizes older messages when there is too little. A reply that fills the context anyway is compacted once and goes on. A line in the chat tells you when this happens.</p>
+    <p data-from="0.3.0">A thinking model can use all its tokens before it answers. Chat then shows its thinking and the reason. Load the model with a longer Context Length, raise its response limit, or choose a lower thinking effort.</p>
 
     <h3 id="attachments">Files and images</h3>
     <p>Attach text files, and images if the model reads them, up to 2 MB each. Follow-up questions send earlier images again, so every image takes context on each turn.</p>
@@ -231,6 +236,7 @@ print(reply.choices[0].message.content)</code></pre>
       <li><code>"stream": true</code> streams the reply.</li>
       <li><code>temperature</code>, <code>top_p</code>, <code>top_k</code>, <code>min_p</code>, <code>repeat_penalty</code>, <code>presence_penalty</code>, <code>max_tokens</code> and <code>stop</code> override the model's defaults.</li>
       <li><code>reasoning_effort</code> can be <code>none</code>, <code>minimal</code>, <code>low</code>, <code>medium</code>, <code>high</code>, <code>xhigh</code> or <code>max</code>. A level the model lacks becomes its nearest one.</li>
+      <li data-from="0.3.0">The model's thinking is in <code>reasoning_content</code>, also when the tokens ran out before an answer.</li>
       <li><code>tools</code> and <code>tool_choice</code> go to the model. Your program runs the tools, not LLMeter.</li>
       <li>Send images as base64 data in <code>image_url</code>. Web addresses do not work with MLX models. A request can be up to 32 MB.</li>
     </ul>
@@ -240,7 +246,7 @@ print(reply.choices[0].message.content)</code></pre>
   -H "x-api-key: $LLMETER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"model": "<i>loaded-model-name</i>", "max_tokens": 200, "messages": [{"role": "user", "content": "Hello"}]}'</code></pre>
-    <p>Supports streaming, tool use and images. The model is always a local one: a <code>claude-*</code> name gives an error unless you loaded a model with that name.</p>
+    <p>Supports streaming, tool use and images. The model is always a local one: a <code>claude-*</code> name gives an error unless you loaded a model with that name.<span data-from="0.3.0"> If the tokens ran out before an answer, the reply has a <code>thinking</code> block.</span></p>
 
     <h3 id="api-embeddings">Embeddings</h3>
 <pre tabindex="0"><code>curl http://localhost:1234/v1/embeddings \
@@ -254,7 +260,7 @@ print(reply.choices[0].message.content)</code></pre>
   -H "Authorization: Bearer $LLMETER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"model": "<i>loaded-model-name</i>", "system_prompt": "Be brief.", "input": "Hello"}'</code></pre>
-    <p>The answer is in <code>output</code>.</p>
+    <p>The answer is in <code>output</code>.<span data-from="0.3.0"> The model's thinking is in <code>thinking</code>.</span></p>
 
     <h3 id="api-errors">Errors</h3>
     <p>Errors come as <code>{"error": {"message": "…"}}</code>. The message says what went wrong.</p>
@@ -321,6 +327,7 @@ print(reply.choices[0].message.content)</code></pre>
 
     <h3 id="prices">Costs</h3>
     <p>Set an input and output price per million tokens in <b>Model pricing</b>, then switch the Dashboard from Tokens to Cost. A price also applies to earlier usage. Models without a price are listed separately, not counted as $0. Thinking tokens count as output.</p>
+    <p data-from="0.3.0"><b>Hide</b> moves a model out of the list and keeps its price in use. <b>Delete</b> removes a model that is no longer in the model list, with its price; its usage records stay.</p>
 
     <h3 id="limits">Limits</h3>
     <p>You can limit cost and tokens per day and month, and requests per minute. Set the default for everyone in <b>Settings → Usage limits</b>, and different limits for one user or key with the <b>Limits</b> button in Users &amp; keys.</p>
@@ -465,7 +472,7 @@ llmeter price set <i>model-name</i> --input 0.1 --output 0.4</code></pre>
     <p>The <code>model</code> in the request has to be the exact name of a loaded model. Copy it from the Server tab, or ask <code>GET /v1/models</code>.</p>
 
     <h3 id="t-context">"exceeds the available context size" or "Prompt is too long"</h3>
-    <p>Reload the model with a longer Context Length, or turn on Compact long conversations.</p>
+    <p>Reload the model with a longer Context Length, <span data-from="0.3.0">or turn on Compact long conversations if you turned it off.</span><span data-until="0.2.2">or turn on Compact long conversations.</span></p>
 
     <h3 id="t-load">A model does not load</h3>
     <p>Read the Logs box in the Server tab. If memory ran out, choose a shorter context, a smaller version, or unload other models. If an MLX model fails right after installing LLMeter, the setup may have failed: check the network and Git, then load it again. Errors are also saved in the <code>logs</code> folder.</p>
